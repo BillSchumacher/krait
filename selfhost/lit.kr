@@ -70,9 +70,60 @@ fn resolve_path(c: &mut Cc, left: usize, right: usize) -> usize {
     joined
 }
 
+fn str_lit_same(c: &Cc, off: usize, start: usize, n: usize) -> i32 {
+    let mut k: usize = 0;
+    while k < n {
+        if buf_byte(&c.str_pool, off + k) != str_byte(c.src, start + k) { return 0; }
+        k = k + 1;
+    }
+    1
+}
+
+fn str_record_len(n: usize) -> usize {
+    let raw: usize = 4 + n;
+    let rem: usize = raw % 4;
+    if rem == 0 { return raw; }
+    raw + 4 - rem
+}
+
+fn find_str_lit(c: &Cc, start: usize, n: usize) -> i32 {
+    let mut off: usize = 0;
+    let mut id: i32 = 0;
+    let total: usize = buf_len(&c.str_pool);
+    while off + 4 <= total {
+        let len: usize = util::read_u32(&c.str_pool, off / 4);
+        if len == n && str_lit_same(c, off + 4, start, n) == 1 { return id; }
+        off = off + str_record_len(len);
+        id = id + 1;
+    }
+    0 - 1
+}
+
+fn remember_str_lit(c: &mut Cc, start: usize, n: usize) {
+    util::push_u32(&mut c.str_pool, n);
+    let mut k: usize = 0;
+    while k < n {
+        buf_push(&mut c.str_pool, str_byte(c.src, start + k));
+        k = k + 1;
+    }
+    while buf_len(&c.str_pool) % 4 != 0 {
+        buf_push(&mut c.str_pool, 0);
+    }
+}
+
+fn emit_str_ref(c: &mut Cc, id: usize) {
+    emit_str(&mut c.out, "(void*)kstr_");
+    emit_usize(&mut c.out, id);
+}
+
 fn emit_str_lit(c: &mut Cc, i: usize) {
     let start: usize = tok_start(c, i) + 1;
     let n: usize = tok_len(c, i) - 2;
+    let found: i32 = find_str_lit(c, start, n);
+    if found >= 0 {
+        emit_str_ref(c, found as usize);
+        return;
+    }
     emit_str(&mut c.pre, "static unsigned char kstr_");
     emit_usize(&mut c.pre, c.strn as usize);
     emit_str(&mut c.pre, "[] = {");
@@ -85,8 +136,8 @@ fn emit_str_lit(c: &mut Cc, i: usize) {
     }
     emit_str(&mut c.pre, "0};");
     emit_byte(&mut c.pre, 10);
-    emit_str(&mut c.out, "(void*)kstr_");
-    emit_usize(&mut c.out, c.strn as usize);
+    emit_str_ref(c, c.strn as usize);
+    remember_str_lit(c, start, n);
     c.strn = c.strn + 1;
 }
 
