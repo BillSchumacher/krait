@@ -53,11 +53,6 @@ fn check(c: &mut Cc, a: Ty, b: Ty) {
     if ty_compat(a, b) == false { diag::note_mismatch(c, a, b); }
 }
 
-fn emit_preamble(c: &mut Cc) {
-    emit_ty::emit_preamble(c);
-    ovf::emit_helpers(c);
-}
-
 fn emit_or(c: &mut Cc) -> Ty {
     let mut t: Ty = emit_and(c);
     while eat(c, lex::kind_oror()) {
@@ -67,7 +62,7 @@ fn emit_or(c: &mut Cc) -> Ty {
         check(c, t, ty_bool());
         t = ty_bool();
     }
-    if t.kind == 2 { c.rng_known = 0; }
+    if t.kind == 2 { c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0; }
     t
 }
 
@@ -80,7 +75,7 @@ fn emit_and(c: &mut Cc) -> Ty {
         check(c, t, ty_bool());
         t = ty_bool();
     }
-    if t.kind == 2 { c.rng_known = 0; }
+    if t.kind == 2 { c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0; }
     t
 }
 
@@ -97,7 +92,7 @@ fn emit_cmp(c: &mut Cc) -> Ty {
         else if eat(c, lex::kind_ge()) { emit_str(&mut c.out, " >= "); check(c, lhs, emit_add(c)); t = ty_bool(); }
         else { going = 0; }
     }
-    if t.kind == 2 { c.rng_known = 0; }
+    if t.kind == 2 { c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0; }
     t
 }
 
@@ -141,7 +136,7 @@ fn fold_bin(c: &mut Cc, lhs_ty: Ty, op: i32, tok: usize, add: i32) -> Ty {
     let klo: i32 = c.rng_lo;
     let khi: i32 = c.rng_hi;
     c.out = buf_new();
-    c.rng_known = 0;
+    c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
     let rhs_ty: Ty = if add == 1 { emit_mul(c) } else { emit_cast(c) };
     let rhs: str = buf_str(&c.out);
     let rkn: i32 = c.rng_known;
@@ -179,7 +174,7 @@ fn emit_cast(c: &mut Cc) -> Ty {
     let piece: str = buf_str(&c.out);
     c.out = save;
     emit_str(&mut c.out, piece);
-    if casted == 1 { c.rng_known = 0; }
+    if casted == 1 { c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0; }
     t
 }
 
@@ -188,13 +183,13 @@ fn emit_unary(c: &mut Cc) -> Ty {
         emit_str(&mut c.out, "!");
         let t: Ty = emit_unary(c);
         check(c, t, ty_bool());
-        c.rng_known = 0;
+        c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
         return ty_bool();
     }
     if eat(c, lex::kind_minus()) {
         emit_str(&mut c.out, "-");
         let t: Ty = emit_unary(c);
-        c.rng_known = 0;
+        c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
         return t;
     }
     if eat(c, lex::kind_amp()) {
@@ -202,7 +197,7 @@ fn emit_unary(c: &mut Cc) -> Ty {
         if eat(c, lex::kind_mut()) { m = 1; }
         emit_str(&mut c.out, "&");
         let t: Ty = emit_unary(c);
-        c.rng_known = 0;
+        c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
         return ty_ref(t, m);
     }
     emit_postfix(c)
@@ -249,7 +244,7 @@ fn emit_to(c: &mut Cc, base: Ty) -> Ty {
 }
 
 fn emit_field(c: &mut Cc, base: Ty) -> Ty {
-    c.rng_known = 0;
+    c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
     let i: usize = c.i;
     expect(c, lex::kind_ident());
     let fname: usize = intern_tok(c, i);
@@ -260,7 +255,7 @@ fn emit_field(c: &mut Cc, base: Ty) -> Ty {
     lit::emit_tok(c, i);
     let ft: Ty = field_ty(&c.tab, b.sid as usize, fname);
     if ft.kind == 0 { fail(c); }
-    c.rng_known = 0;
+    c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
     ft
 }
 
@@ -304,7 +299,7 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
     tens::emit_binds(c, argc);
     emit_str(&mut c.out, ")");
     c.last_is_fn = 0;
-    c.rng_known = 0;
+    c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
     if is_builtin(&c.tab, callee_name) {
         return builtin_ret(&c.tab, callee_name);
     }
@@ -352,6 +347,12 @@ fn emit_index(c: &mut Cc, base: Ty) -> Ty {
 }
 
 fn emit_tensor_index(c: &mut Cc, inner: Ty, base_c: str, i0: str, idx: Ty) -> Ty {
+    c.idx_known = buf_new();
+    c.idx_lo = buf_new();
+    c.idx_hi = buf_new();
+    c.idx_lt = buf_new();
+    c.idx_lt_set = buf_new();
+    range::note_idx(c);
     if idx.is_ref == 1 || (idx.kind != 1 && idx.kind != 3 && idx.kind != 4) { fail(c); }
     let mut i1: str = "";
     let mut i2: str = "";
@@ -364,6 +365,7 @@ fn emit_tensor_index(c: &mut Cc, inner: Ty, base_c: str, i0: str, idx: Ty) -> Ty
         if n == 1 { i1 = buf_str(&c.out); }
         if n == 2 { i2 = buf_str(&c.out); }
         if n == 3 { i3 = buf_str(&c.out); }
+        range::note_idx(c);
         n = n + 1;
     }
     expect(c, lex::kind_rbracket());
@@ -373,6 +375,8 @@ fn emit_tensor_index(c: &mut Cc, inner: Ty, base_c: str, i0: str, idx: Ty) -> Ty
 fn emit_primary(c: &mut Cc) -> Ty {
     c.last_is_fn = 0;
     c.rng_known = 0;
+    c.rng_lt_set = 0;
+    c.rng_hi_set = 0;
     if peek(c) == lex::kind_ident() {
         return emit_ident_primary(c);
     }
@@ -517,7 +521,7 @@ fn emit_if(c: &mut Cc) -> Ty {
     emit_usize(&mut c.out, id as usize);
     emit_str(&mut c.out, "; })");
     c.want_ret = saved;
-    c.rng_known = 0;
+    c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
     t
 }
 
@@ -695,12 +699,19 @@ fn emit_for(c: &mut Cc) {
     c.no_struct = 1;
     let start_ty: Ty = emit_expr(c);
     let start_c: str = buf_str(&c.out);
+    let start_zero: i32 = if c.rng_known == 1 && c.rng_lo == 0 && c.rng_hi == 0 { 1 } else { 0 };
     expect(c, lex::kind_dotdot());
+    let mut end_name: usize = 0;
+    if peek(c) == lex::kind_ident() { end_name = intern_tok(c, c.i); }
     c.out = buf_new();
     let end_ty: Ty = emit_expr(c);
     let end_c: str = buf_str(&c.out);
+    let end_known: i32 = c.rng_known;
+    let end_hi: i32 = c.rng_hi;
     c.no_struct = 0;
     c.out = save;
+    let saved_bounds: usize = range::bound_len(c);
+    range::note_loop(c, name, start_zero, end_known, end_hi, end_name);
     emit_str(&mut c.out, "{ unsigned long ");
     emit_cname(c, name);
     emit_str(&mut c.out, " = ");
@@ -713,6 +724,7 @@ fn emit_for(c: &mut Cc) {
     emit_nl(&mut c.out);
     add_local(&mut c.tab, name, tab::ty_usize());
     let body_ty: Ty = emit_block(c);
+    range::keep_bounds(c, saved_bounds);
     emit_cname(c, name);
     emit_str(&mut c.out, " = ");
     emit_cname(c, name);
@@ -776,14 +788,6 @@ fn emit_fn(c: &mut Cc) {
     let _ = emit_block(c);
     c.want_ret = 0;
     c.tab.cg_cnt = 0;
-}
-
-fn emit_main_wrapper(c: &mut Cc) {
-    emit_ty::emit_main_wrapper(c);
-}
-
-fn finish(c: &mut Cc) -> str {
-    emit_ty::finish(c)
 }
 
 

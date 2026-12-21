@@ -1,0 +1,152 @@
+use std::path::PathBuf;
+use std::process::Command;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn host() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_krait"))
+}
+
+fn build_driver() -> PathBuf {
+    let out = PathBuf::from("/tmp/krait-selfhost-bounds-cc");
+    let built = Command::new(host())
+        .current_dir(repo_root())
+        .args([
+            "build",
+            "selfhost/krait.kr",
+            "--unproved",
+            "--static",
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build selfhost compiler");
+    assert!(
+        built.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    out
+}
+
+fn krait(driver: &PathBuf, args: &[&str]) -> std::process::Output {
+    Command::new(driver)
+        .current_dir(repo_root())
+        .args(args)
+        .output()
+        .expect("run selfhost compiler")
+}
+
+fn read_c(path: &str) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|err| panic!("read {path}: {err}"))
+}
+
+#[test]
+fn selfhost_rejects_unproved_indexes_and_keeps_proved_ones() {
+    let driver = build_driver();
+
+    let rejected = krait(&driver, &["check", "examples/failing_bounds.kr"]);
+    assert_eq!(rejected.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&rejected.stderr);
+    assert!(err.contains("K0301"), "{err}");
+    assert!(err.contains("index is not proved to be in range"), "{err}");
+
+    let built = krait(
+        &driver,
+        &[
+            "build",
+            "examples/failing_bounds.kr",
+            "--static",
+            "-o",
+            "/tmp/krait-bounds-failing",
+        ],
+    );
+    assert_eq!(built.status.code(), Some(1));
+    let build_err = String::from_utf8_lossy(&built.stderr);
+    assert!(build_err.contains("K0301"), "{build_err}");
+
+    for src in [
+        "examples/array.kr",
+        "examples/at.kr",
+        "examples/dot_bf16.kr",
+        "examples/matmul_bf16.kr",
+    ] {
+        let checked = krait(&driver, &["check", src]);
+        assert!(
+            checked.status.success(),
+            "{src} stdout={} stderr={}",
+            String::from_utf8_lossy(&checked.stdout),
+            String::from_utf8_lossy(&checked.stderr)
+        );
+    }
+
+    let proved = krait(
+        &driver,
+        &[
+            "build",
+            "examples/at.kr",
+            "--emit-c",
+            "/tmp/krait-bounds-at-proved.c",
+        ],
+    );
+    assert!(
+        proved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&proved.stderr)
+    );
+    let proved_c = read_c("/tmp/krait-bounds-at-proved.c");
+    assert!(!proved_c.contains("krait_panic_bounds"), "{proved_c}");
+
+    let unproved = krait(
+        &driver,
+        &[
+            "build",
+            "examples/at.kr",
+            "--unproved",
+            "--emit-c",
+            "/tmp/krait-bounds-at-checked.c",
+        ],
+    );
+    assert!(
+        unproved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&unproved.stderr)
+    );
+    let checked_c = read_c("/tmp/krait-bounds-at-checked.c");
+    assert!(checked_c.contains("krait_panic_bounds"), "{checked_c}");
+
+    let kept = krait(
+        &driver,
+        &[
+            "build",
+            "examples/failing_bounds.kr",
+            "--unproved",
+            "--static",
+            "-o",
+            "/tmp/krait-bounds-failing-unproved",
+        ],
+    );
+    assert!(
+        kept.status.success(),
+        "{}",
+        String::from_utf8_lossy(&kept.stderr)
+    );
+    let ran = Command::new("/tmp/krait-bounds-failing-unproved")
+        .status()
+        .expect("run unproved failing_bounds");
+    assert_eq!(ran.code(), Some(2));
+
+    let oob = PathBuf::from("/tmp/krait-bounds-oob.kr");
+    std::fs::write(
+        &oob,
+        "fn main() -> i32 {\n    let xs: [i32; 4] = [10, 20, 30, 40];\n    xs[4]\n}\n",
+    )
+    .unwrap();
+    let constant = krait(&driver, &["check", oob.to_str().unwrap()]);
+    assert!(!constant.status.success(), "constant index 4 must be rejected");
+    let oob_err = String::from_utf8_lossy(&constant.stderr);
+    assert!(oob_err.contains("K0201"), "{oob_err}");
+}

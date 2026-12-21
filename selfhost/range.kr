@@ -1,6 +1,7 @@
 // Interval bounds for proved arithmetic. Unknown bounds are not discharged.
 mod cx;
 mod lex;
+mod tab;
 mod util;
 use cx::Cc;
 use util::push_u32;
@@ -12,6 +13,26 @@ fn clear_bounds(c: &mut Cc) {
     c.b_hi = buf_new();
     c.b_has = buf_new();
     c.rng_known = 0;
+    c.rng_lt_set = 0;
+    c.rng_lt = 0;
+    c.rng_hi_set = 0;
+}
+
+fn proved_index(known: i32, lo: i32, hi: i32, hi_set: i32, lt_set: i32, lt: usize, len: i32, bound_name: usize, idx_kind: u8) -> i32 {
+    let mut nonneg: i32 = 0;
+    if idx_kind == 3 || idx_kind == 4 { nonneg = 1; }
+    if known == 1 && lo >= 0 { nonneg = 1; }
+    if nonneg == 0 { return 0; }
+    if hi_set == 1 && len > 0 && hi < len { return 1; }
+    if lt_set == 1 && bound_name != 0 && lt == bound_name { return 1; }
+    0
+}
+
+fn len_name(c: &Cc, cg: u8) -> usize {
+    if cg == 0 || c.tab.cg_cnt == 0 { return 0; }
+    let slot: usize = (cg - 1) as usize;
+    if slot >= c.tab.cg_cnt { return 0; }
+    read_u32(&c.tab.cg_names, c.tab.cg_off + slot)
 }
 
 fn take_requires(c: &mut Cc) {
@@ -36,7 +57,16 @@ fn note_rel(c: &mut Cc, id: usize) {
     else if cx::eat(c, lex::kind_le()) { rel = 2; }
     else if cx::eat(c, lex::kind_gt()) { rel = 3; }
     else if cx::eat(c, lex::kind_lt()) { rel = 4; }
-    if rel == 0 || cx::peek(c) != lex::kind_int() {
+    if rel == 0 {
+        return;
+    }
+    if cx::peek(c) == lex::kind_ident() && rel == 4 {
+        let bound: usize = cx::intern_tok(c, c.i);
+        cx::bump(c);
+        set_lt(c, id, bound);
+        return;
+    }
+    if cx::peek(c) != lex::kind_int() {
         return;
     }
     let n: i32 = lit_val(c, c.i);
@@ -48,6 +78,62 @@ fn note_rel(c: &mut Cc, id: usize) {
     else if rel == 2 { set_hi(c, id, n); }
     else if rel == 3 && n < 2147483647 { set_lo(c, id, n + 1); }
     else if rel == 4 && n > 0 { set_hi(c, id, n - 1); }
+}
+
+fn set_lt(c: &mut Cc, name: usize, bound: usize) {
+    push_u32(&mut c.b_name, name);
+    push_u32(&mut c.b_lo, 0);
+    push_u32(&mut c.b_hi, bound);
+    buf_push(&mut c.b_has, 4);
+}
+
+fn note_idx(c: &mut Cc) {
+    let mut hi_ok: u8 = 0;
+    if c.rng_known == 1 || c.rng_hi_set == 1 { hi_ok = 1; }
+    buf_push(&mut c.idx_known, hi_ok);
+    push_u32(&mut c.idx_lo, c.rng_lo as usize);
+    push_u32(&mut c.idx_hi, c.rng_hi as usize);
+    push_u32(&mut c.idx_lt, c.rng_lt);
+    buf_push(&mut c.idx_lt_set, c.rng_lt_set as u8);
+}
+
+fn bound_len(c: &Cc) -> usize {
+    buf_len(&c.b_has)
+}
+
+fn keep_bounds(c: &mut Cc, n: usize) {
+    let mut names: Buf = buf_new();
+    let mut los: Buf = buf_new();
+    let mut his: Buf = buf_new();
+    let mut has: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < n {
+        push_u32(&mut names, read_u32(&c.b_name, i));
+        push_u32(&mut los, read_u32(&c.b_lo, i));
+        push_u32(&mut his, read_u32(&c.b_hi, i));
+        buf_push(&mut has, buf_byte(&c.b_has, i));
+        i = i + 1;
+    }
+    c.b_name = names;
+    c.b_lo = los;
+    c.b_hi = his;
+    c.b_has = has;
+}
+
+fn note_loop(c: &mut Cc, name: usize, start_zero: i32, end_known: i32, end_hi: i32, end_name: usize) {
+    if start_zero == 0 {
+        return;
+    }
+    if end_known == 1 && end_hi > 0 {
+        push_u32(&mut c.b_name, name);
+        push_u32(&mut c.b_lo, 0);
+        push_u32(&mut c.b_hi, (end_hi - 1) as usize);
+        buf_push(&mut c.b_has, 3);
+        return;
+    }
+    if end_name != 0 {
+        set_lt(c, name, end_name);
+    }
 }
 
 fn set_lo(c: &mut Cc, name: usize, lo: i32) {
@@ -83,6 +169,8 @@ fn use_name(c: &mut Cc, name: usize) {
     let mut has_hi: i32 = 0;
     let mut lo: i32 = 0;
     let mut hi: i32 = 0;
+    c.rng_lt_set = 0;
+    c.rng_lt = 0;
     while i < n {
         if read_u32(&c.b_name, i) == name {
             let flag: u8 = buf_byte(&c.b_has, i);
@@ -94,25 +182,36 @@ fn use_name(c: &mut Cc, name: usize) {
                 has_hi = 1;
                 hi = read_u32(&c.b_hi, i) as i32;
             }
+            if flag == 4 {
+                c.rng_lt_set = 1;
+                c.rng_lt = read_u32(&c.b_hi, i);
+            }
         }
         i = i + 1;
     }
+    c.rng_hi_set = has_hi;
+    if has_hi == 1 { c.rng_hi = hi; }
     if has_lo == 1 && has_hi == 1 {
         c.rng_known = 1;
         c.rng_lo = lo;
         c.rng_hi = hi;
     } else {
         c.rng_known = 0;
+        if has_lo == 1 { c.rng_lo = lo; }
     }
 }
 
 fn use_lit(c: &mut Cc, tok: usize) {
     let n: i32 = lit_val(c, tok);
+    c.rng_lt_set = 0;
+    c.rng_lt = 0;
+    c.rng_hi_set = 0;
     if n < 0 {
         c.rng_known = 0;
         return;
     }
     c.rng_known = 1;
+    c.rng_hi_set = 1;
     c.rng_lo = n;
     c.rng_hi = n;
 }
@@ -141,6 +240,8 @@ fn discharge(c: &mut Cc, op: i32, kind: u8, kkn: i32, klo: i32, khi: i32, rkn: i
     if kind == 4 { lim = 255; }
     if kkn == 0 || rkn == 0 || klo < 0 || khi < 0 || rlo < 0 || rhi < 0 || klo > khi || rlo > rhi || khi > lim || rhi > lim {
         c.rng_known = 0;
+        c.rng_hi_set = 0;
+        c.rng_lt_set = 0;
         return 0;
     }
     if op == 0 { return discharge_add(c, klo, khi, rlo, rhi, lim); }
@@ -148,15 +249,20 @@ fn discharge(c: &mut Cc, op: i32, kind: u8, kkn: i32, klo: i32, khi: i32, rkn: i
     if op == 2 { return discharge_mul(c, klo, khi, rlo, rhi, lim); }
     if op == 3 || op == 4 { return discharge_div(c, khi, rlo, rhi, op); }
     c.rng_known = 0;
+    c.rng_hi_set = 0;
+    c.rng_lt_set = 0;
     0
 }
 
 fn discharge_add(c: &mut Cc, lo1: i32, hi1: i32, lo2: i32, hi2: i32, lim: i32) -> i32 {
     if hi1 > lim - hi2 || lo1 > lim - lo2 {
         c.rng_known = 0;
+        c.rng_hi_set = 0;
         return 0;
     }
     c.rng_known = 1;
+    c.rng_hi_set = 1;
+    c.rng_lt_set = 0;
     c.rng_lo = lo1 + lo2;
     c.rng_hi = hi1 + hi2;
     1
@@ -165,9 +271,12 @@ fn discharge_add(c: &mut Cc, lo1: i32, hi1: i32, lo2: i32, hi2: i32, lim: i32) -
 fn discharge_sub(c: &mut Cc, lo1: i32, hi1: i32, lo2: i32, hi2: i32, kind: u8) -> i32 {
     if kind != 1 && lo1 < hi2 {
         c.rng_known = 0;
+        c.rng_hi_set = 0;
         return 0;
     }
     c.rng_known = 1;
+    c.rng_hi_set = 1;
+    c.rng_lt_set = 0;
     c.rng_lo = lo1 - hi2;
     c.rng_hi = hi1 - lo2;
     1
@@ -176,9 +285,12 @@ fn discharge_sub(c: &mut Cc, lo1: i32, hi1: i32, lo2: i32, hi2: i32, kind: u8) -
 fn discharge_mul(c: &mut Cc, lo1: i32, hi1: i32, lo2: i32, hi2: i32, lim: i32) -> i32 {
     if (hi1 != 0 && hi2 > lim / hi1) || (lo1 != 0 && lo2 > lim / lo1) {
         c.rng_known = 0;
+        c.rng_hi_set = 0;
         return 0;
     }
     c.rng_known = 1;
+    c.rng_hi_set = 1;
+    c.rng_lt_set = 0;
     c.rng_lo = lo1 * lo2;
     c.rng_hi = hi1 * hi2;
     1
@@ -187,9 +299,12 @@ fn discharge_mul(c: &mut Cc, lo1: i32, hi1: i32, lo2: i32, hi2: i32, lim: i32) -
 fn discharge_div(c: &mut Cc, hi1: i32, lo2: i32, hi2: i32, op: i32) -> i32 {
     if lo2 == 0 {
         c.rng_known = 0;
+        c.rng_hi_set = 0;
         return 0;
     }
     c.rng_known = 1;
+    c.rng_hi_set = 1;
+    c.rng_lt_set = 0;
     c.rng_lo = 0;
     if op == 4 && hi2 > 0 { c.rng_hi = hi2 - 1; }
     else { c.rng_hi = hi1; }

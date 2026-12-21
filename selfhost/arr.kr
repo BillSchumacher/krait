@@ -1,6 +1,8 @@
 // Fixed-length arrays: [T; N], literals, and indexing.
 mod cx;
+mod diag;
 mod emit_ty;
+mod range;
 mod tab;
 mod util;
 use cx::Cc;
@@ -80,17 +82,15 @@ fn emit_decl(c: &mut Cc, t: Ty, name: usize) {
 }
 
 fn finish_index(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str, idx: Ty, known: i32, lo: i32, hi: i32) -> Ty {
+    let lt_set: i32 = c.rng_lt_set;
+    let lt: usize = c.rng_lt;
+    let proved: i32 = range::proved_index(known, lo, hi, c.rng_hi_set, lt_set, lt, inner.sid as i32, range::len_name(c, inner.cg), idx.kind);
     c.out = buf_new();
-    if base.is_ref == 1 && inner.sid != 0 && inner.cg == 0 {
-        emit_str(&mut c.out, "(*");
-        emit_str(&mut c.out, base_c);
-        emit_str(&mut c.out, ")");
+    if c.proved == 0 {
+        emit_checked(c, base, inner, base_c, idx_c);
     } else {
-        emit_str(&mut c.out, base_c);
+        emit_plain(c, base, inner, base_c, idx_c);
     }
-    emit_str(&mut c.out, "[");
-    emit_str(&mut c.out, idx_c);
-    emit_str(&mut c.out, "]");
     if inner.kind != 9 {
         c.tab.err = 1;
     }
@@ -102,12 +102,53 @@ fn finish_index(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str, idx: T
         if lo < 0 || lo >= lim {
             c.tab.err = 1;
         }
+    } else if c.proved == 1 && proved == 0 && inner.kind == 9 {
+        let at: usize = if c.i > 0 { c.i - 1 } else { c.i };
+        diag::mark_bounds(c, at, "index is not proved to be in range");
     }
     c.rng_known = 0;
+    c.rng_lt_set = 0;
+    c.rng_hi_set = 0;
     if inner.kind != 9 {
         return tab::ty_err();
     }
     elem_ty(elem_of(inner))
+}
+
+fn emit_plain(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str) {
+    if base.is_ref == 1 && inner.sid != 0 && inner.cg == 0 {
+        emit_str(&mut c.out, "(*");
+        emit_str(&mut c.out, base_c);
+        emit_str(&mut c.out, ")");
+    } else {
+        emit_str(&mut c.out, base_c);
+    }
+    emit_str(&mut c.out, "[");
+    emit_str(&mut c.out, idx_c);
+    emit_str(&mut c.out, "]");
+}
+
+fn emit_checked(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str) {
+    emit_str(&mut c.out, "({ unsigned long _bi");
+    emit_usize(&mut c.out, c.tmpn as usize);
+    c.tmpn = c.tmpn + 1;
+    emit_str(&mut c.out, " = (unsigned long)(");
+    emit_str(&mut c.out, idx_c);
+    emit_str(&mut c.out, "); if (_bi");
+    emit_usize(&mut c.out, (c.tmpn - 1) as usize);
+    emit_str(&mut c.out, " >= ");
+    emit_len(c, inner);
+    emit_str(&mut c.out, ") krait_panic_bounds(); ");
+    emit_plain(c, base, inner, base_c, idx_c);
+    emit_str(&mut c.out, "; })");
+}
+
+fn emit_len(c: &mut Cc, inner: Ty) {
+    if inner.cg != 0 {
+        emit_cname(c, range::len_name(c, inner.cg));
+        return;
+    }
+    emit_usize(&mut c.out, inner.sid as usize);
 }
 
 fn elem_ty(elem: u8) -> Ty {

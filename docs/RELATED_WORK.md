@@ -8,7 +8,8 @@ The comparison in [SPEC.md](SPEC.md) is based on the public Rattle tree at commi
 
 ## Primary sources
 
-- Anthropic PBC, Rattle research preview: https://github.com/anthropics/rattle (commit `3237c1496`). Apache-2.0, except where a folder `NOTICE` says otherwise. Rattle's README acknowledgments, [`rattle/RELATED_WORK.md`](https://github.com/anthropics/rattle/blob/main/rattle/RELATED_WORK.md), [`antt/docs/sources.md`](https://github.com/anthropics/rattle/blob/main/antt/docs/sources.md), and [`NOTICE`](https://github.com/anthropics/rattle/blob/main/NOTICE) are the published lists of what Rattle itself credits.
+- Anthropic PBC, Rattle research preview: https://github.com/anthropics/rattle (commit `3237c1496`). Apache-2.0, except where a folder `NOTICE` says otherwise.
+  - Rattle's README acknowledgments, [`rattle/RELATED_WORK.md`](https://github.com/anthropics/rattle/blob/main/rattle/RELATED_WORK.md), [`antt/docs/sources.md`](https://github.com/anthropics/rattle/blob/main/antt/docs/sources.md), and [`NOTICE`](https://github.com/anthropics/rattle/blob/main/NOTICE) are the published lists of what Rattle itself credits.
 - Third-party ML audit of Rattle, 20 December 2026: https://macintog.github.io/rattle-ml-audit/. This audit is the source for the ML, SIMD, float-mode, `mmap`, Python/`cdylib`, NUMA, and const-generic gaps that Krait is designed to close.
 - Zhiyu Wang, `ml-with-rattle`: a proved machine-learning library built with Rattle: https://github.com/ZW471/ml-with-rattle (`CITATION.cff`, version 0.2.0, 20 December 2026). It shows tensors, reverse-mode autodiff, and CUDA bindings written against Rattle's current limits.
 - Krait repository: https://github.com/BillSchumacher/krait
