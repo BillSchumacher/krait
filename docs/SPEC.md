@@ -1,0 +1,656 @@
+# Krait: Language & Compiler Design Spec
+
+**Status:** v1.0 blueprint, decisions locked by Bill on Dec 20, 2026. Ready for Phase 1 implementation.
+**Phase 1 amendments (Bill, Dec 21, 2026):** MITNC means MIT No Claude (canonical MITNC-1.0, `LicenseRef-MITNC-1.0`). ARM64 Linux (`aarch64-unknown-linux-gnu`) is a first-class Phase 1 native target alongside x86-64 Linux and ARM64 macOS. The license is source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5).
+**Pre-release amendment:** Krait must be self-compiling before release. The Rust compiler remains the bootstrap host. Release requires a Krait compiler written in Krait that can compile itself.
+**Name:** Krait (final).
+**License:** MITNC (MIT No Claude), canonical text MITNC-1.0 (`LicenseRef-MITNC-1.0`). Source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5).
+**Repository:** public, `BillSchumacher/krait` (https://github.com/BillSchumacher/krait).
+**Host implementation language:** Rust.
+**Syntax:** every code sample is illustrative. The grammar is fixed once Phase 1 starts, with a failing parser test for each construct (strict TDD).
+
+---
+
+## 1. Executive overview and design philosophy
+
+Krait is a verified systems language that keeps every core strength of Anthropic's Rattle and makes machine learning and GPU systems first-class.
+
+Rattle's strengths are worth keeping:
+- **Rust-like ownership with a Polonius-style borrow checker.** This gives memory safety by default.
+- **`requires`/`ensures` contracts that remove runtime checks.** Bounds and overflow checks are proved at build time, so the compiled code carries none of them. NaN is allowed by default; in code marked `forbid_nan` / `#[forbid_nan]`, the absence of NaN is proved at build time too.
+- **Swift-style compile-once generics.** A generic function is compiled once and reads its types' layout from tables at run time, which keeps debug builds fast.
+- **Fast native optimizing code generation,** including verified hand-written assembly kernels.
+- **Verification diagnostics an LLM or agent can act on.**
+
+Krait changes what Rattle leaves out or limits for ML work:
+- low-precision numerics
+- vectorized conversions
+- float-mode control
+- shape arithmetic on const generics
+- proved shared libraries and Python bindings
+- memory-mapped files
+- large heaps
+- NUMA and affinity control
+- true relaxed atomics
+- targets beyond x86-64 Linux
+
+The Rattle findings behind this list are in `/workspace/rattle-research.md`.
+
+### 1.1 Design principles
+
+1. **Proofs replace checks, never safety.** A proved build carries no bounds, overflow or shape checks. An unproved or debug build keeps them as checked panics, so safe code stays memory-safe even without proofs. Rattle's unproved builds can corrupt memory even in safe code.
+2. **ML is a first-class citizen.** Tensors, shapes, reduced-precision floats, SIMD, GPUs and Python bindings are part of the language and library design, not afterthoughts.
+3. **Fast feedback first.** Verification is incremental and per function, and it gives structured counterexamples. There is no multi-hour bootstrap and no single global step ceiling.
+4. **Explicit trust.** Every assumption is named, listed in an axiom manifest, and printed by the build: C and CUDA contracts, `unsafe_axiom` blocks, and hardware models.
+5. **One semantics, many targets.** x86-64, ARM64 (Linux and macOS) and GPUs share one MIR semantics with target-specific lowerings.
+6. **Source-available under MITNC.** The code is public in `BillSchumacher/krait` under the MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`): MIT-style terms for everyone except Anthropic, PBC and its affiliates, crawlers, training/eval pipelines, products, and models including Claude and Claude Code. The license is source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5). There are no domain restrictions on what programs may be written in Krait.
+
+### 1.2 Goals and non-goals
+
+**Goals**
+- Memory safety and functional contracts proved at build time.
+- Debug builds at least as fast as Rattle's goal of under 100 ms from edit to binary in incremental mode. This is a target to measure, not a promise.
+- Release code competitive with LLVM O3 on CPU, and GPU kernels that call vendor libraries (cuBLAS, cuDNN, Metal Performance Shaders) or are written in Krait.
+- Proved Python and C library boundaries.
+- Agent-friendly diagnostics in a stable JSON schema.
+- Self-compiling before release: a Krait compiler written in Krait that compiles Krait, including itself. Rust stays the bootstrap host that builds the first compiler.
+
+**Non-goals for v0**
+- A verified backend like Rattle's or CompCert's. Krait's v0 trusts the backends, or validates them by translation validation in deep mode (see §4.6).
+- Proving that gradients are numerically correct. Krait proves shapes, bounds, definedness and memory safety of autodiff. Numerical gradient checks stay tests.
+- Distributed multi-process verification theorems.
+
+---
+
+## 2. Rattle vs. Krait
+
+| Dimension | Rattle (research preview, Dec 17, 2026) | Krait (v1) |
+|---|---|---|
+| Purpose | Verified systems code proved down to x86 bytes | Same verification model, with ML and GPU as first-class targets |
+| Ownership | Rust-like, Polonius borrow checker | Rust-like, Polonius-style borrow checker, plus tensor views with shape-carrying borrows |
+| Runtime checks | None in proved builds; operators create proof obligations | None in proved builds; debug and unproved builds keep checked panics, so safe code stays memory-safe |
+| Numerics | f32, f64; f16 and f128 "not modeled" | f16, bf16, fp8_e4m3, fp8_e5m2, f32, f64 (fp8 scalar types from Phase 1), plus tf32 as an accumulation mode; NaN allowed by default, `forbid_nan` opt-in |
+| SIMD int↔float casts | Lane by lane through a stack array ("MIR has no such operation on vectors") | Native vector convert ops in MIR, lowered to vcvtdq2ps, vcvtneps2bf16, NEON fcvtl/fcvtn and SVE equivalents |
+| VNNI / AVX-512 | vpdpbusd modeled in the assembly language; the AVX-512/VNNI processor flag is accepted only by `theorem`, and `verdict` without `--image` | AVX-512, AVX-VNNI, AVX-512-BF16, AMX-class tile ops, NEON dotprod/I8MM and SVE2 available through portable SIMD and kernel intrinsics in every build mode |
+| Float modes | MXCSR fixed to round-to-nearest with subnormals kept; foreign code assumed to preserve that | Scoped `#[float_mode(...)]` with FTZ, DAZ and rounding; the mode is part of the contract; the runtime saves and restores MXCSR/FPCR around foreign calls |
+| Const generics | No arithmetic on generic const parameters (`const MASK: usize = N - 1` must be a function) | Const-generic arithmetic and shape expressions, with a decidable solver for shape obligations |
+| Tensors / shapes | No built-in tensor type | `Tensor<T, S>` with compile-time or symbolic shapes, broadcast rules as proof obligations |
+| Shared libraries / Python | `rattle_join` always builds unproved; a program foreign code calls in needs `proved = False` | Proved `cdylib` with a stable C ABI, plus a thin Python wrapper package over that ABI; boundary wrappers check preconditions at run time and call proved inner functions |
+| C / CUDA FFI | Import contracts are axioms; verdicts with axioms refuse `asm fn` and callbacks | Axioms allowed with an explicit manifest; callbacks and verified kernels allowed across FFI, with trampolines that check contracts |
+| mmap / file IO | mmap, mlock and madvise excluded; O_DIRECT rejected | Safe `MappedSlice` with a fault-aware contract; SIGBUS becomes a defined trap with a diagnostic; mlock, madvise and O_DIRECT supported |
+| Allocator | Huge-page flags differ between zeroed and uninitialized large blocks; the docs note that about 65,000 mappings can run out "from about 64 GiB of address space" | Segment-based allocator with one huge-page policy per segment class, reserved address ranges, and optional large-page arenas for tensors; no VMA-fragmentation cliff |
+| NUMA / affinity / IPC | mbind, sched_setaffinity, shmget and fork excluded | NUMA placement, thread affinity, shared-memory segments and process spawning supported, with contracts on ownership of shared memory |
+| Atomics | Relaxed behaves like acquire/release | True Relaxed, Acquire, Release, AcqRel and SeqCst, with a C11-style memory model in the semantics |
+| Proof engine | AnTT (cubical type theory), designed for agent-written proofs; 50,000,000-step limit per declaration | Tier 1: SMT (Z3 and CVC5 behind one solver port, Z3 default) plus a decidable linear and shape solver. Tier 2: Krait-native proof checker, a small auditable kernel of Krait's own |
+| Bootstrap | 4–6 hours from source; trusts the Rust-built AnTT | Rust host builds the bootstrap compiler; release requires a self-compiling Krait compiler written in Krait |
+| Targets | x86-64 Linux only | Phase 1: x86-64 Linux (`x86_64-unknown-linux-gnu`), aarch64 Linux (`aarch64-unknown-linux-gnu`), and aarch64 macOS (`aarch64-apple-darwin`). Later: x86-64 macOS (best effort); GPU via CUDA PTX and Metal |
+| License / status | Apache-2.0, unmaintained research preview | MITNC-1.0 (`LicenseRef-MITNC-1.0`, MIT No Claude), source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5), public repo `BillSchumacher/krait` |
+
+Sources for the Rattle column: the anthropics/rattle repo at commit 3237c1496 (README, GUIDE, FFI README, heap README, semantics README), plus the research brief.
+
+---
+
+## 3. Language design
+
+### 3.1 Core type system and ownership
+
+- **Syntax:** Rust-like. Krait files use the extension `.kr`. A Rust dialect for porting existing `.rs` code is a later option, not in Phase 1.
+- **Ownership:** every value has one owner. `&T` is a shared borrow and `&mut T` an exclusive borrow. The borrow checker is Polonius-style and tracks loans per control-flow point.
+- **Linearity:** as in Rattle, a type is linear by default and must be consumed exactly once. `Drop` makes a type affine, and `Copy` makes it duplicable.
+- **Regions and arenas:** `Arena<'a>` allocates values that all live until the arena is dropped. This suits autodiff tapes and per-step scratch memory.
+- **Tensor views:** `Tensor<'a, T, S>` owns its storage. `View<'a, T, S>` and `ViewMut<'a, T, S>` borrow it. Views carry their shape and strides in the type when they are static, and in a header otherwise. Borrow rules prevent aliasing a `ViewMut` with any other view of the same storage.
+
+### 3.2 Contracts and proof obligations
+
+A function may declare:
+- `requires { P }`: the precondition the caller must prove.
+- `ensures { Q }`: the postcondition the function must prove.
+- `#[total]`: the function terminates and does not panic.
+- `effects(...)`: which effects it may have, such as `io`, `alloc`, `gpu` or `foreign`.
+
+Contracts are written in a small specification language embedded in braces. It has mathematical integers, sequences, shapes, real-valued specs for floats, and quantifiers over finite ranges. It is not a full dependent type theory.
+
+Every operation that could be undefined creates a verification condition (VC):
+
+| Operation | Obligation |
+|---|---|
+| `a + b`, `a - b`, `a * b` (integers) | No overflow, unless `wrapping_*`, `saturating_*` or `checked_*` is used |
+| `a / b`, `a % b` | `b != 0`, and no overflow of `MIN / -1` |
+| `xs[i]` | `i < len(xs)` |
+| `a as u8` | Value fits |
+| Float arithmetic (`f16`, `bf16`, `fp8_*`, `f32`, `f64`) by default | None: NaN results are allowed |
+| Float arithmetic under `forbid_nan` / `#[forbid_nan]` | Result is not NaN |
+| Tensor op `matmul(a, b)` | Inner dimensions agree; output shape matches the declared shape |
+| Broadcast | Shapes are broadcast-compatible |
+| `View` slicing | Slice within bounds; strides valid |
+| Call `g(x)` | `g`'s `requires` holds |
+| Foreign call | Boundary check emitted, or precondition proved by the caller |
+
+If every VC is discharged, the compiler emits no runtime check for that operation.
+
+**Example: a bounds-check-free accessor**
+
+~~~rust
+pub fn at<'a, T, const N: usize>(xs: &'a [T; N], i: usize) -> &'a T
+    requires { i < N }
+    ensures  { result == xs[i] }
+{
+    &xs[i]   // no bounds check: the caller proved i < N
+}
+~~~
+
+### 3.3 First-class ML numerics
+
+**Scalar types**
+
+| Type | Format | Notes |
+|---|---|---|
+| `f16` | IEEE binary16 | Conversions and arithmetic native where the hardware supports them, otherwise emulated by proved software sequences |
+| `bf16` | bfloat16 | Widening to f32 is exact; narrowing uses round-to-nearest-even by default |
+| `fp8_e4m3` | E4M3 (finite-only variant, as in OCP FP8) | Used for weights and activations; always paired with a scale |
+| `fp8_e5m2` | E5M2 | Used for gradients |
+| `f32` | IEEE binary32 | Default accumulator for reduced precision |
+| `f64` | IEEE binary64 | Reference numerics |
+| `tf32` | 19-bit tensor-core input mode | Not a storage type; an accumulation mode selected by `#[float_mode(tf32_inputs)]` on GPU kernels |
+
+**Conversions**
+- `x.to::<f32>()` widens exactly.
+- `x.to_rounded::<bf16>(Rounding::NearestEven)` narrows.
+- `v.cast::<f32>()` on `Simd<i32, N>` is a native vector conversion in MIR (`simd_cast`), never a scalar loop.
+- Quantized types `q8`, `q4` and `i8` come with scale-aware dot products that lower to VNNI `vpdpbusd`, NEON `sdot`/`smmla`, or a proved scalar fallback.
+
+**Float semantics and modes**
+
+Each float operation is specified against IEEE 754 under a **float mode**, a compile-time value with these fields:
+- rounding: nearest-even (default), toward zero, up or down
+- subnormals: `keep` (default, IEEE strict) or `flush` (FTZ/DAZ)
+- NaN policy: `allow` (default, for ML ergonomics: float operations may produce NaN and create no NaN obligation) or `forbid` (opt-in with `forbid_nan` on a function or `#[forbid_nan]` on a function, module or crate: each float operation must be proved not to produce NaN)
+
+~~~rust
+// IEEE strict: subnormals preserved, round to nearest even. NaN allowed (default).
+pub fn layernorm_ref(x: &[f32]) -> Vec<f32> { ... }
+
+// Opt in to proving that no NaN is produced.
+#[forbid_nan]
+pub fn layernorm_checked(x: &[f32]) -> Vec<f32> { ... }
+
+// Fast mode: flush subnormals to zero. The contract records the mode,
+// so proofs about results use FTZ semantics.
+#[float_mode(ftz, daz)]
+pub fn layernorm_fast(x: &[f32]) -> Vec<f32> { ... }
+~~~
+
+Rules:
+1. The float mode is part of a function's signature for proof purposes. A caller in a different mode may call a callee only through an explicit mode-switch boundary, which the compiler inserts and which saves and restores MXCSR (x86) or FPCR (ARM64).
+2. Around every foreign call, the runtime saves the float control register, sets the callee's declared mode, and restores it afterwards. A C library that turns on FTZ therefore cannot silently invalidate Krait float proofs, which is the failure Rattle's model is exposed to.
+3. Changing the rounding mode is allowed only through the same scoped mechanism.
+4. Proofs about floats use real-valued specifications with explicit error bounds when a contract needs them. Tier 1 discharges simple float goals with interval reasoning, and harder ones go to the floating-point SMT theory or to Tier 2.
+
+### 3.4 Const-generic arithmetic and tensor shapes
+
+Krait allows arithmetic in const-generic expressions and in array and shape positions:
+- operators `+`, `-`, `*`, `/`, `%` on const parameters
+- `min`, `max`, `ceil_div`
+- shape concatenation and broadcasting as type-level functions
+
+~~~rust
+pub struct Tensor<T, S: Shape> { ... }          // S is a shape: a list of Dim
+pub type Dim = usize;                           // static, or symbolic at run time
+
+// Compile-time shape math
+pub fn conv_out<const N: usize, const K: usize, const S: usize, const P: usize>()
+    -> usize
+{
+    (N + 2 * P - K) / S + 1
+}
+~~~
+
+**Shape checking**
+- Shapes are lists of dimensions. A dimension is either a constant expression over const generics or a symbolic run-time value.
+- Broadcasting follows NumPy rules. Compatibility is a VC.
+- Matmul shapes: `[B, M, K] x [B, K, N] -> [B, M, N]`, with batch dimensions broadcast.
+- A shape VC that mentions only const generics and linear arithmetic is decided by the shape solver (§4.2). If it can't be decided, the compiler emits a runtime check only in debug builds. In proved builds it reports an open goal, unless the programmer writes `#[runtime_check]`, which keeps the check and records it in the build report.
+
+~~~rust
+pub fn matmul<T: Float, const B: usize, const M: usize, const K: usize, const N: usize>(
+    a: &Tensor<T, [B, M, K]>,
+    b: &Tensor<T, [B, K, N]>,
+) -> Tensor<T, [B, M, N]> { ... }
+
+pub fn attention<const B: usize, const H: usize, const L: usize, const D: usize>(
+    q: &Tensor<bf16, [B, H, L, D]>,
+    k: &Tensor<bf16, [B, H, L, D]>,
+    v: &Tensor<bf16, [B, H, L, D]>,
+) -> Tensor<bf16, [B, H, L, D]> { ... }
+~~~
+
+### 3.5 Example (a): verified bf16 matmul kernel with const-generic shapes
+
+~~~rust
+use krait::simd::{Simd, dot_bf16_f32};   // lowers to vdpbf16ps / bfdot where available
+use krait::tensor::{Tensor, Shape};
+
+/// C[b, i, j] = sum_k f32(A[b, i, k]) * f32(B[b, k, j]), accumulated in f32.
+#[total]
+pub fn matmul_bf16<const B: usize, const M: usize, const K: usize, const N: usize>(
+    a: &Tensor<bf16, [B, M, K]>,
+    b: &Tensor<bf16, [B, K, N]>,
+    c: &mut Tensor<f32, [B, M, N]>,
+)
+    requires { K % 32 == 0 }                 // kernel walks K in 32-lane blocks
+    ensures  { forall b in 0..B, i in 0..M, j in 0..N {
+                   c.new[b, i, j] == spec::dot_f32(a[b, i, 0..K], b[b, 0..K, j])
+               } }
+{
+    for bb in 0..B {
+        for i in 0..M {
+            for j in (0..N).step_by(16) {
+                let mut acc: Simd<f32, 16> = Simd::splat(0.0);
+                for kk in (0..K).step_by(32) {
+                    let av: Simd<bf16, 32> = a.load_row_block(bb, i, kk);
+                    let bv: Simd<bf16, 32 * 16> = b.load_panel_bf16(bb, kk, j);
+                    acc = dot_bf16_f32(av, bv, acc);
+                }
+                c.store_row_block(bb, i, j, acc);
+            }
+        }
+    }
+}
+~~~
+
+Proof notes:
+- `a.load_row_block(bb, i, kk)` requires `kk + 32 <= K`. The loop invariant `kk + 32 <= K`, together with `requires { K % 32 == 0 }`, discharges it, so there are no bounds checks.
+- The loop ranges are bounded by const generics, so the termination measure is trivial.
+- The postcondition compares against a spec-level dot product with f32 accumulation. Rounding differences between SIMD and scalar order are allowed only if the contract says so. Here the spec fixes the accumulation order per block.
+- `N % 16 == 0` is also needed. The compiler reports it as an open goal if the caller can't prove it, which is intended: the example shows the diagnostic.
+
+A hand-written kernel can replace the body with verified assembly:
+
+~~~rust
+#[kernel(target = "x86_64+avx512bf16")]
+asm fn matmul_bf16_avx512bf16<const M: usize, const K: usize, const N: usize>(...)
+    implements matmul_bf16   // proved equivalent to the reference body
+{ ... }
+~~~
+
+The kernel is checked against the reference body for all inputs that meet `requires`, as in Rattle's `asm fn`. Unlike Rattle, kernels stay enabled in library builds and across FFI, because the equivalence proof is attached to the kernel, not to the final executable.
+
+### 3.6 Example (b): proved Python/C cdylib export with checked preconditions
+
+A library that foreign code calls cannot assume the caller proved anything. Krait therefore splits each export into:
+- a **proved inner function** with contracts
+- a **boundary wrapper** that checks the preconditions at run time and converts failures into errors
+
+~~~rust
+// crate-type = "cdylib"
+use krait::ffi::{BoundaryError, Slice};
+
+/// Proved inner function: no runtime checks.
+#[total]
+pub fn scale_bf16<const N: usize>(x: &mut [bf16; N], s: f32)
+    requires { s.is_finite() }
+    ensures  { forall i in 0..N { x.new[i] == spec::round_bf16(x.old[i].to_f32() * s) } }
+{ ... }
+
+/// Boundary export: checks the precondition, validates the raw pointer and length,
+/// and never lets a panic unwind into C or Python.
+#[export(c, name = "krait_scale_bf16")]
+pub extern "C" fn scale_bf16_boundary(ptr: *mut bf16, len: usize, s: f32) -> i32 {
+    boundary! {
+        check ptr_valid(ptr, len, align_of::<bf16>()), else BoundaryError::BadPointer;
+        check s.is_finite(),                          else BoundaryError::Precondition;
+        let x: &mut [bf16] = unsafe_boundary::slice_mut(ptr, len);
+        scale_bf16_dyn(x, s);          // dynamic-length wrapper of the proved kernel
+        Ok(0)
+    }
+}
+~~~
+
+Rules:
+1. `#[export]` generates the wrapper. The wrapper is verified to check every `requires` of the inner function, and to validate pointer, length, alignment and aliasing assumptions that C or Python cannot express.
+2. A panic inside an export becomes an error code (C) or an exception (Python). It never unwinds across the boundary.
+3. The boundary's `unsafe_boundary` block is part of the trusted boundary code. It is small, reviewed, and listed in the build report.
+4. Python buffers arrive through the buffer protocol or DLPack. The wrapper checks dtype, shape, strides and device, and the proved inner function receives a typed `View` or `ViewMut`.
+5. The library keeps its proofs. There is no forced unproved mode for cdylibs.
+6. The exported surface is a stable C ABI (`extern "C"`, fixed calling convention, versioned symbol names). Python uses a thin wrapper package that loads the shared library and calls that C ABI, for example through `ctypes` or `cffi`. Krait does not generate CPython extension modules.
+
+**Python side (thin wrapper package over the stable C ABI)**
+
+~~~python
+import krait_kernels
+krait_kernels.scale_bf16(weights_bf16_numpy_array, 0.5)   # raises KraitBoundaryError on bad dtype/shape
+~~~
+
+### 3.7 Example (c): safe mmap weight loading with a fault-aware contract
+
+Rattle leaves `mmap` out of its model because another process can truncate a mapped file, after which touching the mapping raises SIGBUS. Krait models this explicitly instead of banning it.
+
+~~~rust
+use krait::fs::{MappedFile, MappedSlice, MapError};
+use krait::tensor::{TensorHeader, DType};
+
+/// A read-only mapping of a safetensors file.
+pub fn load_weights(path: &Path) -> Result<MappedFile, MapError>
+    effects(io)
+{
+    MappedFile::open_read_only(path)   // maps with PROT_READ, MAP_PRIVATE
+}
+
+pub fn tensor_bytes<'a>(m: &'a MappedFile, name: &str)
+    -> Result<MappedSlice<'a, u8>, MapError>
+{
+    let h: TensorHeader = m.safetensors_header()?;
+    let range = h.entry(name)?.byte_range();
+    m.slice(range)                    // bounds checked against the mapped length
+}
+
+/// Reading from a mapping may fault if the file was truncated by someone else.
+/// The contract says so: the result is Ok, or a defined Fault error.
+pub fn copy_tensor(src: MappedSlice<'_, u8>, dst: &mut [u8]) -> Result<(), MapError>
+    requires { dst.len() == src.len() }
+    ensures  { result == Ok(()) ==> dst.new[..] == spec::file_bytes(src) }
+    ensures  { result == Err(MapError::Fault) ==> spec::mapping_invalidated(src) }
+{
+    src.try_copy_to(dst)              // installs a scoped fault handler for the copy
+}
+~~~
+
+**Fault model**
+1. A `MappedSlice` may only be read through fault-aware accessors (`try_copy_to`, `try_read`, `try_iter`), or inside a `with_fault_handler` scope. Plain indexing on a `MappedSlice` is a compile error unless the mapping is **sealed**.
+2. **Sealed mappings** are mappings that cannot be truncated:
+   - a Linux `memfd` sealed with `F_SEAL_SHRINK | F_SEAL_WRITE`, optionally after copying the file into it
+   - a file opened with a mandatory or advisory lock that the platform enforces, where available
+   - a private copy
+
+   For sealed mappings, `MappedSlice` implements normal indexing, because SIGBUS from truncation is impossible.
+3. For unsealed mappings, the runtime installs a signal handler for SIGBUS (Linux) and for the Mach exception or SIGBUS on macOS. A fault inside a fault-aware scope sets a thread-local flag, and the accessor returns `Err(MapError::Fault)`. A fault outside any scope aborts with a diagnostic that names the mapping.
+4. The semantics treats a faulting access as a defined event with two outcomes, normal or fault, so contracts can state both, as above.
+5. `mlock`, `madvise` (prefetch, huge pages) and `O_DIRECT` reads are available as ordinary IO operations with their own contracts.
+
+### 3.8 Other language features carried over from Rattle
+- `async`/futures with pinning
+- leveled locks for deadlock freedom (optional)
+- trait contracts
+- termination measures for loops and recursion
+- a verified kernel form (`asm fn` / `#[kernel]`)
+
+---
+
+## 4. Verification architecture
+
+### 4.1 Two-tier model
+
+| Tier | Engine | Purpose | Target latency |
+|---|---|---|---|
+| Tier 1a | Decidable fragment: linear integer arithmetic, shape arithmetic, bounds, simple congruence | Most bounds, overflow and shape goals | Milliseconds per function |
+| Tier 1b | SMT: Z3 (default) and CVC5 behind one solver port (QF_LIA, QF_BV, arrays, floating-point theory, quantifiers with patterns) | Remaining obligations, loop invariants supplied by annotations | Sub-second per function for typical code |
+| Tier 2 | Deep verification: the Krait-native proof checker, a small auditable kernel of Krait's own that checks explicit proof terms, used for separation-logic proofs of unsafe code and hard functional specs | Optional, per function or crate | Unbounded; run in CI, not in the edit loop |
+
+- Every goal goes to Tier 1 first.
+- If Tier 1 cannot prove a goal, the diagnostic says whether the goal is **false** (with a counterexample) or **unknown** (with the reason: quantifiers, nonlinear arithmetic, missing invariant).
+- Unknown goals can be annotated with hints (`prove!`, loop invariants, lemmas) or sent to Tier 2.
+- Proof results are cached per function, keyed by a hash of the function body, its contracts, and the contracts of its callees. Editing one function rechecks only that function and the callers whose assumptions changed.
+
+### 4.2 VC generation
+
+1. **Borrow check and type check** produce typed HIR.
+2. **Lower to MIR** in SSA-like form with explicit places.
+3. **Ownership and permission facts** from the borrow checker become assumptions (for example, non-aliasing of `&mut`).
+4. **Weakest-precondition generation** walks each MIR function backwards from its `ensures` and from each implicit obligation, producing VCs.
+5. **Loop invariants:** inferred for simple counted loops (bounds, monotonic indices), otherwise annotated.
+6. **Shape solver:** normalizes shape expressions to polynomials over const generics and decides linear equalities and inequalities. Broadcast and matmul rules are built-in lemmas.
+7. **SMT encoding:** integers as mathematical integers with range constraints, bit-vectors for wrapping arithmetic, arrays for slices and tensors, and the floating-point theory for float goals.
+
+### 4.3 Agent-friendly diagnostics
+
+Every failed or unknown goal produces a JSON record:
+
+~~~json
+{
+  "code": "K0301",
+  "kind": "bounds",
+  "status": "false",
+  "function": "matmul_bf16",
+  "span": {"file": "src/kernels/matmul.kr", "line": 24, "col": 31},
+  "obligation": "kk + 32 <= K",
+  "assumptions": ["K % 32 == 0", "kk < K", "kk % 32 == 0"],
+  "counterexample": {"K": 48, "kk": 32, "note": "loop step 32 with K = 48 leaves kk = 32, kk + 32 = 64 > 48"},
+  "suggested_fixes": [
+    "add requires { K % 32 == 0 } and clamp the tail with a scalar loop",
+    "change step to a divisor implied by requires"
+  ],
+  "trust": []
+}
+~~~
+
+- The schema is versioned.
+- Counterexamples give concrete values for parameters and inputs.
+- Suggested fixes are hints, never applied automatically.
+- Mutation check: as Rattle's skill recommends, the tool can break a body on purpose (`krait mutate`) and confirm that the build then fails. This catches contracts that are too weak.
+
+### 4.4 Trust boundaries and axioms
+
+- `unsafe { ... }` marks code the borrow checker cannot verify. It must be proved in the logic (Tier 1 with permission facts, or Tier 2 separation logic).
+- `unsafe_axiom("reason") { ... }` marks an assumption the checker accepts without proof. Each use is recorded.
+- Foreign functions declare contracts. Those contracts are axioms.
+- **Axiom manifest:** every build writes `<artifact>.axioms.json`, listing each axiom, its source (foreign contract, `unsafe_axiom`, hardware model), and the functions that rely on it. CI can fail on new axioms through an allowlist.
+
+### 4.5 Proved cdylib, Python extensions and C/CUDA FFI
+
+**Exports (Krait called from outside)**
+- Generated boundary wrappers (§3.6) check preconditions and validate memory.
+- The inner functions keep their proofs.
+- The exported library's report lists the boundary wrappers as reviewed trusted code.
+
+**Imports (Krait calling outside)**
+- `extern "C"` declarations carry contracts. Calls either prove the precondition or, with `#[boundary_check]`, check it at run time.
+- Callbacks from C into Krait go through generated trampolines that check the callback's preconditions and catch panics.
+- Verified kernels (`#[kernel]`) may be used in programs that call foreign code, because the kernel's equivalence proof is independent of the link.
+
+**CUDA and GPU libraries**
+- GPU driver and library calls (CUDA driver API, cuBLAS, Metal) are foreign calls with contracts, for example that a device pointer is valid for `n` elements of dtype `T`.
+- Device buffers are typed as `DeviceTensor<T, S, D>`, where `D` is the device. Host and device tensors cannot be mixed without an explicit copy.
+- GPU kernels written in Krait are compiled from MIR (§5.4) and verified with the same contracts. The GPU execution model is assumed, and that assumption is listed in the manifest.
+
+### 4.6 Backend trust
+
+In v0 the code generators are trusted. Optional **translation validation** in deep mode checks, per function, that the generated machine code refines the MIR. It does this with SMT over a model of the emitted instructions, similar in spirit to Alive2. A verified backend can be a later project.
+
+---
+
+## 5. Compiler and runtime architecture
+
+### 5.1 Pipeline
+
+~~~
+.kr source
+  │  lexer, parser, name resolution, macro expansion (declarative only in v0)
+  ▼
+AST ──► HIR (type check, const-generic evaluation, shape normalization)
+  │
+  ▼
+Borrow check (Polonius-style loans) + linearity check
+  │
+  ▼
+Typed MIR  (native ops: simd_cast, simd_dot, tensor_matmul, fp8/bf16 convert,
+  │         float_mode_switch, fault_scope, atomic with explicit ordering)
+  │
+  ├──► VC generation ──► shape solver ──► SMT (Z3/CVC5) ──► [Tier 2 deep proofs]
+  │         │                                   │
+  │         └── diagnostics (JSON + counterexamples) ◄┘
+  ▼
+Codegen
+  ├── Dev: LLVM O0/O1, compile-once generics + witness tables, incremental object cache
+  └── Release: LLVM O3, selective monomorphization of hot generic kernels
+                (MLIR optional later for tensor/GPU lowering)
+  │
+  ▼
+Object files ──► linker ──► executable / cdylib (stable C ABI; Python via thin wrapper) / GPU module
+~~~
+
+### 5.2 MIR
+
+MIR is a typed control-flow graph of basic blocks with explicit places, as in Rust. Krait adds ML-oriented operations so that lowering does not lose information:
+- `simd_cast<Src, Dst, N>`: vector conversions, including int↔float, bf16↔f32 and fp8↔f16/f32
+- `simd_dot` and `simd_dot_i8`: dot products, lowered to VNNI, BF16 dot, NEON dotprod/I8MM or SVE2
+- `tensor_*`: shape-checked tensor primitives that lower to loops, BLAS calls or GPU kernels
+- `float_mode_switch`: save, set and restore MXCSR/FPCR
+- `fault_scope_begin` / `fault_scope_end`: mapped-memory fault handling
+- atomics with explicit orderings, including `Relaxed`
+
+MIR semantics define:
+- integer overflow as undefined unless wrapping, so it must be proved absent
+- float results per float mode
+- memory faults on mappings
+- atomics under the C11 model
+
+### 5.3 Generics and compile speed
+
+- **Compile-once generics:** a generic function is compiled once. It receives a **witness table** that describes the sizes, alignments, drop glue and trait methods of its type arguments. This is Swift's approach, and Rattle's.
+- **One backend, LLVM, from Phase 1:** LLVM handles both fast dev builds (O0/O1) and release builds (O3).
+- **Dev builds:** LLVM at O0/O1 with compile-once generics and witness tables. Incremental mode caches per-function machine code keyed by content hash, and re-links changed objects.
+- **Release builds:** LLVM O3 with selective monomorphization, which specializes hot generic kernels, chosen by profile or by `#[specialize]`, while cold generic code stays shared.
+- **Target:** under 100 ms from edit to binary for incremental dev builds on medium crates. This is to be measured with a benchmark suite in CI.
+
+### 5.4 Backends and targets
+
+| Target | Phase | Dev builds | Release builds | Vector / matrix ISA |
+|---|---|---|---|---|
+| x86-64 Linux (`x86_64-unknown-linux-gnu`) | Phase 1 | LLVM O0/O1 | LLVM O3 | AVX2 baseline; AVX-512, AVX-VNNI, AVX-512-BF16, AMX optional via target features |
+| aarch64 Linux (`aarch64-unknown-linux-gnu`) | Phase 1 | LLVM O0/O1 | LLVM O3 | NEON, dotprod, I8MM, BF16, SVE2 |
+| aarch64 macOS (`aarch64-apple-darwin`) | Phase 1 | LLVM O0/O1 | LLVM O3 | NEON, BF16 where available |
+| x86-64 macOS | Later (best effort) | LLVM O0/O1 | LLVM O3 | AVX2 |
+| NVIDIA GPU | Phase 3 | n/a | MIR → NVVM/PTX (via LLVM NVPTX) or CUDA C emission | Tensor cores through vendor libraries first |
+| Apple GPU | Phase 3 | n/a | MIR → Metal Shading Language or AIR | MPS for library kernels |
+
+**GPU lowering**
+- A function marked `#[gpu_kernel]` is checked for GPU-legal MIR: no heap allocation, no host IO, bounded loops or explicit grid/block mapping.
+- Its contracts include launch-shape obligations, such as `thread_id < n`, which remove bounds checks in the kernel.
+- Host-side launch wrappers are proved to pass buffers of the right size and dtype.
+
+### 5.5 Systems runtime
+
+**Allocator**
+- Thread-caching, segment-based design (mimalloc-style).
+- One huge-page policy per segment class, so adjacent mappings have matching flags and the kernel can merge them. Large tensor arenas reserve contiguous address ranges with `PROT_NONE` and commit on demand.
+- No fixed cap from mapping fragmentation. Limits come from the OS address space and memory.
+- Optional arena and pooling allocators for per-step ML scratch memory.
+
+**IO and memory**
+- `mmap`, `munmap`, `mprotect`, `madvise`, `mlock`/`munlock`, `O_DIRECT`, and io_uring on Linux.
+- `MappedSlice` with the fault model in §3.7.
+
+**Parallelism and placement**
+- Thread pools with affinity (`sched_setaffinity` on Linux, affinity hints on macOS).
+- NUMA placement (`mbind`, `set_mempolicy`) on Linux.
+- Shared-memory segments for inter-process tensor exchange, with ownership contracts.
+- Process spawning and pipes.
+
+**Atomics**
+- True `Relaxed`, `Acquire`, `Release`, `AcqRel` and `SeqCst` orderings, lowered to the target's instructions with the C11 memory model.
+
+**Float control**
+- Save and restore of MXCSR/FPCR around foreign calls and at mode-switch boundaries.
+
+**Foreign boundaries**
+- Panic-to-error conversion at exports.
+- Signal handling for mapping faults.
+
+### 5.6 Tooling
+- `krait build`, `krait check` (verify only), `krait test`, `krait prove --deep`, `krait mutate`, `krait axioms`.
+- Cargo-like package manager and lockfile (planned).
+- Language server with inline goal status.
+- Agent skill describing the diagnostic schema and the proof-repair loop.
+
+### 5.7 Implementation architecture (compiler codebase)
+- **Host language:** Rust.
+- **Clean architecture:**
+  - `domain`: syntax, types, MIR semantics
+  - `application`: use cases such as check, build and prove
+  - `ports`: traits for solver, backend, file system
+  - `adapters`: Z3/CVC5 bindings, LLVM, the Krait-native Tier 2 checker, OS runtime
+- Dependencies point inward. Solver and backend are replaceable behind ports.
+- Unit tests use in-memory fakes. Integration tests run the real solvers and backends.
+
+---
+
+## 6. Phased roadmap and locked-in decisions
+
+### 6.1 Roadmap
+
+All phases use strict TDD (a failing test before production code), clean architecture, and merge commits only, with no force pushes.
+
+**Phase 1: core language and fast dev loop**
+- Lexer, parser, name resolution for the core language.
+- Type checker, const generics with arithmetic, shape normalization.
+- Ownership, Polonius-style borrow checker, linearity.
+- Contracts, VC generation, shape solver, SMT Tier 1 with Z3 (default) and CVC5 behind one solver port.
+- Structured JSON diagnostics with counterexamples.
+- `f16`, `bf16`, `fp8_e4m3`, `fp8_e5m2`, `f32`, `f64` scalar types with conversions; NaN allowed by default, `forbid_nan` / `#[forbid_nan]` opt-in.
+- LLVM backend from the start: O0/O1 dev builds with compile-once generics, witness tables and an incremental cache, and O3 release builds.
+- Targets: x86-64 Linux (`x86_64-unknown-linux-gnu`), aarch64 Linux (`aarch64-unknown-linux-gnu`), and aarch64 macOS (`aarch64-apple-darwin`).
+- Repository `BillSchumacher/krait`, licensed MITNC-1.0 (`LicenseRef-MITNC-1.0`, MIT No Claude). The license is source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5).
+- Exit criteria: bounds-check-free proved builds for sample kernels; debug and unproved builds memory-safe; edit-to-binary latency measured.
+
+**Phase 2: systems and interop for ML**
+- SIMD types with native vector casts and dot products; AVX-512/VNNI, NEON dotprod/I8MM, SVE2 lowering.
+- Scoped float modes and foreign-call float-state save/restore.
+- Proved `cdylib` with a stable C ABI, generated boundary wrappers and axiom manifests, plus the thin Python wrapper package over that ABI.
+- C FFI with callbacks through checked trampolines.
+- `MappedSlice`, the SIGBUS fault model, sealed mappings, `mlock`, `madvise`, `O_DIRECT`.
+- Scalable allocator, NUMA, affinity, shared memory, true relaxed atomics.
+- Exit criteria: a Python-callable bf16 kernel library with proofs kept; loading a multi-GB safetensors file by mmap.
+
+**Self-hosting (required before release)**
+- Rust remains the bootstrap host. The first compiler is the existing Rust `krait` binary.
+- Stage 0: `str`, unit `enum`/`match`, file IO and print builtins, and a lexer written in Krait (`selfhost/lexer.kr`) compiled by the host.
+- Later stages: structs, growable buffers, modules, then parser, type checker, and codegen in Krait.
+- Stage 1 implementation notes: named structs support field access and literals; `Buf` is a linear growable byte buffer with `buf_new`, `buf_push`, `buf_len`, and `buf_byte`; `mod name;` loads `name.kr` beside the current file, inline `mod name { ... }` is also accepted, and `use name::item;` brings a module item into scope. Qualified calls use `name::item(...)`.
+- Stage 2 start: `selfhost/parser.kr` tokenizes and parses `examples/add.kr` and prints the function count. Mutable references are affine so a `&mut Buf` parameter can be used more than once; the borrow checker still rejects overlapping mutable loans.
+- Exit criteria: a Krait compiler written in Krait compiles itself, and that compiler can compile the same sources. Release does not ship until this loop works.
+
+**Phase 3: autodiff, GPU and release optimization**
+- MIR-level reverse-mode autodiff: a tape or graph built from MIR ops, with shape and definedness proofs for backward ops.
+- CUDA PTX and Metal kernel lowering; typed device tensors; vendor-library bindings with contracts.
+- Selective monomorphization for hot kernels in LLVM O3 release builds; optional MLIR for tensor/GPU lowering.
+- Optional translation validation and the Krait-native Tier 2 proof checker.
+- Exit criteria: train a small transformer end to end on CPU and GPU from Krait, with proved shapes and memory safety; release performance compared with Rust/LLVM and PyTorch baselines.
+- Phase 3 implementation notes: reverse-mode scalar gradients are built from MIR; matmul backward shapes are checked with the shape solver; `#[gpu_kernel]` rejects host IO and lowers to NVPTX/PTX and Metal; `DeviceTensor` cannot mix with host `Tensor`; vendor GPU calls appear in the axiom manifest; release O3 emits `*_specialized` clones for `#[specialize]`; the Tier 2 kernel checks explicit proof terms; translation validation checks MIR adds against LLVM; `examples/tiny_transformer.kr` trains on CPU and the GPU path emits PTX/Metal before the same training math. Hosts without an NVIDIA GPU or PyTorch still emit PTX/Metal and record PyTorch as unavailable.
+
+### 6.2 Locked-in decisions
+
+Bill locked these decisions on Dec 20, 2026. They are final for v1.
+
+| # | Decision | Locked choice |
+|---|---|---|
+| 1 | Language name | Krait |
+| 2 | Host implementation language | Rust for the bootstrap compiler; the released compiler is written in Krait and compiles itself |
+| 3 | Phase 1 codegen backend | LLVM from the start, for both fast O0/O1 dev builds and O3 release builds, with compile-once generics and witness tables for fast incremental dev builds and selective monomorphization for hot kernels in release |
+| 4 | Tier 1 SMT solver | Both Z3 and CVC5 behind one solver port, Z3 as default |
+| 5 | Tier 2 deep proof engine | Krait-native proof checker: Krait's own small, auditable kernel |
+| 6 | Default float NaN policy | NaN allowed by default for ML ergonomics; `forbid_nan` / `#[forbid_nan]` opt-in |
+| 7 | Reduced precision (fp8) | Phase 1: `fp8_e4m3` and `fp8_e5m2` scalar types and conversions, alongside `f16`, `bf16`, `f32` and `f64` |
+| 8 | Python interop | Stable C ABI plus a thin Python wrapper package |
+| 9 | Phase 1 target platforms | x86-64 Linux (`x86_64-unknown-linux-gnu`), aarch64 Linux (`aarch64-unknown-linux-gnu`), and aarch64 macOS (`aarch64-apple-darwin`) |
+| 10 | Repository | Public GitHub repository `BillSchumacher/krait` (https://github.com/BillSchumacher/krait) |
+| — | License | MITNC-1.0 (`LicenseRef-MITNC-1.0`, MIT No Claude); source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5) |
+
+---
+
+## Appendix A. Glossary
+
+- **VC:** verification condition, a logical formula that must be proved for a program point to be safe or correct.
+- **Witness table:** run-time table of type layout and methods passed to compile-once generic code.
+- **FTZ/DAZ:** flush-to-zero and denormals-are-zero, CPU modes that replace subnormal floats with zero.
+- **Sealed mapping:** a memory mapping that cannot be truncated, so reading it cannot raise SIGBUS from truncation.
+- **Axiom manifest:** the list of assumptions a build relied on.
+- **MITNC:** MIT No Claude. Canonical text: MIT + NO CLAUDE License (MITNC-1.0), SPDX `LicenseRef-MITNC-1.0`. Source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5).
+- **`forbid_nan`:** opt-in mark that makes float operations prove they do not produce NaN.
+
+## Appendix B. Sources
+
+- Rattle repository: https://github.com/anthropics/rattle (commit 3237c1496)
+- Rattle research brief: `/workspace/rattle-research.md`
+- Third-party ML audit of Rattle: https://macintog.github.io/rattle-ml-audit/
+- Community ML library in Rattle: https://github.com/ZW471/ml-with-rattle
+- Krait repository: https://github.com/BillSchumacher/krait
