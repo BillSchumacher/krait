@@ -92,7 +92,7 @@ krait build selfhost/krait.kr --unproved --static -o /tmp/kraitc
 /tmp/kraitc axioms examples/add.kr
 ```
 
-`selfhost/krait.kr` speaks the host commands: `krait check`, `krait build`, `krait test`, and `krait axioms`. It also accepts fixed-length arrays, several `const` parameters, `f32`, `bf16`, `for` loops, and borrowed tensors, as in `examples/array.kr`, `examples/at.kr`, `examples/forbid_nan_scale.kr`, `examples/dot_bf16.kr`, and `examples/matmul_bf16.kr`.
+`selfhost/krait.kr` speaks the host commands: `krait check`, `krait build`, `krait test`, and `krait axioms`. It also accepts fixed-length arrays, several `const` parameters, `f32`, `f64`, `bf16`, `for` loops, borrowed tensors, unit `enum` values, `match`, and `extern "C"` blocks, as in `examples/array.kr`, `examples/at.kr`, `examples/forbid_nan_scale.kr`, `examples/dot_bf16.kr`, `examples/matmul_bf16.kr`, and `examples/gpu_dot.kr`.
 
 `check` prints `ok: <file>` or `K0201 <file>:<line>: <message>`. An index that is not proved in range is `K0301`. `build` prints `built <path>` or `K0201: <message>`. `test` prints `test ok: <file>`. `axioms` prints the JSON manifest. `--json` on `check` prints the same diagnostic object as the host.
 

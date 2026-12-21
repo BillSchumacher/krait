@@ -25,6 +25,12 @@ fn ty_unit() -> Ty { Ty { kind: 7, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 
 fn ty_struct(sid: u8) -> Ty { Ty { kind: 8, is_ref: 0, is_mut: 0, sid: sid, elem: 0, cg: 0 } }
 fn ty_f32() -> Ty { Ty { kind: 10, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
 fn ty_bf16() -> Ty { Ty { kind: 11, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
+fn ty_enum(sid: u8) -> Ty { Ty { kind: 13, is_ref: 0, is_mut: 0, sid: sid, elem: 0, cg: 0 } }
+fn ty_f64() -> Ty { Ty { kind: 14, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
+
+fn floaty(t: Ty) -> bool {
+    t.is_ref == 0 && (t.kind == 10 || t.kind == 14)
+}
 
 fn ty_ref(t: Ty, is_mut: u8) -> Ty {
     Ty { kind: t.kind, is_ref: 1, is_mut: is_mut, sid: t.sid, elem: t.elem, cg: t.cg }
@@ -110,6 +116,10 @@ struct Tab {
     ts_rank: Buf,
     ts_dim: Buf,
     ts_flag: Buf,
+    en_name: Buf,
+    en_voff: Buf,
+    en_vcnt: Buf,
+    en_vname: Buf,
 }
 
 fn tab_new() -> Tab {
@@ -149,6 +159,10 @@ fn tab_new() -> Tab {
         ts_rank: buf_new(),
         ts_dim: buf_new(),
         ts_flag: buf_new(),
+        en_name: buf_new(),
+        en_voff: buf_new(),
+        en_vcnt: buf_new(),
+        en_vname: buf_new(),
     }
 }
 
@@ -280,6 +294,48 @@ fn lookup_fn(t: &Tab, name: usize) -> usize {
     while i < n {
         if read_u32(&t.fn_name, i) == name { return i; }
         i = i + 1;
+    }
+    n
+}
+
+fn lookup_enum(t: &Tab, name: usize) -> usize {
+    let n: usize = buf_len(&t.en_vcnt);
+    let mut i: usize = 0;
+    while i < n {
+        if read_u32(&t.en_name, i) == name { return i; }
+        i = i + 1;
+    }
+    n
+}
+
+fn enum_tag(t: &Tab, joined: usize) -> i32 {
+    let n: usize = buf_len(&t.en_vcnt);
+    let mut e: usize = 0;
+    while e < n {
+        let off: usize = read_u32(&t.en_voff, e);
+        let cnt: usize = buf_byte(&t.en_vcnt, e) as usize;
+        let mut v: usize = 0;
+        while v < cnt {
+            if read_u32(&t.en_vname, off + v) == joined { return v as i32; }
+            v = v + 1;
+        }
+        e = e + 1;
+    }
+    0 - 1
+}
+
+fn enum_of_tag(t: &Tab, joined: usize) -> usize {
+    let n: usize = buf_len(&t.en_vcnt);
+    let mut e: usize = 0;
+    while e < n {
+        let off: usize = read_u32(&t.en_voff, e);
+        let cnt: usize = buf_byte(&t.en_vcnt, e) as usize;
+        let mut v: usize = 0;
+        while v < cnt {
+            if read_u32(&t.en_vname, off + v) == joined { return e; }
+            v = v + 1;
+        }
+        e = e + 1;
     }
     n
 }
