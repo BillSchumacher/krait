@@ -1,0 +1,25 @@
+[package]
+name = "krait-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Krait command-line compiler. MITNC-1.0 source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5)."
+
+[[bin]]
+name = "krait"
+path = "src/main.rs"
+
+[dependencies]
+krait-application = { workspace = true }
+krait-adapters = { workspace = true }
+krait-domain = { workspace = true }
+krait-ports = { workspace = true }
+serde_json = { workspace = true }
+krait-runtime = { workspace = true }
+
+[dev-dependencies]
+krait-application = { workspace = true }
+krait-adapters = { workspace = true }
