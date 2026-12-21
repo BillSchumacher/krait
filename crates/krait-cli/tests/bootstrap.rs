@@ -6,6 +6,23 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
+fn selfcompile_script_uses_krait_without_cargo() {
+    let script = repo_root().join("scripts/selfcompile.sh");
+    let text = std::fs::read_to_string(&script).expect("scripts/selfcompile.sh");
+    assert!(
+        text.lines().all(|line| {
+            let code = line.split('#').next().unwrap_or("");
+            !code.contains("cargo")
+        }),
+        "selfcompile.sh must compile with the krait binary, not cargo"
+    );
+    assert!(
+        text.contains("selfhost/krait.kr"),
+        "selfcompile.sh must compile the Krait compiler"
+    );
+}
+
+#[test]
 fn verify_selfhost_bootstrap_script_reaches_stage3_fixed_point() {
     let script = repo_root().join("scripts/verify-selfhost-bootstrap.sh");
     assert!(

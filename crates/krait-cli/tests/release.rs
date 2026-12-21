@@ -62,6 +62,7 @@ fn krait_release_writes_tarball_and_sha256sums() {
     );
     let names = String::from_utf8_lossy(&tar.stdout);
     assert!(names.contains("krait"), "{names}");
+    assert!(names.contains("libkrait_runtime.a"), "{names}");
     assert!(names.contains("LICENSE"), "{names}");
     assert!(names.contains("README.md"), "{names}");
     let check = Command::new("sha256sum")

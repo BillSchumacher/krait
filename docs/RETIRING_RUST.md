@@ -31,7 +31,7 @@ $ readelf -d ./krait-app
 
 `krait release` and `scripts/release.sh` write:
 
-- `dist/krait-<version>-<target>.tar.gz` — standalone `krait`, `LICENSE`, `README.md`
+- `dist/krait-<version>-<target>.tar.gz` — standalone `krait`, `libkrait_runtime.a`, `LICENSE`, `README.md`
 - `dist/krait-selfhost-<version>-<target>.tar.gz` — standalone `krait-selfhost`, `LICENSE`, `README.md`
 - `dist/SHA256SUMS` — SHA-256 checksums for those archives
 
@@ -47,11 +47,13 @@ Push a tag that matches the workspace version, for example `v0.1.0`, to run `.gi
 4. **Fixed point.** `stage2` and `stage3` must emit identical C for `selfhost/krait.kr`.
 5. **Smoke.** `stage3` compiles and runs `examples/add.kr` and rejects `examples/type_error.kr`.
 
-Run the chain with:
+Run the chain with a `krait` binary and its runtime, without building the compiler through cargo:
 
 ```bash
-./scripts/verify-selfhost-bootstrap.sh
+KRAIT_BIN=./krait KRAIT_RUNTIME_LIB=./libkrait_runtime.a ./scripts/selfcompile.sh
 ```
+
+`./scripts/verify-selfhost-bootstrap.sh` does the same after it finds or builds those two tools.
 
 Until the checklist below is complete, every release is still produced by the Rust host. After parity, the previous release's static `krait` binary becomes the only bootstrap compiler, and `crates/` can be removed.
 

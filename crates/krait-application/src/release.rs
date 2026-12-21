@@ -14,6 +14,7 @@ pub struct ReleaseOptions {
     pub out_dir: PathBuf,
     pub krait_bin: PathBuf,
     pub selfhost_bin: Option<PathBuf>,
+    pub runtime_lib: Option<PathBuf>,
     pub license: PathBuf,
     pub readme: PathBuf,
 }
@@ -71,19 +72,25 @@ fn pack_one(
     fs::copy(binary, staging.join(bin_name)).map_err(|e| e.to_string())?;
     fs::copy(&opts.license, staging.join("LICENSE")).map_err(|e| e.to_string())?;
     fs::copy(&opts.readme, staging.join("README.md")).map_err(|e| e.to_string())?;
+    let mut members = vec![bin_name.to_string(), "LICENSE".into(), "README.md".into()];
+    if !selfhost {
+        if let Some(runtime) = &opts.runtime_lib {
+            fs::copy(runtime, staging.join("libkrait_runtime.a")).map_err(|e| e.to_string())?;
+            members.push("libkrait_runtime.a".into());
+        }
+    }
     let archive = opts
         .out_dir
         .join(archive_name(&opts.version, &opts.target, selfhost));
+    let mut args = vec![
+        "-czf".to_string(),
+        archive.to_str().ok_or("archive path")?.to_string(),
+        "-C".to_string(),
+        staging.to_str().ok_or("staging path")?.to_string(),
+    ];
+    args.extend(members);
     let status = Command::new("tar")
-        .args([
-            "-czf",
-            archive.to_str().ok_or("archive path")?,
-            "-C",
-            staging.to_str().ok_or("staging path")?,
-            bin_name,
-            "LICENSE",
-            "README.md",
-        ])
+        .args(&args)
         .status()
         .map_err(|e| format!("tar failed to start: {e}"))?;
     let _ = fs::remove_dir_all(&staging);
@@ -166,5 +173,35 @@ mod tests {
             release_link_mode(TargetTriple::Aarch64Macos),
             LinkMode::Default
         );
+    }
+
+    #[test]
+    fn host_archive_ships_the_runtime_library() {
+        let dir = PathBuf::from("/tmp/krait-pack-runtime");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("krait"), b"bin").unwrap();
+        fs::write(dir.join("rt.a"), b"runtime").unwrap();
+        fs::write(dir.join("LICENSE"), b"lic").unwrap();
+        fs::write(dir.join("README.md"), b"readme").unwrap();
+        let out = dir.join("out");
+        let report = package_release(&ReleaseOptions {
+            version: "0.1.0".into(),
+            target: "linux-amd64".into(),
+            out_dir: out.clone(),
+            krait_bin: dir.join("krait"),
+            selfhost_bin: None,
+            runtime_lib: Some(dir.join("rt.a")),
+            license: dir.join("LICENSE"),
+            readme: dir.join("README.md"),
+        })
+        .unwrap();
+        let listing = Command::new("tar")
+            .args(["-tzf", report.archives[0].to_str().unwrap()])
+            .output()
+            .unwrap();
+        let names = String::from_utf8_lossy(&listing.stdout);
+        assert!(names.contains("libkrait_runtime.a"), "{names}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
