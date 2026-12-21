@@ -51,10 +51,10 @@ Push a tag that matches the workspace version, for example `v0.1.0`, to run `.gi
 Run the chain with a `krait` binary and its runtime, without building the compiler through cargo:
 
 ```bash
-KRAIT_BIN=./krait KRAIT_RUNTIME_LIB=./libkrait_runtime.a ./scripts/selfcompile.sh
+KRAIT_BIN=./krait ./scripts/selfcompile.sh
 ```
 
-`./scripts/verify-selfhost-bootstrap.sh` does the same after it finds or builds those two tools. `scripts/selfcompile.sh` passes `build`, `--static`, `--runtime`, `--emit-c`, and `-o` to the self-hosted driver. The script does not invoke the linker itself.
+`./scripts/verify-selfhost-bootstrap.sh` does the same after it finds or builds `krait`. `scripts/selfcompile.sh` passes `build`, `--static`, `--emit-c`, and `-o` to the self-hosted driver. The script does not invoke the linker itself, and it does not pass `--runtime`.
 
 ## Self-hosted driver
 
@@ -71,7 +71,7 @@ krait axioms <file.kr>
 - `build` links when `-o` is set and prints `built <path>`. A type error is `K0201: <message>`. `--emit-c` writes the C used to compare bootstrap stages.
 - `test` builds, runs, and prints `test ok: <file>` when `main` returns 0.
 - `axioms` prints the JSON manifest. This C backend records no proof axioms yet, so the list is empty for the self-host subset.
-- `--runtime` is `libkrait_runtime.a`, passed on the link with `-lpthread`, `-ldl` (except Apple targets), and `-lm`.
+- The self-hosted C backend emits the subset runtime ABI (`krait_str_len`, `krait_buf_new`, `krait_exec`, and the other self-host builtins), so a link does not need `libkrait_runtime.a`. `--runtime` still appends an extra archive when one is given. The link also passes `-lpthread`, `-ldl` (except Apple targets), and `-lm`.
 - `--static` adds `-static -fuse-ld=lld`. `--dynamic` leaves the link shared. When `-o` is set and neither flag is given, the link is static.
 - `--target` accepts the same Go-style aliases and musl, GNU, and Darwin triples as the host table above. Any other value is forwarded to `clang` unchanged.
 - A proved build drops an overflow or division check whose bounds were discharged, and rejects the rest with `K0302` or `K0303`. `--unproved` and `--debug` keep those checks as calls to `krait_panic_overflow`.
@@ -93,7 +93,7 @@ The self-hosted compiler in `selfhost/krait.kr` must match the Rust host on all 
 - [x] Static Linux executables have no `NEEDED` entries
 - [x] `krait check`, `krait build`, `krait test`, and `krait axioms` exist with host-compatible diagnostics
 - [x] Proved vs `--unproved` builds preserve the host safety model
-- [ ] Runtime ABI (`libkrait_runtime`) is either emitted by the self-hosted compiler or replaced by a Krait runtime
+- [x] Runtime ABI (`libkrait_runtime`) is either emitted by the self-hosted compiler or replaced by a Krait runtime
 - [ ] Release archives and `SHA256SUMS` can be produced without invoking `crates/`
 - [ ] CI runs `scripts/verify-selfhost-bootstrap.sh` and `scripts/release.sh` using only the previous static `krait` binary
 

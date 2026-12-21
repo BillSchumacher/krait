@@ -1,5 +1,6 @@
 // C type names, struct definitions, and prototypes for the self-host emitter.
 mod cx;
+mod rt;
 mod tab;
 mod util;
 use cx::Cc;
@@ -41,42 +42,7 @@ fn emit_cname(c: &mut Cc, id: usize) {
 }
 
 fn emit_preamble(c: &mut Cc) {
-    emit_str(&mut c.pre, "#include <stdint.h>");
-    emit_nl(&mut c.pre);
-    emit_str(&mut c.pre, "void krait_args_init(int, void*);");
-    emit_nl(&mut c.pre);
-    emit_str(&mut c.pre, "unsigned long krait_arg_count(void);");
-    emit_nl(&mut c.pre);
-    emit_str(&mut c.pre, "void* krait_arg(unsigned long);");
-    emit_nl(&mut c.pre);
-    emit_str(&mut c.pre, "unsigned long krait_str_len(void*);");
-    emit_nl(&mut c.pre);
-    emit_str(&mut c.pre, "unsigned char krait_str_byte(void*, unsigned long);");
-    emit_nl(&mut c.pre);
-    emit_str(&mut c.pre, "void* krait_read_file(void*);");
-    emit_nl(&mut c.pre);
-    emit_str(&mut c.pre, "int krait_write_file(void*, void*);");
-    emit_nl(&mut c.pre);
-    emit_str(&mut c.pre, "void krait_print_i32(int);");
-    emit_nl(&mut c.pre);
-    emit_str(&mut c.pre, "void krait_print_str(void*);");
-    emit_nl(&mut c.pre);
-    emit_str(&mut c.pre, "void krait_eprint_str(void*);");
-    emit_nl(&mut c.pre);
-    emit_str(&mut c.pre, "int krait_file_ok(void*);");
-    emit_nl(&mut c.pre);
-    emit_str(&mut c.pre, "void* krait_buf_new(void);");
-    emit_nl(&mut c.pre);
-    emit_str(&mut c.pre, "void krait_buf_push(void**, unsigned char);");
-    emit_nl(&mut c.pre);
-    emit_str(&mut c.pre, "unsigned long krait_buf_len(void**);");
-    emit_nl(&mut c.pre);
-    emit_str(&mut c.pre, "unsigned char krait_buf_byte(void**, unsigned long);");
-    emit_nl(&mut c.pre);
-    emit_str(&mut c.pre, "void* krait_buf_str(void**);");
-    emit_nl(&mut c.pre);
-    emit_str(&mut c.pre, "int krait_exec(void*, void**);");
-    emit_nl(&mut c.pre);
+    rt::emit_runtime(c);
     emit_structs(c);
     emit_protos(c);
 }
