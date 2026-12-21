@@ -95,6 +95,7 @@ krait release [--out DIR] [--target T] [--selfhost]
 - A proved build drops an overflow, division, or bounds check whose bounds were discharged, and rejects the rest with `K0302`, `K0303`, or `K0301`. A name assigned in a loop loses its initializer bounds, so `step = step + 1` is `K0302` unless the new bounds are proved. `--unproved` and `--debug` keep those checks as calls to `krait_panic_overflow` or `krait_panic_bounds`. An `--unproved` array index is an lvalue, so `w[0] = ...` compiles.
 - A missing `mod name;` file is `K0002`. Inline `mod name { ... }` modules are accepted, including a struct, enum, or function declared in the module. Two live named borrows of one place conflict with `K0402` when either is mutable, and an assignment to a borrowed place is `K0403`. Temporary borrows check those loans and do not create new ones.
 - The unit type `()` is accepted on function returns, parameters, and `let` bindings. A unit `main` runs and returns 0.
+- Identical string literals share one object, so `"a" == "a"` and `"a" != "a"` match the host. `==` and `!=` on `str` compare those object pointers.
 - `exec(path, args)` is the runtime call that runs `clang`. `args` is a `Buf` of NUL-separated arguments.
 - The positional form `<in.kr> <out.c>` still writes C, so earlier invocations keep working.
 
