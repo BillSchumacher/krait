@@ -1,6 +1,7 @@
 // Check and emit C for the self-host subset.
 mod arr;
 mod bname;
+mod borrow;
 mod lit;
 mod tens;
 mod cx;
@@ -48,11 +49,9 @@ use util::emit_nl;
 use util::emit_byte;
 use util::emit_usize;
 fn fail(c: &mut Cc) { c.tab.err = 1; }
-
 fn check(c: &mut Cc, a: Ty, b: Ty) {
     if ty_compat(a, b) == false { diag::note_mismatch(c, a, b); }
 }
-
 fn emit_or(c: &mut Cc) -> Ty {
     let mut t: Ty = emit_and(c);
     while eat(c, lex::kind_oror()) {
@@ -65,7 +64,6 @@ fn emit_or(c: &mut Cc) -> Ty {
     if t.kind == 2 { c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0; }
     t
 }
-
 fn emit_and(c: &mut Cc) -> Ty {
     let mut t: Ty = emit_cmp(c);
     while eat(c, lex::kind_ampamp()) {
@@ -78,7 +76,6 @@ fn emit_and(c: &mut Cc) -> Ty {
     if t.kind == 2 { c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0; }
     t
 }
-
 fn emit_cmp(c: &mut Cc) -> Ty {
     let lhs: Ty = emit_add(c);
     let mut t: Ty = lhs;
@@ -95,7 +92,6 @@ fn emit_cmp(c: &mut Cc) -> Ty {
     if t.kind == 2 { c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0; }
     t
 }
-
 fn emit_add(c: &mut Cc) -> Ty {
     let prefix: Buf = c.out;
     c.out = buf_new();
@@ -109,7 +105,6 @@ fn emit_add(c: &mut Cc) -> Ty {
     finish_prefix(c, prefix);
     t
 }
-
 fn emit_mul(c: &mut Cc) -> Ty {
     let prefix: Buf = c.out;
     c.out = buf_new();
@@ -123,13 +118,11 @@ fn emit_mul(c: &mut Cc) -> Ty {
     finish_prefix(c, prefix);
     t
 }
-
 fn mul_op(c: &Cc) -> i32 {
     if peek(c) == lex::kind_star() { return 2; }
     if peek(c) == lex::kind_slash() { return 3; }
     4
 }
-
 fn fold_bin(c: &mut Cc, lhs_ty: Ty, op: i32, tok: usize, add: i32) -> Ty {
     let lhs: str = buf_str(&c.out);
     let kkn: i32 = c.rng_known;
@@ -197,6 +190,7 @@ fn emit_unary(c: &mut Cc) -> Ty {
         if eat(c, lex::kind_mut()) { m = 1; }
         emit_str(&mut c.out, "&");
         let t: Ty = emit_unary(c);
+        borrow::see_ref(c, m as i32);
         c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
         return ty_ref(t, m);
     }
@@ -373,6 +367,7 @@ fn emit_tensor_index(c: &mut Cc, inner: Ty, base_c: str, i0: str, idx: Ty) -> Ty
 }
 
 fn emit_primary(c: &mut Cc) -> Ty {
+    c.br_root = 0;
     c.last_is_fn = 0;
     c.rng_known = 0;
     c.rng_lt_set = 0;
@@ -422,6 +417,7 @@ fn emit_ident_primary(c: &mut Cc) -> Ty {
     if loc.kind != 0 {
         emit_cname(c, name);
         range::use_name(c, name);
+        borrow::note_local(c, name);
         return loc;
     }
     c.last_fn = name;
@@ -546,6 +542,7 @@ fn emit_block_assign(c: &mut Cc, id: i32) -> Ty {
             check(c, emit_expr(c), ty_bool());
             c.no_struct = 0;
             emit_str(&mut c.out, ") ");
+            range::drop_loop_writes(c);
             let _ = emit_block(c);
             tail = ty_unit();
         } else if eat(c, lex::kind_for()) {
@@ -557,8 +554,11 @@ fn emit_block_assign(c: &mut Cc, id: i32) -> Ty {
             tail = emit_expr(c);
             let mut assigned: i32 = 0;
             if eat(c, lex::kind_eq()) {
+                let wrote: usize = c.br_root;
+                borrow::see_write(c);
                 emit_str(&mut c.out, " = ");
                 check(c, tail, emit_expr(c));
+                range::wrote(c, wrote);
                 expect(c, lex::kind_semi());
                 assigned = 1;
                 tail = ty_unit();
@@ -600,6 +600,7 @@ fn emit_let(c: &mut Cc) {
     let save: Buf = c.out;
     c.out = buf_new();
     let init: Ty = emit_expr(c);
+    borrow::bind_let(c, name, init.is_ref as i32);
     range::note_let(c, name);
     expect(c, lex::kind_semi());
     let piece: str = buf_str(&c.out);
@@ -646,6 +647,7 @@ fn emit_block(c: &mut Cc) -> Ty {
             emit_str(&mut c.out, ") ");
             let saved_ret: i32 = c.want_ret;
             c.want_ret = 0;
+            range::drop_loop_writes(c);
             let _ = emit_block(c);
             c.want_ret = saved_ret;
             tail = ty_unit();
@@ -667,8 +669,11 @@ fn emit_stmt_expr(c: &mut Cc) -> Ty {
     c.out = buf_new();
     let t: Ty = emit_expr(c);
     if eat(c, lex::kind_eq()) {
+        let wrote: usize = c.br_root;
+        borrow::see_write(c);
         emit_str(&mut c.out, " = ");
         check(c, t, emit_expr(c));
+        range::wrote(c, wrote);
         expect(c, lex::kind_semi());
         emit_str(&mut c.out, ";");
         emit_nl(&mut c.out);
@@ -723,6 +728,7 @@ fn emit_for(c: &mut Cc) {
     emit_str(&mut c.out, ") {");
     emit_nl(&mut c.out);
     add_local(&mut c.tab, name, tab::ty_usize());
+    range::drop_loop_writes(c);
     let body_ty: Ty = emit_block(c);
     range::keep_bounds(c, saved_bounds);
     emit_cname(c, name);
@@ -734,6 +740,7 @@ fn emit_for(c: &mut Cc) {
 
 fn emit_fn(c: &mut Cc) {
     range::clear_bounds(c);
+    borrow::begin_fn(c);
     expect(c, lex::kind_fn());
     let i: usize = c.i;
     expect(c, lex::kind_ident());

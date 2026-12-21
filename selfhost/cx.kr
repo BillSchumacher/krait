@@ -70,6 +70,12 @@ struct Cc {
     ovf_tag: str,
     cg_infer: i32,
     cg_bind: Buf,
+    br_place: Buf,
+    br_mut: Buf,
+    br_from: Buf,
+    br_root: usize,
+    br_mutref: i32,
+    br_ref: i32,
 }
 
 fn peek(c: &Cc) -> u8 {
@@ -415,5 +421,11 @@ fn cc_new() -> Cc {
         ovf_tag: "",
         cg_infer: 0,
         cg_bind: buf_new(),
+        br_place: buf_new(),
+        br_mut: buf_new(),
+        br_from: buf_new(),
+        br_root: 0,
+        br_mutref: 0,
+        br_ref: 0,
     }
 }

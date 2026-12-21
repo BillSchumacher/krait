@@ -129,7 +129,7 @@ fn emit_plain(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str) {
 }
 
 fn emit_checked(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str) {
-    emit_str(&mut c.out, "({ unsigned long _bi");
+    emit_str(&mut c.out, "(*({ unsigned long _bi");
     emit_usize(&mut c.out, c.tmpn as usize);
     c.tmpn = c.tmpn + 1;
     emit_str(&mut c.out, " = (unsigned long)(");
@@ -138,9 +138,9 @@ fn emit_checked(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str) {
     emit_usize(&mut c.out, (c.tmpn - 1) as usize);
     emit_str(&mut c.out, " >= ");
     emit_len(c, inner);
-    emit_str(&mut c.out, ") krait_panic_bounds(); ");
+    emit_str(&mut c.out, ") krait_panic_bounds(); &(");
     emit_plain(c, base, inner, base_c, idx_c);
-    emit_str(&mut c.out, "; })");
+    emit_str(&mut c.out, "); }))");
 }
 
 fn emit_len(c: &mut Cc, inner: Ty) {
