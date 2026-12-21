@@ -276,7 +276,49 @@ fn bind_len(c: &mut Cc, slot: u8, n: i32) {
     c.cg_bind = out;
 }
 
+fn push_saved_bind(c: &mut Cc) {
+    util::push_u32(&mut c.cg_stack, buf_len(&c.cg_bind));
+    let mut i: usize = 0;
+    while i < buf_len(&c.cg_bind) {
+        buf_push(&mut c.cg_stack, buf_byte(&c.cg_bind, i));
+        i = i + 1;
+    }
+}
+
+fn pop_saved_bind(c: &mut Cc) {
+    let total: usize = buf_len(&c.cg_stack);
+    if total < 4 {
+        c.tab.err = 1;
+        c.cg_bind = buf_new();
+        return;
+    }
+    let mut off: usize = 0;
+    let mut last: usize = 0;
+    while off + 4 <= total {
+        last = off;
+        let n: usize = read_u32(&c.cg_stack, off / 4);
+        off = off + 4 + n;
+    }
+    if off != total { c.tab.err = 1; }
+    let n: usize = read_u32(&c.cg_stack, last / 4);
+    let mut out: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < n {
+        buf_push(&mut out, buf_byte(&c.cg_stack, last + 4 + i));
+        i = i + 1;
+    }
+    c.cg_bind = out;
+    let mut kept: Buf = buf_new();
+    let mut k: usize = 0;
+    while k < last {
+        buf_push(&mut kept, buf_byte(&c.cg_stack, k));
+        k = k + 1;
+    }
+    c.cg_stack = kept;
+}
+
 fn begin_bind(c: &mut Cc, fid: usize) {
+    push_saved_bind(c);
     c.cg_bind = buf_new();
     if fid >= buf_len(&c.tab.fn_cg_cnt) { return; }
     let n: usize = buf_byte(&c.tab.fn_cg_cnt, fid) as usize;
@@ -343,5 +385,5 @@ fn emit_binds(c: &mut Cc, argc: u8) {
         emit_usize(&mut c.out, v);
         i = i + 1;
     }
-    c.cg_bind = buf_new();
+    pop_saved_bind(c);
 }
