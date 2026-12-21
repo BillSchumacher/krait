@@ -1,6 +1,7 @@
 //! Krait Phase 2 systems runtime.
 
 pub mod alloc;
+pub mod args;
 pub mod buf;
 pub mod atomic;
 pub mod c_api;

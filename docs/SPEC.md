@@ -607,6 +607,11 @@ All phases use strict TDD (a failing test before production code), clean archite
 - Later stages: structs, growable buffers, modules, then parser, type checker, and codegen in Krait.
 - Stage 1 implementation notes: named structs support field access and literals; `Buf` is a linear growable byte buffer with `buf_new`, `buf_push`, `buf_len`, and `buf_byte`; `mod name;` loads `name.kr` beside the current file, inline `mod name { ... }` is also accepted, and `use name::item;` brings a module item into scope. Qualified calls use `name::item(...)`.
 - Stage 2 start: `selfhost/parser.kr` tokenizes and parses `examples/add.kr` and prints the function count. Mutable references are affine so a `&mut Buf` parameter can be used more than once; the borrow checker still rejects overlapping mutable loans.
+- Stage 2: `selfhost/lex.kr` records token kinds with source spans, and `selfhost/parser.kr` recursively parses functions, parameters, lets, ifs, and calls in `examples/add.kr`.
+- Stage 3: `selfhost/typeck.kr` checks `examples/add.kr` and rejects `examples/type_error.kr`.
+- Stage 4: `selfhost/codegen.kr` emits C for `examples/add.kr`. `buf_str` turns a `Buf` into `str` so the generated C can be written with `write_file`. Integer `as` casts use trunc/zext/sext, `!` is boolean not, and module-prefixed struct names keep their fields.
+- Stage 5: `arg_count` and `arg` expose process arguments. The host wraps Krait `main` so the runtime can read `argv`.
+- Stage 6: `selfhost/krait.kr` is a compiler written in Krait. It loads modules, checks the self-host subset, and emits C that links `libkrait_runtime`. The host builds that compiler; the resulting binary compiles `selfhost/krait.kr` again, and the second-generation compiler compiles the same sources.
 - Exit criteria: a Krait compiler written in Krait compiles itself, and that compiler can compile the same sources. Release does not ship until this loop works.
 
 **Phase 3: autodiff, GPU and release optimization**
