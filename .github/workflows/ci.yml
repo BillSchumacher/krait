@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install LLVM, Z3, CVC5, and ARM64 cross tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld z3 cvc5 gcc-aarch64-linux-gnu qemu-user-static
+      - name: Unit and integration tests
+        run: cargo test --workspace --offline || cargo test --workspace
+      - name: Check Phase 1 examples
+        run: |
+          cargo run -p krait-cli -- check examples/at.kr
+          cargo run -p krait-cli -- check examples/matmul_bf16.kr
+          cargo run -p krait-cli -- check examples/forbid_nan_scale.kr
+          cargo run -p krait-cli -- check examples/dot_bf16.kr
+      - name: Python bf16 cdylib integration
+        run: |
+          cargo run -p krait-cli -- build examples/dot_bf16.kr --crate-type cdylib -o /tmp/libkrait_dot_bf16.so
+          KRAIT_CDYLIB=/tmp/libkrait_dot_bf16.so python3 python/tests/test_bf16_kernel.py
