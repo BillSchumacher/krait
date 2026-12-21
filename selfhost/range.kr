@@ -39,8 +39,15 @@ fn take_requires(c: &mut Cc) {
     if cx::eat(c, lex::kind_lbrace()) == false {
         return;
     }
-    while cx::peek(c) != lex::kind_rbrace() && cx::peek(c) != lex::kind_eof() {
-        if cx::peek(c) == lex::kind_ident() {
+    let mut depth: i32 = 1;
+    while depth > 0 && cx::peek(c) != lex::kind_eof() {
+        if cx::peek(c) == lex::kind_lbrace() {
+            depth = depth + 1;
+            cx::bump(c);
+        } else if cx::peek(c) == lex::kind_rbrace() {
+            depth = depth - 1;
+            cx::bump(c);
+        } else if cx::peek(c) == lex::kind_ident() {
             let id: usize = cx::intern_tok(c, c.i);
             cx::bump(c);
             note_rel(c, id);
@@ -48,7 +55,6 @@ fn take_requires(c: &mut Cc) {
             cx::bump(c);
         }
     }
-    let _ = cx::eat(c, lex::kind_rbrace());
 }
 
 fn note_rel(c: &mut Cc, id: usize) {
