@@ -242,9 +242,15 @@ fn array_elem(c: &mut Cc, id: usize) -> u8 {
 
 fn parse_array_body(c: &mut Cc) -> Ty {
     expect(c, lex::kind_lbracket());
-    let i: usize = c.i;
-    expect(c, lex::kind_ident());
-    let elem: u8 = array_elem(c, intern_tok(c, i));
+    let mut elem: u8 = 0;
+    if peek(c) == lex::kind_lbracket() {
+        let inner: Ty = parse_array_body(c);
+        elem = tab::intern_nest(&mut c.tab, inner);
+    } else {
+        let i: usize = c.i;
+        expect(c, lex::kind_ident());
+        elem = array_elem(c, intern_tok(c, i));
+    }
     expect(c, lex::kind_semi());
     if peek(c) == lex::kind_ident() {
         let id: usize = intern_tok(c, c.i);

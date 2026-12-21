@@ -20,6 +20,10 @@ fn by_val_arr(t: Ty) -> bool {
     t.kind == 9 && t.is_ref == 0 && t.sid != 0 && t.cg == 0
 }
 
+fn cg_arr(t: Ty) -> bool {
+    t.kind == 9 && t.is_ref == 0 && t.cg != 0
+}
+
 fn emit_arr_name(c: &mut Cc, t: Ty) {
     emit_str(&mut c.out, "Ka_");
     emit_usize(&mut c.out, tab::arr_elem(t) as usize);
@@ -37,10 +41,12 @@ fn need_arr(c: &mut Cc, t: Ty) {
     }
     buf_push(&mut c.arr_seen, elem);
     buf_push(&mut c.arr_seen, t.sid);
+    if elem >= 32 { need_arr(c, tab::nest_ty(&c.tab, elem)); }
     emit_str(&mut c.pre, "typedef struct { ");
     let save0: Buf = c.out;
     c.out = buf_new();
-    emit_scalar(c, elem);
+    if elem >= 32 { emit_arr_name(c, tab::nest_ty(&c.tab, elem)); }
+    else { emit_scalar(c, elem); }
     emit_str(&mut c.pre, buf_str(&c.out));
     c.out = save0;
     emit_str(&mut c.pre, " e[");
@@ -71,6 +77,11 @@ fn emit_ty(c: &mut Cc, t: Ty) {
         emit_arr_name(c, t);
         return;
     }
+    if cg_arr(t) {
+        emit_scalar(c, tab::arr_elem(t));
+        emit_str(&mut c.out, "*");
+        return;
+    }
     if t.is_ref == 1 && t.kind == 12 {
         emit_scalar(c, t.elem);
         emit_str(&mut c.out, "*");
@@ -82,7 +93,12 @@ fn emit_ty(c: &mut Cc, t: Ty) {
         return;
     }
     if t.is_ref == 1 && t.kind == 9 {
-        emit_scalar(c, tab::arr_elem(t));
+        if tab::nested_arr(t) {
+            need_arr(c, tab::ty_deref(t));
+            emit_arr_name(c, tab::ty_deref(t));
+        } else {
+            emit_scalar(c, tab::arr_elem(t));
+        }
         emit_str(&mut c.out, " (*)[");
         emit_usize(&mut c.out, t.sid as usize);
         emit_str(&mut c.out, "]");
@@ -218,6 +234,17 @@ fn emit_structs(c: &mut Cc) {
         emit_str(&mut c.pre, nm);
         emit_str(&mut c.pre, ";");
         emit_nl_pre(c);
+        i = i + 1;
+    }
+    i = 0;
+    while i < n {
+        let off: usize = read_u32(&c.tab.st_foff, i);
+        let fc: usize = buf_byte(&c.tab.st_fcnt, i) as usize;
+        let mut k: usize = 0;
+        while k < fc {
+            need_arr(c, get_ty(&c.tab.st_ftys, off + k));
+            k = k + 1;
+        }
         i = i + 1;
     }
     i = 0;
