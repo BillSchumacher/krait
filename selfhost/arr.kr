@@ -164,9 +164,9 @@ fn finish_index(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str, idx: T
         c.tab.err = 1;
     }
     if known == 1 && lo == hi && inner.sid != 0 && inner.cg == 0 {
-        let lim: i32 = inner.sid as i32;
-        if lo < 0 || lo >= lim {
-            c.tab.err = 1;
+        let bound: i32 = inner.sid as i32;
+        if lo < 0 || lo >= bound {
+            mark_const_oob(c, lo, bound);
         }
     } else if c.proved == 1 && proved == 0 && inner.kind == 9 {
         let at: usize = if c.i > 0 { c.i - 1 } else { c.i };
@@ -179,6 +179,24 @@ fn finish_index(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str, idx: T
         return tab::ty_err();
     }
     tab::arr_inner(&c.tab, inner)
+}
+
+fn mark_const_oob(c: &mut Cc, lo: i32, lim: i32) {
+    let at: usize = if c.i > 0 { c.i - 1 } else { c.i };
+    let mut m: Buf = buf_new();
+    emit_bound(&mut m, lo);
+    emit_str(&mut m, " < ");
+    emit_usize(&mut m, lim as usize);
+    diag::mark_bounds(c, at, buf_str(&m));
+}
+
+fn emit_bound(out: &mut Buf, n: i32) {
+    if n < 0 {
+        emit_str(out, "-");
+        emit_usize(out, (0 - n) as usize);
+        return;
+    }
+    emit_usize(out, n as usize);
 }
 
 fn emit_plain(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str) {

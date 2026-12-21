@@ -148,5 +148,52 @@ fn selfhost_rejects_unproved_indexes_and_keeps_proved_ones() {
     let constant = krait(&driver, &["check", oob.to_str().unwrap()]);
     assert!(!constant.status.success(), "constant index 4 must be rejected");
     let oob_err = String::from_utf8_lossy(&constant.stderr);
-    assert!(oob_err.contains("K0201"), "{oob_err}");
+    assert!(oob_err.contains("K0301"), "{oob_err}");
+    assert!(oob_err.contains("4 < 4"), "{oob_err}");
+}
+
+#[test]
+fn selfhost_index_assign_keeps_the_index_bound() {
+    let driver = build_driver();
+    std::fs::write(
+        "/tmp/krait-index-assign.kr",
+        "fn n(xs: &mut [i32; 4], i: usize) -> i32 requires { i < 4 } { xs[i] = 9; xs[i] }\nfn g<const N: usize>(xs: &mut [i32; N], i: usize) -> i32 requires { i < N } { xs[i] = 8; xs[i] }\nfn main() -> i32 {\n    let mut a: [i32; 4] = [1, 2, 3, 4];\n    let mut b: [i32; 2] = [1, 2];\n    if n(&mut a, 1) == 9 && a[1] == 9 && g(&mut b, 0) == 8 && b[0] == 8 { 0 } else { 1 }\n}\n",
+    )
+    .unwrap();
+    let checked = krait(&driver, &["check", "/tmp/krait-index-assign.kr"]);
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let built = krait(
+        &driver,
+        &[
+            "build",
+            "/tmp/krait-index-assign.kr",
+            "--static",
+            "-o",
+            "/tmp/krait-index-assign-bin",
+        ],
+    );
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let ran = Command::new("/tmp/krait-index-assign-bin")
+        .status()
+        .expect("run index assign");
+    assert!(ran.success(), "{ran}");
+
+    std::fs::write(
+        "/tmp/krait-index-oob5.kr",
+        "fn main() -> i32 { let xs: [i32; 4] = [1, 2, 3, 4]; xs[5] }\n",
+    )
+    .unwrap();
+    let oob = krait(&driver, &["check", "/tmp/krait-index-oob5.kr"]);
+    let err = String::from_utf8_lossy(&oob.stderr);
+    assert!(!oob.status.success(), "{err}");
+    assert!(err.contains("K0301"), "{err}");
+    assert!(err.contains("5 < 4"), "{err}");
 }

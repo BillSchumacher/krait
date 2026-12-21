@@ -72,7 +72,8 @@ fn selfhost_compiles_fixed_i32_arrays() {
     let rejected = krait(&driver, &["check", oob.to_str().unwrap()]);
     assert!(!rejected.status.success(), "constant index 4 must be rejected");
     let err = String::from_utf8_lossy(&rejected.stderr);
-    assert!(err.contains("K0201"), "{err}");
+    assert!(err.contains("K0301"), "{err}");
+    assert!(err.contains("4 < 4"), "{err}");
 
     let short = PathBuf::from("/tmp/krait-array-short.kr");
     std::fs::write(
