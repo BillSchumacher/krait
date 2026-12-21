@@ -16,7 +16,61 @@ fn emit_scalar(c: &mut Cc, elem: u8) {
     emit_scalar_c(c, tab::elem_kind(elem));
 }
 
+fn by_val_arr(t: Ty) -> bool {
+    t.kind == 9 && t.is_ref == 0 && t.sid != 0 && t.cg == 0
+}
+
+fn emit_arr_name(c: &mut Cc, t: Ty) {
+    emit_str(&mut c.out, "Ka_");
+    emit_usize(&mut c.out, tab::arr_elem(t) as usize);
+    emit_str(&mut c.out, "_");
+    emit_usize(&mut c.out, t.sid as usize);
+}
+
+fn need_arr(c: &mut Cc, t: Ty) {
+    if by_val_arr(t) == false { return; }
+    let elem: u8 = tab::arr_elem(t);
+    let mut i: usize = 0;
+    while i + 1 < buf_len(&c.arr_seen) {
+        if buf_byte(&c.arr_seen, i) == elem && buf_byte(&c.arr_seen, i + 1) == t.sid { return; }
+        i = i + 2;
+    }
+    buf_push(&mut c.arr_seen, elem);
+    buf_push(&mut c.arr_seen, t.sid);
+    emit_str(&mut c.pre, "typedef struct { ");
+    let save0: Buf = c.out;
+    c.out = buf_new();
+    emit_scalar(c, elem);
+    emit_str(&mut c.pre, buf_str(&c.out));
+    c.out = save0;
+    emit_str(&mut c.pre, " e[");
+    let save1: Buf = c.out;
+    c.out = buf_new();
+    emit_usize(&mut c.out, t.sid as usize);
+    emit_str(&mut c.pre, buf_str(&c.out));
+    c.out = save1;
+    emit_str(&mut c.pre, "]; } Ka_");
+    let save2: Buf = c.out;
+    c.out = buf_new();
+    emit_usize(&mut c.out, elem as usize);
+    emit_str(&mut c.pre, buf_str(&c.out));
+    c.out = save2;
+    emit_str(&mut c.pre, "_");
+    let save3: Buf = c.out;
+    c.out = buf_new();
+    emit_usize(&mut c.out, t.sid as usize);
+    emit_str(&mut c.pre, buf_str(&c.out));
+    c.out = save3;
+    emit_str(&mut c.pre, ";");
+    emit_nl_pre(c);
+}
+
 fn emit_ty(c: &mut Cc, t: Ty) {
+    if by_val_arr(t) {
+        need_arr(c, t);
+        emit_arr_name(c, t);
+        return;
+    }
     if t.is_ref == 1 && t.kind == 12 {
         emit_scalar(c, t.elem);
         emit_str(&mut c.out, "*");
@@ -115,7 +169,6 @@ fn emit_preamble(c: &mut Cc) {
     emit_decl(c, "static float krait_fp8e5_to_f32(unsigned char x) { unsigned int s = ((unsigned int)x & 128u) << 24; unsigned int e = ((unsigned int)x >> 2) & 31u; unsigned int m = (unsigned int)x & 3u; union { unsigned int u; float f; } v; if (e == 0) { v.u = s; } else if (e == 31) { v.u = s | 2139095040u | (m << 21); } else { v.u = s | ((e + 112u) << 23) | (m << 21); } return v.f; }");
     emit_decl(c, "static unsigned char krait_f32_to_fp8e5(float x) { union { unsigned int u; float f; } v; v.f = x; unsigned int s = (v.u >> 24) & 128u; int e = (int)((v.u >> 23) & 255u) - 112; unsigned int m = (v.u >> 21) & 3u; if (e <= 0) { return (unsigned char)s; } if (e >= 31) { return (unsigned char)(s | 124u); } return (unsigned char)(s | ((unsigned int)e << 2) | m); }");
     emit_structs(c);
-    emit_protos(c);
 }
 
 fn is_export(c: &Cc, name: usize) -> i32 {

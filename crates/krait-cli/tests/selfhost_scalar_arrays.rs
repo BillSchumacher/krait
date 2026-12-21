@@ -92,7 +92,7 @@ fn selfhost_compiles_scalar_arrays_and_conversions() {
         "/tmp/krait-scalar-arrays-i64.kr",
         "/tmp/krait-scalar-arrays-i64.c",
         "/tmp/krait-scalar-arrays-i64-bin",
-        "long long xs[2]",
+        "Ka_15_2 xs",
     );
 
     write_src(
@@ -104,7 +104,7 @@ fn selfhost_compiles_scalar_arrays_and_conversions() {
         "/tmp/krait-scalar-arrays-f64.kr",
         "/tmp/krait-scalar-arrays-f64.c",
         "/tmp/krait-scalar-arrays-f64-bin",
-        "double xs[2]",
+        "Ka_14_2 xs",
     );
 
     write_src(
@@ -116,7 +116,7 @@ fn selfhost_compiles_scalar_arrays_and_conversions() {
         "/tmp/krait-scalar-arrays-u8.kr",
         "/tmp/krait-scalar-arrays-u8.c",
         "/tmp/krait-scalar-arrays-u8-bin",
-        "unsigned char xs[2]",
+        "Ka_4_2 xs",
     );
 
     write_src(
@@ -128,7 +128,7 @@ fn selfhost_compiles_scalar_arrays_and_conversions() {
         "/tmp/krait-scalar-arrays-bool.kr",
         "/tmp/krait-scalar-arrays-bool.c",
         "/tmp/krait-scalar-arrays-bool-bin",
-        "int xs[2]",
+        "Ka_2_2 xs",
     );
 
     write_src(
