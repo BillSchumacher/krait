@@ -18,17 +18,36 @@ else
   STAGE0="$ROOT/target/debug/krait"
 fi
 
-RUNTIME=""
-for candidate in \
-  "${KRAIT_RUNTIME_LIB:-}" \
-  "$ROOT/target/debug/libkrait_runtime.a" \
-  "$ROOT/target/release/libkrait_runtime.a"
-do
-  if [[ -n "$candidate" && -f "$candidate" ]]; then
-    RUNTIME="$candidate"
-    break
-  fi
-done
+find_runtime() {
+  local candidate
+  for candidate in \
+    "${KRAIT_RUNTIME_LIB:-}" \
+    "$ROOT/target/debug/libkrait_runtime.a" \
+    "$ROOT/target/release/libkrait_runtime.a"
+  do
+    if [[ -n "$candidate" && -f "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  local dir
+  for dir in "$ROOT/target/debug/deps" "$ROOT/target/release/deps"; do
+    if [[ -d "$dir" ]]; then
+      candidate="$(find "$dir" -maxdepth 1 -name 'libkrait_runtime-*.a' | head -n 1 || true)"
+      if [[ -n "$candidate" && -f "$candidate" ]]; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
+RUNTIME="$(find_runtime || true)"
+if [[ -z "$RUNTIME" ]]; then
+  cargo build -p krait-runtime
+  RUNTIME="$(find_runtime || true)"
+fi
 if [[ -z "$RUNTIME" ]]; then
   echo "libkrait_runtime.a not found" >&2
   exit 1

@@ -6,6 +6,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod common;
+use common::runtime_lib;
+
 static KRAITC_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 fn dummy(output: PathBuf) -> BuildOptions {
@@ -78,7 +81,13 @@ fn nested_struct_field_assign_compiles_and_runs() {
         }
     "#;
     let out = PathBuf::from("/tmp/krait-selfhost-nested-field");
-    let report = build_source("nested.kr", src, &Z3Solver, &LlvmBackend, &dummy(out.clone()));
+    let report = build_source(
+        "nested.kr",
+        src,
+        &Z3Solver,
+        &LlvmBackend,
+        &dummy(out.clone()),
+    );
     assert!(report.ok, "{:?}", report.diagnostics);
     let status = Command::new(&out).status().expect("run");
     assert!(status.success(), "{status}");
@@ -94,7 +103,13 @@ fn mixed_width_integer_add_compiles_and_runs() {
         }
     "#;
     let out = PathBuf::from("/tmp/krait-selfhost-mixint");
-    let report = build_source("mixint.kr", src, &Z3Solver, &LlvmBackend, &dummy(out.clone()));
+    let report = build_source(
+        "mixint.kr",
+        src,
+        &Z3Solver,
+        &LlvmBackend,
+        &dummy(out.clone()),
+    );
     assert!(report.ok, "{:?}", report.diagnostics);
     let status = Command::new(&out).status().expect("run");
     assert!(status.success(), "{status}");
@@ -126,7 +141,13 @@ fn print_str_flushes_without_newline() {
         }
     "#;
     let out = PathBuf::from("/tmp/krait-print-str-flush");
-    let report = build_source("print.kr", src, &Z3Solver, &LlvmBackend, &dummy(out.clone()));
+    let report = build_source(
+        "print.kr",
+        src,
+        &Z3Solver,
+        &LlvmBackend,
+        &dummy(out.clone()),
+    );
     assert!(report.ok, "{:?}", report.diagnostics);
     let output = Command::new(&out).output().expect("run");
     assert!(output.status.success(), "{:?}", output);
@@ -183,7 +204,11 @@ fn krait_lexer_tokenizes_selfhost_subset() {
         .current_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .output()
         .expect("run lexdump");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(
@@ -211,7 +236,11 @@ fn krait_lexer_written_in_krait_counts_tokens() {
         .arg("examples/add.kr")
         .output()
         .expect("run lexer");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let n: i32 = stdout.trim().parse().expect("token count");
     assert!(n >= 20, "add.kr should lex to many tokens, got {n}");
@@ -234,7 +263,11 @@ fn krait_parser_written_in_krait_counts_functions() {
         .current_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .output()
         .expect("run parser");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(
@@ -242,36 +275,6 @@ fn krait_parser_written_in_krait_counts_functions() {
         ["2", "2", "1", "1", "1"],
         "add.kr parse counts: fns, params, lets, ifs, calls; got {stdout:?}"
     );
-}
-
-fn runtime_lib() -> PathBuf {
-    let mut roots = vec![
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug"),
-        PathBuf::from("target/debug"),
-    ];
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            roots.push(dir.to_path_buf());
-            roots.push(dir.join(".."));
-        }
-    }
-    for root in roots {
-        let direct = root.join("libkrait_runtime.a");
-        if direct.exists() {
-            return direct;
-        }
-        let deps = root.join("deps");
-        if let Ok(entries) = std::fs::read_dir(&deps) {
-            for e in entries.flatten() {
-                let name = e.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with("libkrait_runtime") && name.ends_with(".a") {
-                    return e.path();
-                }
-            }
-        }
-    }
-    panic!("libkrait_runtime.a not found");
 }
 
 fn compile_generated_c(c_path: &str, bin_path: &str) {
@@ -519,10 +522,18 @@ fn krait_typeck_written_in_krait_accepts_add() {
         .current_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .output()
         .expect("run typeck");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines, ["0", "1"], "add.kr ok, type_error.kr rejected; got {stdout:?}");
+    assert_eq!(
+        lines,
+        ["0", "1"],
+        "add.kr ok, type_error.kr rejected; got {stdout:?}"
+    );
 }
 
 #[test]
@@ -538,7 +549,13 @@ fn struct_fields_compile_and_run() {
     let mir = compile_to_mir("point.kr", src);
     assert!(mir.is_ok(), "{:?}", mir.err());
     let out = PathBuf::from("/tmp/krait-selfhost-struct");
-    let report = build_source("point.kr", src, &Z3Solver, &LlvmBackend, &dummy(out.clone()));
+    let report = build_source(
+        "point.kr",
+        src,
+        &Z3Solver,
+        &LlvmBackend,
+        &dummy(out.clone()),
+    );
     assert!(report.ok, "{:?}", report.diagnostics);
     let status = Command::new(&out).status().expect("run");
     assert!(status.success(), "{status}");
@@ -558,7 +575,13 @@ fn buf_str_round_trip_writes_text() {
         }
     "#;
     let out = PathBuf::from("/tmp/krait-selfhost-buf-str");
-    let report = build_source("buf_str.kr", src, &Z3Solver, &LlvmBackend, &dummy(out.clone()));
+    let report = build_source(
+        "buf_str.kr",
+        src,
+        &Z3Solver,
+        &LlvmBackend,
+        &dummy(out.clone()),
+    );
     assert!(report.ok, "{:?}", report.diagnostics);
     let status = Command::new(&out).status().expect("run");
     assert!(status.success(), "{status}");
@@ -674,7 +697,13 @@ fn unit_else_if_chain_compiles_and_runs() {
         }
     "#;
     let out = PathBuf::from("/tmp/krait-selfhost-elseif");
-    let report = build_source("elseif.kr", src, &Z3Solver, &LlvmBackend, &dummy(out.clone()));
+    let report = build_source(
+        "elseif.kr",
+        src,
+        &Z3Solver,
+        &LlvmBackend,
+        &dummy(out.clone()),
+    );
     assert!(report.ok, "{:?}", report.diagnostics);
     let status = Command::new(&out).status().expect("run");
     assert!(status.success(), "{status}");
@@ -753,10 +782,7 @@ fn krait_compiler_written_in_krait_keeps_module_fn_over_foreign_alias() {
         .status()
         .expect("run kraitc");
     assert!(status.success(), "{status}");
-    compile_generated_c(
-        "/tmp/kraitc-alias-shadow.c",
-        "/tmp/kraitc-alias-shadow-bin",
-    );
+    compile_generated_c("/tmp/kraitc-alias-shadow.c", "/tmp/kraitc-alias-shadow-bin");
     let run = Command::new("/tmp/kraitc-alias-shadow-bin")
         .status()
         .expect("run alias shadow");

@@ -16,6 +16,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang llvm lld z3 cvc5 gcc-aarch64-linux-gnu musl-tools qemu-user
+      - name: Build compiler and runtime static library
+        run: cargo build -p krait-cli -p krait-runtime
       - name: Unit and integration tests
         run: cargo test --workspace --offline || cargo test --workspace
       - name: Check Phase 1 examples

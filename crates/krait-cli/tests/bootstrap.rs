@@ -16,6 +16,7 @@ fn verify_selfhost_bootstrap_script_reaches_stage3_fixed_point() {
         .arg(&script)
         .current_dir(repo_root())
         .env("KRAIT_BIN", env!("CARGO_BIN_EXE_krait"))
+        .env_remove("KRAIT_RUNTIME_LIB")
         .output()
         .expect("run bootstrap verification");
     let stdout = String::from_utf8_lossy(&output.stdout);

@@ -35,7 +35,7 @@ Krait changes what Rattle leaves out or limits for ML work:
 - true relaxed atomics
 - targets beyond x86-64 Linux
 
-The Rattle findings behind this list come from the public Rattle repository and the sources in Appendix B.
+The Rattle findings behind this list come from the public Rattle repository, the third-party ML audit, and the sources in [docs/RELATED_WORK.md](RELATED_WORK.md) and Appendix B.
 
 ### 1.1 Design principles
 
@@ -87,7 +87,7 @@ The Rattle findings behind this list come from the public Rattle repository and 
 | Targets | x86-64 Linux only | Phase 1: x86-64 Linux (`x86_64-unknown-linux-gnu`), aarch64 Linux (`aarch64-unknown-linux-gnu`), and aarch64 macOS (`aarch64-apple-darwin`). Later: x86-64 macOS (best effort); GPU via CUDA PTX and Metal |
 | License / status | Apache-2.0, unmaintained research preview | MITNC-1.0 (`LicenseRef-MITNC-1.0`, MIT No Claude), source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5), public repo `BillSchumacher/krait` |
 
-Sources for the Rattle column: the anthropics/rattle repo at commit 3237c1496 (README, GUIDE, FFI README, heap README, semantics README), plus the research brief.
+Sources for the Rattle column: the anthropics/rattle repo at commit 3237c1496 (README, GUIDE, FFI README, heap README, semantics README, and `rattle/RELATED_WORK.md`). Research that Rattle cited, and research Rattle omitted that Krait uses, is listed in [docs/RELATED_WORK.md](RELATED_WORK.md).
 
 ---
 
@@ -665,7 +665,10 @@ Bill locked these decisions on Dec 20, 2026. They are final for v1.
 
 ## Appendix B. Sources
 
+- Related work and full citations: [docs/RELATED_WORK.md](RELATED_WORK.md)
 - Rattle repository: https://github.com/anthropics/rattle (commit 3237c1496)
+- Rattle related work: https://github.com/anthropics/rattle/blob/main/rattle/RELATED_WORK.md
+- Rattle notices: https://github.com/anthropics/rattle/blob/main/NOTICE
 - Third-party ML audit of Rattle: https://macintog.github.io/rattle-ml-audit/
 - Community ML library in Rattle: https://github.com/ZW471/ml-with-rattle
 - Krait repository: https://github.com/BillSchumacher/krait

@@ -12,6 +12,10 @@ This license is **source-available (not OSI-approved open source, as the Anthrop
 
 See [LICENSE](LICENSE). Programs written in Krait are not restricted by this license.
 
+## Research and acknowledgments
+
+Krait keeps the verification goals of Anthropic's Rattle research preview and cites the papers Rattle published in its README and [`rattle/RELATED_WORK.md`](https://github.com/anthropics/rattle/blob/main/rattle/RELATED_WORK.md), including Rust MIR, Polonius, RustBelt, Iris, Swift generics, CompCert, IEEE 754, and FIPS 180-4. It also cites the SMT, Hoare/Dijkstra verification, LLVM, ML-numeric, `mmap`, autodiff, C11 atomics, GPU ISA, and Go target-name sources that Rattle omitted and that this repository uses. The full list is in [docs/RELATED_WORK.md](docs/RELATED_WORK.md).
+
 ## Phase 1 targets
 
 | Triple | Role |
