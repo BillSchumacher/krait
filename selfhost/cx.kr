@@ -13,6 +13,7 @@ use tab::ty_u8;
 use tab::ty_str;
 use tab::ty_buf;
 use tab::ty_struct;
+use tab::ty_enum;
 use tab::ty_ref;
 use tab::intern_bytes;
 use tab::intern_join;
@@ -230,6 +231,11 @@ fn named_elem(c: &mut Cc, id: usize) -> u8 {
     if sid >= buf_len(&c.tab.st_fcnt) { sid = lookup_struct(&c.tab, id); }
     if sid < buf_len(&c.tab.st_fcnt) {
         return tab::intern_nest(&mut c.tab, ty_struct(sid as u8));
+    }
+    let mut eid: usize = tab::lookup_enum(&c.tab, q);
+    if eid >= buf_len(&c.tab.en_vcnt) { eid = tab::lookup_enum(&c.tab, id); }
+    if eid < buf_len(&c.tab.en_vcnt) {
+        return tab::intern_nest(&mut c.tab, ty_enum(eid as u8));
     }
     c.tab.err = 1;
     0
