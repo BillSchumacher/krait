@@ -1,7 +1,11 @@
 name: CI
 
 on:
+  # Push is limited to main. PR branches already run through pull_request,
+  # and an unrestricted push trigger starts a second identical job.
   push:
+    branches:
+      - main
   pull_request:
 
 jobs:

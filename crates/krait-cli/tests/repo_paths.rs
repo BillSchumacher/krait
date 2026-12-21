@@ -89,3 +89,23 @@ fn ci_installs_qemu_user_instead_of_virtual_static_package() {
         "CI should install python3-numpy for the release kernel baseline"
     );
 }
+
+#[test]
+fn ci_does_not_run_the_same_commit_for_push_and_pull_request() {
+    let ci = fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("ci.yml");
+    let triggers = ci.split("jobs:").next().expect("workflow triggers");
+    assert!(
+        triggers.contains("pull_request:"),
+        "pull requests should still run CI"
+    );
+    let push_at = triggers
+        .find("push:")
+        .expect("main pushes should still run CI");
+    let after_push = &triggers[push_at..];
+    let pull_at = after_push.find("pull_request:").unwrap_or(after_push.len());
+    let push_block = &after_push[..pull_at];
+    assert!(
+        push_block.contains("branches:") && push_block.contains("main"),
+        "an unrestricted push trigger duplicates pull_request CI on PR branches; limit push to main"
+    );
+}
