@@ -1,5 +1,6 @@
 // Load modules, collect signatures, then emit C.
 mod cx;
+mod diag;
 mod emit;
 mod lex;
 mod tab;
@@ -184,5 +185,6 @@ fn compile_path(c: &mut Cc, path: str) -> i32 {
     c.tab.loaded = buf_new();
     emit::walk_emit(c, path, "");
     emit::emit_main_wrapper(c);
+    diag::commit_ovf(c);
     c.tab.err
 }

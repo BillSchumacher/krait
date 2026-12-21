@@ -24,13 +24,13 @@ echo "stage0: krait compiles selfhost/krait.kr"
 "$KRAIT_BIN" build selfhost/krait.kr --unproved --static -o "$WORKDIR/stage0-kraitc"
 
 echo "stage1: stage0 compiler compiles and links selfhost/krait.kr"
-"$WORKDIR/stage0-kraitc" build selfhost/krait.kr --static --runtime "$KRAIT_RUNTIME_LIB" --emit-c "$WORKDIR/stage1.c" -o "$WORKDIR/stage1"
+"$WORKDIR/stage0-kraitc" build selfhost/krait.kr --unproved --static --runtime "$KRAIT_RUNTIME_LIB" --emit-c "$WORKDIR/stage1.c" -o "$WORKDIR/stage1"
 
 echo "stage2: stage1 compiler compiles and links selfhost/krait.kr"
-"$WORKDIR/stage1" build selfhost/krait.kr --static --runtime "$KRAIT_RUNTIME_LIB" --emit-c "$WORKDIR/stage2.c" -o "$WORKDIR/stage2"
+"$WORKDIR/stage1" build selfhost/krait.kr --unproved --static --runtime "$KRAIT_RUNTIME_LIB" --emit-c "$WORKDIR/stage2.c" -o "$WORKDIR/stage2"
 
 echo "stage3: stage2 compiler compiles and links selfhost/krait.kr"
-"$WORKDIR/stage2" build selfhost/krait.kr --static --runtime "$KRAIT_RUNTIME_LIB" --emit-c "$WORKDIR/stage3.c" -o "$WORKDIR/stage3"
+"$WORKDIR/stage2" build selfhost/krait.kr --unproved --static --runtime "$KRAIT_RUNTIME_LIB" --emit-c "$WORKDIR/stage3.c" -o "$WORKDIR/stage3"
 
 if cmp -s "$WORKDIR/stage2.c" "$WORKDIR/stage3.c"; then
   echo "fixed-point: stage2 and stage3 emitted C are equivalent"

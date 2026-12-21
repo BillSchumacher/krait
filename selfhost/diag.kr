@@ -117,9 +117,15 @@ fn fn_of(c: &Cc) -> str {
     c.cur_name
 }
 
+fn code_of(c: &Cc) -> str {
+    if str_len(c.diag_tag) == 0 { return "K0201"; }
+    c.diag_tag
+}
+
 fn check_line(c: &Cc) -> str {
     let mut b: Buf = buf_new();
-    emit_str(&mut b, "K0201 ");
+    emit_str(&mut b, code_of(c));
+    emit_str(&mut b, " ");
     emit_str(&mut b, file_of(c));
     emit_str(&mut b, ":");
     emit_usize(&mut b, c.tab.diag_line);
@@ -131,7 +137,8 @@ fn check_line(c: &Cc) -> str {
 
 fn build_line(c: &Cc) -> str {
     let mut b: Buf = buf_new();
-    emit_str(&mut b, "K0201: ");
+    emit_str(&mut b, code_of(c));
+    emit_str(&mut b, ": ");
     emit_str(&mut b, msg_of(c));
     nl(&mut b);
     buf_str(&b)
@@ -155,7 +162,7 @@ fn json_diag(c: &Cc) -> str {
     spaces(&mut b, 2);
     emit_str(&mut b, "{");
     nl(&mut b);
-    field_str(&mut b, 4, "code", "K0201", 1);
+    field_str(&mut b, 4, "code", code_of(c), 1);
     field_str(&mut b, 4, "kind", "error", 1);
     field_str(&mut b, 4, "status", "error", 1);
     field_str(&mut b, 4, "function", fn_of(c), 1);
@@ -224,4 +231,65 @@ fn field_raw(b: &mut Buf, pad: usize, key: str, raw: str, comma: i32) {
     emit_str(b, raw);
     if comma == 1 { emit_str(b, ","); }
     nl(b);
+}
+
+fn mark_overflow(c: &mut Cc, tok: usize, lhs: str, rhs: str, op: str, code: str, divz: i32) {
+    if c.ovf_pend != 0 { return; }
+    c.ovf_pend = 1;
+    c.ovf_tag = code;
+    c.ovf_file = c.path;
+    c.ovf_fn = c.cur_name;
+    measure(c, tok);
+    let mut m: Buf = buf_new();
+    if divz == 1 {
+        emit_str(&mut m, rhs);
+        emit_str(&mut m, " != 0");
+    } else {
+        emit_str(&mut m, "no overflow of ");
+        emit_str(&mut m, lhs);
+        emit_str(&mut m, " ");
+        emit_str(&mut m, op);
+        emit_str(&mut m, " ");
+        emit_str(&mut m, rhs);
+    }
+    c.ovf_msg = m;
+}
+
+fn measure(c: &mut Cc, tok: usize) {
+    let n: usize = buf_len(&c.starts) / 4;
+    if n == 0 {
+        c.ovf_line = 1;
+        c.ovf_col = 1;
+        return;
+    }
+    let mut at: usize = tok;
+    if at >= n { at = n - 1; }
+    let pos: usize = tok_start(c, at);
+    let mut line: usize = 1;
+    let mut col: usize = 1;
+    let mut i: usize = 0;
+    while i < pos && i < str_len(c.src) {
+        if str_byte(c.src, i) == 10 {
+            line = line + 1;
+            col = 1;
+        } else {
+            col = col + 1;
+        }
+        i = i + 1;
+    }
+    c.ovf_line = line;
+    c.ovf_col = col;
+}
+
+fn commit_ovf(c: &mut Cc) {
+    if c.tab.err != 0 { return; }
+    if c.ovf_pend == 0 { return; }
+    c.tab.err = 1;
+    c.tab.diag_set = 1;
+    c.tab.diag_line = c.ovf_line;
+    c.tab.diag_col = c.ovf_col;
+    c.tab.diag_msg = c.ovf_msg;
+    c.diag_file = c.ovf_file;
+    c.diag_fn = c.ovf_fn;
+    c.diag_tag = c.ovf_tag;
 }
