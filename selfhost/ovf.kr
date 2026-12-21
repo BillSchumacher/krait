@@ -1,0 +1,129 @@
+// Checked integer arithmetic. Proved builds elide a check only after discharge.
+mod cx;
+mod diag;
+mod range;
+mod tab;
+mod util;
+use cx::Cc;
+use tab::Ty;
+use util::emit_nl;
+use util::emit_str;
+
+fn emit_helpers(c: &mut Cc) {
+    if c.proved != 0 {
+        return;
+    }
+    line(c, "#include <stdlib.h>");
+    line(c, "#include <unistd.h>");
+    line(c, "static void krait_panic_overflow(void) { static const char msg[] = {111,118,101,114,102,108,111,119,32,112,97,110,105,99,10,0}; (void)write(2, msg, 15); abort(); }");
+    line(c, "static int krait_add_i32(int a, int b) { long long s = (long long)a + (long long)b; if (s > 2147483647LL || s < (-2147483647LL - 1)) krait_panic_overflow(); return (int)s; }");
+    line(c, "static int krait_sub_i32(int a, int b) { long long s = (long long)a - (long long)b; if (s > 2147483647LL || s < (-2147483647LL - 1)) krait_panic_overflow(); return (int)s; }");
+    line(c, "static int krait_mul_i32(int a, int b) { long long s = (long long)a * (long long)b; if (s > 2147483647LL || s < (-2147483647LL - 1)) krait_panic_overflow(); return (int)s; }");
+    line(c, "static int krait_div_i32(int a, int b) { if (b == 0 || (a == (-2147483647 - 1) && b == -1)) krait_panic_overflow(); return a / b; }");
+    line(c, "static int krait_rem_i32(int a, int b) { if (b == 0 || (a == (-2147483647 - 1) && b == -1)) krait_panic_overflow(); return a % b; }");
+    line(c, "static unsigned long krait_add_u64(unsigned long a, unsigned long b) { if (b != 0 && a > ~0UL - b) krait_panic_overflow(); return a + b; }");
+    line(c, "static unsigned long krait_sub_u64(unsigned long a, unsigned long b) { if (a < b) krait_panic_overflow(); return a - b; }");
+    line(c, "static unsigned long krait_mul_u64(unsigned long a, unsigned long b) { if (a != 0 && b > ~0UL / a) krait_panic_overflow(); return a * b; }");
+    line(c, "static unsigned long krait_div_u64(unsigned long a, unsigned long b) { if (b == 0) krait_panic_overflow(); return a / b; }");
+    line(c, "static unsigned long krait_rem_u64(unsigned long a, unsigned long b) { if (b == 0) krait_panic_overflow(); return a % b; }");
+    line(c, "static unsigned char krait_add_u8(unsigned char a, unsigned char b) { unsigned s = (unsigned)a + (unsigned)b; if (s > 255u) krait_panic_overflow(); return (unsigned char)s; }");
+    line(c, "static unsigned char krait_sub_u8(unsigned char a, unsigned char b) { if (a < b) krait_panic_overflow(); return (unsigned char)(a - b); }");
+    line(c, "static unsigned char krait_mul_u8(unsigned char a, unsigned char b) { unsigned s = (unsigned)a * (unsigned)b; if (s > 255u) krait_panic_overflow(); return (unsigned char)s; }");
+    line(c, "static unsigned char krait_div_u8(unsigned char a, unsigned char b) { if (b == 0) krait_panic_overflow(); return (unsigned char)(a / b); }");
+    line(c, "static unsigned char krait_rem_u8(unsigned char a, unsigned char b) { if (b == 0) krait_panic_overflow(); return (unsigned char)(a % b); }");
+}
+
+fn emit_binop(c: &mut Cc, lhs: str, rhs: str, ty: Ty, op: i32, tok: usize, kkn: i32, klo: i32, khi: i32, rkn: i32, rlo: i32, rhi: i32) {
+    let kind: u8 = ty.kind;
+    let intop: i32 = is_int(ty);
+    let mut discharged: i32 = 0;
+    if intop == 1 {
+        discharged = range::discharge(c, op, kind, kkn, klo, khi, rkn, rlo, rhi);
+    } else {
+        c.rng_known = 0;
+    }
+    if intop == 1 && c.proved == 0 {
+        emit_call(c, lhs, rhs, kind, op);
+        return;
+    }
+    if intop == 1 && discharged == 0 {
+        diag::mark_overflow(c, tok, lhs, rhs, op_text(op), op_code(op), divz(op));
+    }
+    let mut comment: i32 = 0;
+    if intop == 1 && c.proved == 1 && discharged == 1 {
+        comment = 1;
+    }
+    emit_raw(c, lhs, rhs, op, comment);
+}
+
+fn is_int(ty: Ty) -> i32 {
+    if ty.is_ref == 0 && (ty.kind == 1 || ty.kind == 3 || ty.kind == 4) { return 1; }
+    0
+}
+
+fn emit_call(c: &mut Cc, lhs: str, rhs: str, kind: u8, op: i32) {
+    emit_str(&mut c.out, helper(kind, op));
+    emit_str(&mut c.out, "(");
+    emit_str(&mut c.out, lhs);
+    emit_str(&mut c.out, ", ");
+    emit_str(&mut c.out, rhs);
+    emit_str(&mut c.out, ")");
+}
+
+fn emit_raw(c: &mut Cc, lhs: str, rhs: str, op: i32, comment: i32) {
+    if comment == 1 {
+        emit_str(&mut c.out, "/* proved: check elided */ ");
+    }
+    emit_str(&mut c.out, "(");
+    emit_str(&mut c.out, lhs);
+    emit_str(&mut c.out, " ");
+    emit_str(&mut c.out, op_text(op));
+    emit_str(&mut c.out, " ");
+    emit_str(&mut c.out, rhs);
+    emit_str(&mut c.out, ")");
+}
+
+fn helper(kind: u8, op: i32) -> str {
+    if kind == 3 {
+        if op == 0 { return "krait_add_u64"; }
+        if op == 1 { return "krait_sub_u64"; }
+        if op == 2 { return "krait_mul_u64"; }
+        if op == 3 { return "krait_div_u64"; }
+        return "krait_rem_u64";
+    }
+    if kind == 4 {
+        if op == 0 { return "krait_add_u8"; }
+        if op == 1 { return "krait_sub_u8"; }
+        if op == 2 { return "krait_mul_u8"; }
+        if op == 3 { return "krait_div_u8"; }
+        return "krait_rem_u8";
+    }
+    if op == 0 { return "krait_add_i32"; }
+    if op == 1 { return "krait_sub_i32"; }
+    if op == 2 { return "krait_mul_i32"; }
+    if op == 3 { return "krait_div_i32"; }
+    "krait_rem_i32"
+}
+
+fn op_text(op: i32) -> str {
+    if op == 0 { return "+"; }
+    if op == 1 { return "-"; }
+    if op == 2 { return "*"; }
+    if op == 3 { return "/"; }
+    "%"
+}
+
+fn op_code(op: i32) -> str {
+    if op == 3 || op == 4 { return "K0303"; }
+    "K0302"
+}
+
+fn divz(op: i32) -> i32 {
+    if op == 3 || op == 4 { return 1; }
+    0
+}
+
+fn line(c: &mut Cc, s: str) {
+    emit_str(&mut c.pre, s);
+    emit_nl(&mut c.pre);
+}

@@ -2,7 +2,8 @@
 // krait <check|build|test|axioms> <file.kr> [options]
 // krait build accepts --target, --static, --dynamic, --runtime, --emit-c, and -o.
 // The positional form `<in.kr> <out.c>` remains so earlier drivers keep working.
-// --unproved is accepted. This C backend has no proof pass, so the flag does not change the C.
+// A proved build elides a discharged overflow or division check and rejects the rest.
+// --unproved and --debug keep those checks as calls to krait_panic_overflow.
 mod cc;
 mod cli;
 mod cx;
