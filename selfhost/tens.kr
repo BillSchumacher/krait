@@ -1,4 +1,5 @@
 // Tensor shapes, indexing, and bf16 conversion for the self-host emitter.
+mod arr;
 mod cx;
 mod diag;
 mod emit_ty;
@@ -220,6 +221,7 @@ fn emit_init(c: &mut Cc, ty: Ty, init: Ty, piece: str) {
         emit_str(&mut c.out, ")");
         return;
     }
+    if arr::by_val(ty) { arr::emit_val(c, ty, piece); return; }
     emit_str(&mut c.out, piece);
 }
 

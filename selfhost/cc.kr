@@ -287,6 +287,7 @@ fn compile_path(c: &mut Cc, path: str) -> i32 {
     ovf::emit_helpers(c);
     c.tab.loaded = buf_new();
     walk_emit(c, path, "");
+    emit_ty::emit_protos(c);
     if c.abi == 0 {
         emit_ty::emit_main_wrapper(c);
     }

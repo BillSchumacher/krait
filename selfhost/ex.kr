@@ -133,18 +133,14 @@ fn mul_op(c: &Cc) -> i32 {
 }
 fn fold_bin(c: &mut Cc, lhs_ty: Ty, op: i32, tok: usize, add: i32) -> Ty {
     let lhs: str = buf_str(&c.out);
-    let kkn: i32 = c.rng_known;
-    let klo: i32 = c.rng_lo;
-    let khi: i32 = c.rng_hi;
+    let kkn: i32 = c.rng_known; let klo: i32 = c.rng_lo; let khi: i32 = c.rng_hi;
     c.out = buf_new();
     c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
     let lhs_flt: i32 = c.flt;
     let rhs_ty: Ty = if add == 1 { emit_mul(c) } else { emit_cast(c) };
     if lhs_flt == 1 && c.flt == 1 { c.flt = 1; } else { c.flt = 0; }
     let rhs: str = buf_str(&c.out);
-    let rkn: i32 = c.rng_known;
-    let rlo: i32 = c.rng_lo;
-    let rhi: i32 = c.rng_hi;
+    let rkn: i32 = c.rng_known; let rlo: i32 = c.rng_lo; let rhi: i32 = c.rng_hi;
     c.out = buf_new();
     if tab::floaty(lhs_ty) && tab::floaty(rhs_ty) {
         if tab::widef(lhs_ty) && tab::widef(rhs_ty) && (lhs_ty.kind == 14 || rhs_ty.kind == 14) { lhs_ty = tab::ty_f64(); }
@@ -168,11 +164,7 @@ fn emit_cast(c: &mut Cc) -> Ty {
         let to: Ty = parse_type(c);
         let inner: str = buf_str(&c.out);
         c.out = buf_new();
-        emit_str(&mut c.out, "((");
-        emit_ty(c, to);
-        emit_str(&mut c.out, ")(");
-        emit_str(&mut c.out, inner);
-        emit_str(&mut c.out, "))");
+        emit_str(&mut c.out, "(("); emit_ty(c, to); emit_str(&mut c.out, ")("); emit_str(&mut c.out, inner); emit_str(&mut c.out, "))");
         t = to;
         casted = 1;
     }
@@ -201,6 +193,7 @@ fn emit_unary(c: &mut Cc) -> Ty {
         if eat(c, lex::kind_mut()) { m = 1; }
         emit_str(&mut c.out, "&");
         let t: Ty = emit_unary(c);
+        arr::emit_dot_e(c, t);
         borrow::see_ref(c, m as i32);
         c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
         return ty_ref(t, m);
@@ -281,12 +274,20 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
                 }
             }
         }
+        let saved_want: Ty = c.want;
+        let mut pty: Ty = ty_err();
+        if fid < buf_len(&c.tab.fn_arity) && (argc as usize) < buf_byte(&c.tab.fn_arity, fid) as usize { pty = get_ty(&c.tab.fn_ptys, read_u32(&c.tab.fn_poff, fid) + argc as usize); c.want = pty; }
+        let arg_save: Buf = c.out;
+        c.out = buf_new();
         let at: Ty = emit_expr(c);
+        let arg_piece: str = buf_str(&c.out);
+        c.out = arg_save;
+        c.want = saved_want;
+        arr::emit_val(c, pty, arg_piece);
         if generic == 1 { emit_str(&mut c.out, ")"); }
         if fid < buf_len(&c.tab.fn_arity) {
             let off: usize = read_u32(&c.tab.fn_poff, fid);
             if (argc as usize) < buf_byte(&c.tab.fn_arity, fid) as usize {
-                let pty: Ty = get_ty(&c.tab.fn_ptys, off + argc as usize);
                 fit(c, pty, at);
                 tens::bind_arg(c, fid, pty, at);
             }
@@ -360,11 +361,7 @@ fn emit_index(c: &mut Cc, base: Ty) -> Ty {
     arr::finish_index(c, base, inner, base_c, i0, idx, known, lo, hi)
 }
 fn emit_tensor_index(c: &mut Cc, inner: Ty, base_c: str, i0: str, idx: Ty) -> Ty {
-    c.idx_known = buf_new();
-    c.idx_lo = buf_new();
-    c.idx_hi = buf_new();
-    c.idx_lt = buf_new();
-    c.idx_lt_set = buf_new();
+    c.idx_known = buf_new(); c.idx_lo = buf_new(); c.idx_hi = buf_new(); c.idx_lt = buf_new(); c.idx_lt_set = buf_new();
     range::note_idx(c);
     if idx.is_ref == 1 || (idx.kind != 1 && idx.kind != 3 && idx.kind != 4) { fail(c); }
     let mut i1: str = "";
@@ -584,7 +581,7 @@ fn emit_block_assign(c: &mut Cc, id: i32) -> Ty {
                 emit_str(&mut c.out, "_if");
                 emit_usize(&mut c.out, id as usize);
                 emit_str(&mut c.out, " = ");
-                emit_str(&mut c.out, piece);
+                arr::emit_val(c, tail, piece);
                 emit_str(&mut c.out, ";");
                 emit_nl(&mut c.out);
             }
@@ -643,7 +640,11 @@ fn emit_block(c: &mut Cc) -> Ty {
         } else if eat(c, lex::kind_return()) {
             emit_str(&mut c.out, "return ");
             if peek(c) != lex::kind_semi() {
+                let saved_want: Ty = c.want; c.want = c.ret;
+                let save_ret: Buf = c.out; c.out = buf_new();
                 fit(c, c.ret, emit_expr(c));
+                let ret_piece: str = buf_str(&c.out); c.out = save_ret; c.want = saved_want;
+                arr::emit_val(c, c.ret, ret_piece);
             }
             expect(c, lex::kind_semi());
             emit_str(&mut c.out, ";");
@@ -675,7 +676,10 @@ fn emit_block(c: &mut Cc) -> Ty {
 fn emit_stmt_expr(c: &mut Cc) -> Ty {
     let save: Buf = c.out;
     c.out = buf_new();
+    let saved_want: Ty = c.want;
+    if c.want_ret == 1 { c.want = c.ret; }
     let t: Ty = emit_expr(c);
+    c.want = saved_want;
     if eat(c, lex::kind_eq()) {
         let wrote: usize = c.br_root;
         borrow::see_write(c);
@@ -697,8 +701,8 @@ fn emit_stmt_expr(c: &mut Cc) -> Ty {
     c.out = save;
     if c.want_ret == 1 && semi == false && peek(c) == lex::kind_rbrace() && c.ret.kind != 7 {
         emit_str(&mut c.out, "return ");
-    }
-    emit_str(&mut c.out, piece);
+        arr::emit_val(c, c.ret, piece);
+    } else { emit_str(&mut c.out, piece); }
     t
 }
 fn emit_for(c: &mut Cc) {
@@ -772,7 +776,14 @@ fn emit_match(c: &mut Cc) -> Ty {
         if ty.kind == 0 { ty = arm; } else { fit(c, ty, arm); }
         if n > 0 { emit_str(&mut arms, " else "); }
         if tag >= 0 { emit_str(&mut arms, "if (_m"); emit_usize(&mut arms, id as usize); emit_str(&mut arms, " == "); emit_usize(&mut arms, tag as usize); emit_str(&mut arms, ") "); }
-        emit_str(&mut arms, "{ _r"); emit_usize(&mut arms, id as usize); emit_str(&mut arms, " = "); emit_str(&mut arms, buf_str(&c.out)); emit_str(&mut arms, "; }");
+        emit_str(&mut arms, "{ _r"); emit_usize(&mut arms, id as usize); emit_str(&mut arms, " = ");
+        let arm_piece: str = buf_str(&c.out);
+        let arm_hold: Buf = c.out;
+        c.out = buf_new();
+        arr::emit_val(c, arm, arm_piece);
+        emit_str(&mut arms, buf_str(&c.out));
+        c.out = arm_hold;
+        emit_str(&mut arms, "; }");
         n = n + 1;
         let _ = eat(c, lex::kind_comma());
     }
