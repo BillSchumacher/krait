@@ -1,0 +1,167 @@
+// C type names, struct definitions, and prototypes for the self-host emitter.
+mod cx;
+mod tab;
+mod util;
+use cx::Cc;
+use tab::Ty;
+use tab::get_ty;
+use util::read_u32;
+use util::emit_str;
+use util::emit_nl;
+use util::emit_byte;
+use util::sanitize_name;
+
+fn emit_ty(c: &mut Cc, t: Ty) {
+    if t.is_ref == 1 {
+        if t.kind == 6 || t.kind == 5 { emit_str(&mut c.out, "void**"); }
+        else if t.kind == 8 { emit_sname(c, t.sid); emit_str(&mut c.out, "*"); }
+        else if t.kind == 4 { emit_str(&mut c.out, "unsigned char*"); }
+        else if t.kind == 3 { emit_str(&mut c.out, "unsigned long*"); }
+        else { emit_str(&mut c.out, "int*"); }
+        return;
+    }
+    if t.kind == 4 { emit_str(&mut c.out, "unsigned char"); }
+    else if t.kind == 3 { emit_str(&mut c.out, "unsigned long"); }
+    else if t.kind == 5 || t.kind == 6 { emit_str(&mut c.out, "void*"); }
+    else if t.kind == 7 { emit_str(&mut c.out, "void"); }
+    else if t.kind == 8 { emit_sname(c, t.sid); }
+    else { emit_str(&mut c.out, "int"); }
+}
+
+fn emit_sname(c: &mut Cc, sid: u8) {
+    let id: usize = read_u32(&c.tab.st_name, sid as usize);
+    emit_cname(c, id);
+}
+
+fn emit_cname(c: &mut Cc, id: usize) {
+    let off: usize = read_u32(&c.tab.noff, id);
+    let n: usize = read_u32(&c.tab.nlen, id);
+    let s: str = sanitize_name(&c.tab.names, off, n);
+    emit_str(&mut c.out, s);
+}
+
+fn emit_preamble(c: &mut Cc) {
+    emit_str(&mut c.pre, "#include <stdint.h>");
+    emit_nl(&mut c.pre);
+    emit_str(&mut c.pre, "void krait_args_init(int, void*);");
+    emit_nl(&mut c.pre);
+    emit_str(&mut c.pre, "unsigned long krait_arg_count(void);");
+    emit_nl(&mut c.pre);
+    emit_str(&mut c.pre, "void* krait_arg(unsigned long);");
+    emit_nl(&mut c.pre);
+    emit_str(&mut c.pre, "unsigned long krait_str_len(void*);");
+    emit_nl(&mut c.pre);
+    emit_str(&mut c.pre, "unsigned char krait_str_byte(void*, unsigned long);");
+    emit_nl(&mut c.pre);
+    emit_str(&mut c.pre, "void* krait_read_file(void*);");
+    emit_nl(&mut c.pre);
+    emit_str(&mut c.pre, "int krait_write_file(void*, void*);");
+    emit_nl(&mut c.pre);
+    emit_str(&mut c.pre, "void krait_print_i32(int);");
+    emit_nl(&mut c.pre);
+    emit_str(&mut c.pre, "void krait_print_str(void*);");
+    emit_nl(&mut c.pre);
+    emit_str(&mut c.pre, "void* krait_buf_new(void);");
+    emit_nl(&mut c.pre);
+    emit_str(&mut c.pre, "void krait_buf_push(void**, unsigned char);");
+    emit_nl(&mut c.pre);
+    emit_str(&mut c.pre, "unsigned long krait_buf_len(void**);");
+    emit_nl(&mut c.pre);
+    emit_str(&mut c.pre, "unsigned char krait_buf_byte(void**, unsigned long);");
+    emit_nl(&mut c.pre);
+    emit_str(&mut c.pre, "void* krait_buf_str(void**);");
+    emit_nl(&mut c.pre);
+    emit_structs(c);
+    emit_protos(c);
+}
+
+fn emit_structs(c: &mut Cc) {
+    let n: usize = buf_len(&c.tab.st_fcnt);
+    let mut i: usize = 0;
+    while i < n {
+        emit_str(&mut c.pre, "typedef struct ");
+        let save: Buf = c.out;
+        c.out = buf_new();
+        emit_sname(c, i as u8);
+        let nm: str = buf_str(&c.out);
+        c.out = save;
+        emit_str(&mut c.pre, nm);
+        emit_str(&mut c.pre, " ");
+        emit_str(&mut c.pre, nm);
+        emit_str(&mut c.pre, ";");
+        emit_nl_pre(c);
+        i = i + 1;
+    }
+    i = 0;
+    while i < n {
+        emit_struct_def(c, i);
+        i = i + 1;
+    }
+}
+
+fn emit_nl_pre(c: &mut Cc) { emit_byte(&mut c.pre, 10); }
+
+fn emit_struct_def(c: &mut Cc, i: usize) {
+    emit_str(&mut c.pre, "struct ");
+    let save: Buf = c.out;
+    c.out = buf_new();
+    emit_sname(c, i as u8);
+    emit_str(&mut c.pre, buf_str(&c.out));
+    c.out = save;
+    emit_str(&mut c.pre, " {");
+    emit_nl_pre(c);
+    let off: usize = read_u32(&c.tab.st_foff, i);
+    let n: usize = buf_byte(&c.tab.st_fcnt, i) as usize;
+    let mut k: usize = 0;
+    while k < n {
+        emit_str(&mut c.pre, "  ");
+        let save2: Buf = c.out;
+        c.out = buf_new();
+        emit_ty(c, get_ty(&c.tab.st_ftys, off + k));
+        emit_str(&mut c.pre, buf_str(&c.out));
+        emit_str(&mut c.pre, " ");
+        c.out = buf_new();
+        let fid: usize = read_u32(&c.tab.st_fname, off + k);
+        emit_cname(c, fid);
+        emit_str(&mut c.pre, buf_str(&c.out));
+        c.out = save2;
+        emit_str(&mut c.pre, ";");
+        emit_nl_pre(c);
+        k = k + 1;
+    }
+    emit_str(&mut c.pre, "};");
+    emit_nl_pre(c);
+}
+
+fn emit_protos(c: &mut Cc) {
+    let n: usize = buf_len(&c.tab.fn_arity);
+    let mut i: usize = 0;
+    while i < n {
+        let save: Buf = c.out;
+        c.out = buf_new();
+        emit_ty(c, get_ty(&c.tab.fn_ret, i));
+        emit_str(&mut c.out, " ");
+        let nid: usize = read_u32(&c.tab.fn_name, i);
+        if tab::name_eq_lit(&c.tab, nid, "main") { emit_str(&mut c.out, "krait_user_main"); }
+        else { emit_cname(c, nid); }
+        emit_str(&mut c.out, "(");
+        emit_proto_params(c, i);
+        emit_str(&mut c.out, ");");
+        emit_nl(&mut c.out);
+        emit_str(&mut c.pre, buf_str(&c.out));
+        c.out = save;
+        i = i + 1;
+    }
+}
+
+fn emit_proto_params(c: &mut Cc, i: usize) {
+    let arity: usize = buf_byte(&c.tab.fn_arity, i) as usize;
+    let off: usize = read_u32(&c.tab.fn_poff, i);
+    let mut k: usize = 0;
+    while k < arity {
+        if k > 0 { emit_str(&mut c.out, ", "); }
+        emit_ty(c, get_ty(&c.tab.fn_ptys, off + k));
+        k = k + 1;
+    }
+    if arity == 0 { emit_str(&mut c.out, "void"); }
+}

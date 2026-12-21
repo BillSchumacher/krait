@@ -1,0 +1,683 @@
+// Check and emit C for the self-host subset.
+mod cx;
+mod emit_ty;
+mod lex;
+mod tab;
+mod util;
+use emit_ty::emit_ty;
+use emit_ty::emit_sname;
+use emit_ty::emit_cname;
+use cx::Cc;
+use cx::peek;
+use cx::bump;
+use cx::eat;
+use cx::expect;
+use cx::intern_tok;
+use cx::qualify;
+use cx::parse_type;
+use cx::load_tokens;
+use cx::tok_start;
+use cx::tok_len;
+use tab::Ty;
+use tab::ty_err;
+use tab::ty_i32;
+use tab::ty_bool;
+use tab::ty_str;
+use tab::ty_unit;
+use tab::ty_ref;
+use tab::ty_deref;
+use tab::ty_compat;
+use tab::lookup_local;
+use tab::lookup_fn;
+use tab::lookup_struct;
+use tab::get_ty;
+use tab::add_local;
+use tab::clear_locals;
+use tab::field_ty;
+use tab::builtin_ret;
+use tab::is_builtin;
+use util::read_u32;
+use util::emit_str;
+use util::emit_nl;
+use util::emit_byte;
+use util::emit_usize;
+use util::sibling_path;
+
+fn fail(c: &mut Cc) { c.tab.err = 1; }
+
+fn check(c: &mut Cc, a: Ty, b: Ty) {
+    if ty_compat(a, b) == false { fail(c); }
+}
+
+fn emit_preamble(c: &mut Cc) { emit_ty::emit_preamble(c); }
+
+fn emit_tok(c: &mut Cc, i: usize) {
+    let start: usize = tok_start(c, i);
+    let n: usize = tok_len(c, i);
+    let mut k: usize = 0;
+    while k < n {
+        emit_byte(&mut c.out, str_byte(c.src, start + k));
+        k = k + 1;
+    }
+}
+
+fn resolve_val(c: &mut Cc, raw: usize) -> usize {
+    if lookup_local(&c.tab, raw).kind != 0 { return raw; }
+    if is_builtin(&c.tab, raw) { return raw; }
+    qualify(c, raw)
+}
+
+fn emit_or(c: &mut Cc) -> Ty {
+    let mut t: Ty = emit_and(c);
+    while eat(c, lex::kind_oror()) {
+        check(c, t, ty_bool());
+        emit_str(&mut c.out, " || ");
+        t = emit_and(c);
+        check(c, t, ty_bool());
+        t = ty_bool();
+    }
+    t
+}
+
+fn emit_and(c: &mut Cc) -> Ty {
+    let mut t: Ty = emit_cmp(c);
+    while eat(c, lex::kind_ampamp()) {
+        check(c, t, ty_bool());
+        emit_str(&mut c.out, " && ");
+        t = emit_cmp(c);
+        check(c, t, ty_bool());
+        t = ty_bool();
+    }
+    t
+}
+
+fn emit_cmp(c: &mut Cc) -> Ty {
+    let lhs: Ty = emit_add(c);
+    let mut t: Ty = lhs;
+    let mut going: i32 = 1;
+    while going == 1 {
+        if eat(c, lex::kind_eqeq()) { emit_str(&mut c.out, " == "); check(c, lhs, emit_add(c)); t = ty_bool(); }
+        else if eat(c, lex::kind_ne()) { emit_str(&mut c.out, " != "); check(c, lhs, emit_add(c)); t = ty_bool(); }
+        else if eat(c, lex::kind_lt()) { emit_str(&mut c.out, " < "); check(c, lhs, emit_add(c)); t = ty_bool(); }
+        else if eat(c, lex::kind_le()) { emit_str(&mut c.out, " <= "); check(c, lhs, emit_add(c)); t = ty_bool(); }
+        else if eat(c, lex::kind_gt()) { emit_str(&mut c.out, " > "); check(c, lhs, emit_add(c)); t = ty_bool(); }
+        else if eat(c, lex::kind_ge()) { emit_str(&mut c.out, " >= "); check(c, lhs, emit_add(c)); t = ty_bool(); }
+        else { going = 0; }
+    }
+    t
+}
+
+fn emit_add(c: &mut Cc) -> Ty {
+    let mut t: Ty = emit_mul(c);
+    while peek(c) == lex::kind_plus() || peek(c) == lex::kind_minus() {
+        if eat(c, lex::kind_plus()) { emit_str(&mut c.out, " + "); }
+        else { bump(c); emit_str(&mut c.out, " - "); }
+        let rhs: Ty = emit_mul(c);
+        check(c, t, rhs);
+    }
+    t
+}
+
+fn emit_mul(c: &mut Cc) -> Ty {
+    let mut t: Ty = emit_cast(c);
+    while peek(c) == lex::kind_star() || peek(c) == lex::kind_slash() || peek(c) == lex::kind_percent() {
+        if eat(c, lex::kind_star()) { emit_str(&mut c.out, " * "); }
+        else if eat(c, lex::kind_slash()) { emit_str(&mut c.out, " / "); }
+        else { bump(c); emit_str(&mut c.out, " % "); }
+        let rhs: Ty = emit_cast(c);
+        check(c, t, rhs);
+    }
+    t
+}
+
+fn emit_cast(c: &mut Cc) -> Ty {
+    let save: Buf = c.out;
+    c.out = buf_new();
+    let mut t: Ty = emit_unary(c);
+    while eat(c, lex::kind_as()) {
+        let to: Ty = parse_type(c);
+        let inner: str = buf_str(&c.out);
+        c.out = buf_new();
+        emit_str(&mut c.out, "((");
+        emit_ty(c, to);
+        emit_str(&mut c.out, ")(");
+        emit_str(&mut c.out, inner);
+        emit_str(&mut c.out, "))");
+        t = to;
+    }
+    let piece: str = buf_str(&c.out);
+    c.out = save;
+    emit_str(&mut c.out, piece);
+    t
+}
+
+fn emit_unary(c: &mut Cc) -> Ty {
+    if eat(c, lex::kind_bang()) {
+        emit_str(&mut c.out, "!");
+        let t: Ty = emit_unary(c);
+        check(c, t, ty_bool());
+        return ty_bool();
+    }
+    if eat(c, lex::kind_minus()) {
+        emit_str(&mut c.out, "-");
+        return emit_unary(c);
+    }
+    if eat(c, lex::kind_amp()) {
+        let mut m: u8 = 0;
+        if eat(c, lex::kind_mut()) { m = 1; }
+        emit_str(&mut c.out, "&");
+        let t: Ty = emit_unary(c);
+        return ty_ref(t, m);
+    }
+    emit_postfix(c)
+}
+
+fn emit_postfix(c: &mut Cc) -> Ty {
+    let mut t: Ty = emit_primary(c);
+    let mut going: i32 = 1;
+    while going == 1 {
+        if peek(c) == lex::kind_lparen() {
+            t = emit_call_after(c, t);
+        } else if eat(c, lex::kind_dot()) {
+            t = emit_field(c, t);
+        } else {
+            going = 0;
+        }
+    }
+    t
+}
+
+fn emit_field(c: &mut Cc, base: Ty) -> Ty {
+    let i: usize = c.i;
+    expect(c, lex::kind_ident());
+    let fname: usize = intern_tok(c, i);
+    let b: Ty = ty_deref(base);
+    if b.kind != 8 { fail(c); return ty_err(); }
+    if base.is_ref == 1 { emit_str(&mut c.out, "->"); }
+    else { emit_str(&mut c.out, "."); }
+    emit_tok(c, i);
+    let ft: Ty = field_ty(&c.tab, b.sid as usize, fname);
+    if ft.kind == 0 { fail(c); }
+    ft
+}
+
+fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
+    let _ = callee;
+    if c.last_is_fn == 0 { fail(c); }
+    let callee_name: usize = c.last_fn;
+    expect(c, lex::kind_lparen());
+    emit_str(&mut c.out, "(");
+    let fid: usize = lookup_fn(&c.tab, callee_name);
+    let mut argc: u8 = 0;
+    let mut going: i32 = 1;
+    while going == 1 && peek(c) != lex::kind_rparen() && peek(c) != lex::kind_eof() {
+        if argc > 0 { emit_str(&mut c.out, ", "); }
+        let at: Ty = emit_expr(c);
+        if fid < buf_len(&c.tab.fn_arity) {
+            let off: usize = read_u32(&c.tab.fn_poff, fid);
+            if (argc as usize) < buf_byte(&c.tab.fn_arity, fid) as usize {
+                check(c, at, get_ty(&c.tab.fn_ptys, off + argc as usize));
+            }
+        }
+        argc = argc + 1;
+        if eat(c, lex::kind_comma()) == false { going = 0; }
+    }
+    expect(c, lex::kind_rparen());
+    emit_str(&mut c.out, ")");
+    c.last_is_fn = 0;
+    if is_builtin(&c.tab, callee_name) {
+        return builtin_ret(&c.tab, callee_name);
+    }
+    if fid >= buf_len(&c.tab.fn_arity) { fail(c); return ty_err(); }
+    if buf_byte(&c.tab.fn_arity, fid) != argc { fail(c); }
+    get_ty(&c.tab.fn_ret, fid)
+}
+
+fn emit_builtin_name(c: &mut Cc, name: usize) {
+    if tab::name_eq_lit(&c.tab, name, "arg_count") { emit_str(&mut c.out, "krait_arg_count"); }
+    else if tab::name_eq_lit(&c.tab, name, "arg") { emit_str(&mut c.out, "krait_arg"); }
+    else if tab::name_eq_lit(&c.tab, name, "str_len") { emit_str(&mut c.out, "krait_str_len"); }
+    else if tab::name_eq_lit(&c.tab, name, "str_byte") { emit_str(&mut c.out, "krait_str_byte"); }
+    else if tab::name_eq_lit(&c.tab, name, "read_file") { emit_str(&mut c.out, "krait_read_file"); }
+    else if tab::name_eq_lit(&c.tab, name, "write_file") { emit_str(&mut c.out, "krait_write_file"); }
+    else if tab::name_eq_lit(&c.tab, name, "print_i32") { emit_str(&mut c.out, "krait_print_i32"); }
+    else if tab::name_eq_lit(&c.tab, name, "print_str") { emit_str(&mut c.out, "krait_print_str"); }
+    else if tab::name_eq_lit(&c.tab, name, "buf_new") { emit_str(&mut c.out, "krait_buf_new"); }
+    else if tab::name_eq_lit(&c.tab, name, "buf_push") { emit_str(&mut c.out, "krait_buf_push"); }
+    else if tab::name_eq_lit(&c.tab, name, "buf_len") { emit_str(&mut c.out, "krait_buf_len"); }
+    else if tab::name_eq_lit(&c.tab, name, "buf_byte") { emit_str(&mut c.out, "krait_buf_byte"); }
+    else if tab::name_eq_lit(&c.tab, name, "buf_str") { emit_str(&mut c.out, "krait_buf_str"); }
+    else { emit_cname(c, name); }
+}
+
+fn emit_str_lit(c: &mut Cc, i: usize) {
+    let start: usize = tok_start(c, i) + 1;
+    let n: usize = tok_len(c, i) - 2;
+    emit_str(&mut c.pre, "static unsigned char kstr_");
+    emit_usize(&mut c.pre, c.strn as usize);
+    emit_str(&mut c.pre, "[] = {");
+    emit_u64_le(&mut c.pre, n);
+    let mut k: usize = 0;
+    while k < n {
+        emit_usize(&mut c.pre, str_byte(c.src, start + k) as usize);
+        emit_str(&mut c.pre, ",");
+        k = k + 1;
+    }
+    emit_str(&mut c.pre, "0};");
+    emit_byte(&mut c.pre, 10);
+    emit_str(&mut c.out, "(void*)kstr_");
+    emit_usize(&mut c.out, c.strn as usize);
+    c.strn = c.strn + 1;
+}
+
+fn emit_u64_le(out: &mut Buf, n: usize) {
+    let mut v: usize = n;
+    let mut i: usize = 0;
+    while i < 8 {
+        emit_usize(out, v % 256);
+        emit_str(out, ",");
+        v = v / 256;
+        i = i + 1;
+    }
+}
+
+fn emit_qname(c: &mut Cc) -> usize {
+    let i: usize = c.i;
+    expect(c, lex::kind_ident());
+    let mut name: usize = intern_tok(c, i);
+    if eat(c, lex::kind_coloncolon()) {
+        let j: usize = c.i;
+        expect(c, lex::kind_ident());
+        name = tab::intern_join(&mut c.tab, name, intern_tok(c, j));
+    } else {
+        name = resolve_val(c, name);
+    }
+    name
+}
+
+fn emit_primary(c: &mut Cc) -> Ty {
+    c.last_is_fn = 0;
+    if peek(c) == lex::kind_ident() {
+        return emit_ident_primary(c);
+    }
+    if peek(c) == lex::kind_int() {
+        emit_tok(c, c.i);
+        bump(c);
+        return ty_i32();
+    }
+    if eat(c, lex::kind_true()) { emit_str(&mut c.out, "1"); return ty_bool(); }
+    if eat(c, lex::kind_false()) { emit_str(&mut c.out, "0"); return ty_bool(); }
+    if peek(c) == lex::kind_str() {
+        emit_str_lit(c, c.i);
+        bump(c);
+        return ty_str();
+    }
+    if eat(c, lex::kind_lparen()) {
+        emit_str(&mut c.out, "(");
+        let t: Ty = emit_expr(c);
+        expect(c, lex::kind_rparen());
+        emit_str(&mut c.out, ")");
+        return t;
+    }
+    if peek(c) == lex::kind_if() { return emit_if(c); }
+    if peek(c) == lex::kind_lbrace() { return emit_block(c); }
+    fail(c);
+    bump(c);
+    ty_err()
+}
+
+fn emit_ident_primary(c: &mut Cc) -> Ty {
+    let name: usize = emit_qname(c);
+    if c.no_struct == 0 && peek(c) == lex::kind_lbrace() {
+        return emit_struct_lit(c, name);
+    }
+    let loc: Ty = lookup_local(&c.tab, name);
+    if loc.kind != 0 {
+        emit_cname(c, name);
+        return loc;
+    }
+    c.last_fn = name;
+    c.last_is_fn = 1;
+    if is_builtin(&c.tab, name) {
+        emit_builtin_name(c, name);
+        return builtin_ret(&c.tab, name);
+    }
+    let fid: usize = lookup_fn(&c.tab, name);
+    emit_fn_cname(c, name);
+    if fid < buf_len(&c.tab.fn_arity) { return get_ty(&c.tab.fn_ret, fid); }
+    fail(c);
+    ty_err()
+}
+
+fn emit_fn_cname(c: &mut Cc, name: usize) {
+    if tab::name_eq_lit(&c.tab, name, "main") { emit_str(&mut c.out, "krait_user_main"); }
+    else { emit_cname(c, name); }
+}
+
+fn emit_struct_lit(c: &mut Cc, name: usize) -> Ty {
+    let mut sid: usize = lookup_struct(&c.tab, name);
+    if sid >= buf_len(&c.tab.st_fcnt) {
+        sid = lookup_struct(&c.tab, qualify(c, name));
+    }
+    if sid >= buf_len(&c.tab.st_fcnt) { fail(c); }
+    emit_str(&mut c.out, "(");
+    emit_sname(c, sid as u8);
+    emit_str(&mut c.out, "){");
+    expect(c, lex::kind_lbrace());
+    let mut first: i32 = 1;
+    let mut going: i32 = 1;
+    while going == 1 && peek(c) != lex::kind_rbrace() && peek(c) != lex::kind_eof() {
+        if first == 0 { emit_str(&mut c.out, ", "); }
+        first = 0;
+        expect(c, lex::kind_ident());
+        expect(c, lex::kind_colon());
+        let _ = emit_expr(c);
+        if eat(c, lex::kind_comma()) == false { going = 0; }
+    }
+    expect(c, lex::kind_rbrace());
+    emit_str(&mut c.out, "}");
+    tab::ty_struct(sid as u8)
+}
+
+fn emit_expr(c: &mut Cc) -> Ty { emit_or(c) }
+
+fn emit_if_tmp(c: &mut Cc, t: Ty) {
+    if t.kind == 0 || t.kind == 7 { emit_str(&mut c.out, "int"); }
+    else { emit_ty(c, t); }
+}
+
+fn emit_if(c: &mut Cc) -> Ty {
+    expect(c, lex::kind_if());
+    let id: i32 = c.tmpn;
+    c.tmpn = c.tmpn + 1;
+    let saved: i32 = c.want_ret;
+    c.want_ret = 0;
+    let save: Buf = c.out;
+    c.out = buf_new();
+    c.no_struct = 1;
+    check(c, emit_expr(c), ty_bool());
+    c.no_struct = 0;
+    let cond_c: str = buf_str(&c.out);
+    c.out = buf_new();
+    let t: Ty = emit_block_assign(c, id);
+    let then_c: str = buf_str(&c.out);
+    let mut else_c: str = "";
+    let mut has_else: i32 = 0;
+    if eat(c, lex::kind_else()) {
+        has_else = 1;
+        c.out = buf_new();
+        if peek(c) == lex::kind_if() {
+            emit_str(&mut c.out, "{ _if");
+            emit_usize(&mut c.out, id as usize);
+            emit_str(&mut c.out, " = ");
+            check(c, t, emit_if(c));
+            emit_str(&mut c.out, "; }");
+        } else {
+            check(c, t, emit_block_assign(c, id));
+        }
+        else_c = buf_str(&c.out);
+    }
+    c.out = save;
+    emit_str(&mut c.out, "({ ");
+    emit_if_tmp(c, t);
+    emit_str(&mut c.out, " _if");
+    emit_usize(&mut c.out, id as usize);
+    emit_str(&mut c.out, "; if (");
+    emit_str(&mut c.out, cond_c);
+    emit_str(&mut c.out, ") ");
+    emit_str(&mut c.out, then_c);
+    if has_else == 1 {
+        emit_str(&mut c.out, " else ");
+        emit_str(&mut c.out, else_c);
+    }
+    emit_str(&mut c.out, " _if");
+    emit_usize(&mut c.out, id as usize);
+    emit_str(&mut c.out, "; })");
+    c.want_ret = saved;
+    t
+}
+
+fn emit_block_assign(c: &mut Cc, id: i32) -> Ty {
+    expect(c, lex::kind_lbrace());
+    emit_str(&mut c.out, "{");
+    emit_nl(&mut c.out);
+    let mut tail: Ty = ty_unit();
+    while peek(c) != lex::kind_rbrace() && peek(c) != lex::kind_eof() {
+        if peek(c) == lex::kind_let() {
+            emit_let(c);
+            tail = ty_unit();
+        } else if eat(c, lex::kind_return()) {
+            emit_str(&mut c.out, "return ");
+            if peek(c) != lex::kind_semi() { let _ = emit_expr(c); }
+            expect(c, lex::kind_semi());
+            emit_str(&mut c.out, ";");
+            emit_nl(&mut c.out);
+        } else if eat(c, lex::kind_while()) {
+            emit_str(&mut c.out, "while (");
+            c.no_struct = 1;
+            check(c, emit_expr(c), ty_bool());
+            c.no_struct = 0;
+            emit_str(&mut c.out, ") ");
+            let _ = emit_block(c);
+            tail = ty_unit();
+        } else {
+            let save: Buf = c.out;
+            c.out = buf_new();
+            tail = emit_expr(c);
+            let mut assigned: i32 = 0;
+            if eat(c, lex::kind_eq()) {
+                emit_str(&mut c.out, " = ");
+                check(c, tail, emit_expr(c));
+                expect(c, lex::kind_semi());
+                assigned = 1;
+                tail = ty_unit();
+            }
+            if assigned == 1 || peek(c) != lex::kind_rbrace() {
+                let _ = eat(c, lex::kind_semi());
+                emit_str(&mut c.out, ";");
+                emit_nl(&mut c.out);
+                let piece: str = buf_str(&c.out);
+                c.out = save;
+                emit_str(&mut c.out, piece);
+            } else {
+                let piece: str = buf_str(&c.out);
+                c.out = save;
+                emit_str(&mut c.out, "_if");
+                emit_usize(&mut c.out, id as usize);
+                emit_str(&mut c.out, " = ");
+                emit_str(&mut c.out, piece);
+                emit_str(&mut c.out, ";");
+                emit_nl(&mut c.out);
+            }
+        }
+    }
+    expect(c, lex::kind_rbrace());
+    emit_str(&mut c.out, "}");
+    tail
+}
+
+fn emit_let(c: &mut Cc) {
+    expect(c, lex::kind_let());
+    let _ = eat(c, lex::kind_mut());
+    let i: usize = c.i;
+    expect(c, lex::kind_ident());
+    let name: usize = intern_tok(c, i);
+    let mut annot: Ty = ty_err();
+    if eat(c, lex::kind_colon()) { annot = parse_type(c); }
+    expect(c, lex::kind_eq());
+    let save: Buf = c.out;
+    c.out = buf_new();
+    let init: Ty = emit_expr(c);
+    expect(c, lex::kind_semi());
+    let piece: str = buf_str(&c.out);
+    c.out = save;
+    if annot.kind != 0 { check(c, annot, init); }
+    let ty: Ty = if annot.kind != 0 { annot } else { init };
+    emit_ty(c, ty);
+    emit_str(&mut c.out, " ");
+    emit_cname(c, name);
+    emit_str(&mut c.out, " = ");
+    emit_str(&mut c.out, piece);
+    emit_str(&mut c.out, ";");
+    emit_nl(&mut c.out);
+    add_local(&mut c.tab, name, ty);
+}
+
+fn emit_block(c: &mut Cc) -> Ty {
+    expect(c, lex::kind_lbrace());
+    emit_str(&mut c.out, "{");
+    emit_nl(&mut c.out);
+    let mut tail: Ty = ty_unit();
+    while peek(c) != lex::kind_rbrace() && peek(c) != lex::kind_eof() {
+        if peek(c) == lex::kind_let() {
+            emit_let(c);
+            tail = ty_unit();
+        } else if eat(c, lex::kind_return()) {
+            emit_str(&mut c.out, "return ");
+            if peek(c) != lex::kind_semi() {
+                check(c, emit_expr(c), c.ret);
+            }
+            expect(c, lex::kind_semi());
+            emit_str(&mut c.out, ";");
+            emit_nl(&mut c.out);
+        } else if eat(c, lex::kind_while()) {
+            emit_str(&mut c.out, "while (");
+            c.no_struct = 1;
+            check(c, emit_expr(c), ty_bool());
+            c.no_struct = 0;
+            emit_str(&mut c.out, ") ");
+            let saved_ret: i32 = c.want_ret;
+            c.want_ret = 0;
+            let _ = emit_block(c);
+            c.want_ret = saved_ret;
+            tail = ty_unit();
+        } else {
+            tail = emit_stmt_expr(c);
+        }
+    }
+    expect(c, lex::kind_rbrace());
+    emit_str(&mut c.out, "}");
+    emit_nl(&mut c.out);
+    tail
+}
+
+fn emit_stmt_expr(c: &mut Cc) -> Ty {
+    let save: Buf = c.out;
+    c.out = buf_new();
+    let t: Ty = emit_expr(c);
+    if eat(c, lex::kind_eq()) {
+        emit_str(&mut c.out, " = ");
+        check(c, t, emit_expr(c));
+        expect(c, lex::kind_semi());
+        emit_str(&mut c.out, ";");
+        emit_nl(&mut c.out);
+        let piece: str = buf_str(&c.out);
+        c.out = save;
+        emit_str(&mut c.out, piece);
+        return ty_unit();
+    }
+    let semi: bool = eat(c, lex::kind_semi());
+    emit_str(&mut c.out, ";");
+    emit_nl(&mut c.out);
+    let piece: str = buf_str(&c.out);
+    c.out = save;
+    if c.want_ret == 1 && semi == false && peek(c) == lex::kind_rbrace() && c.ret.kind != 7 {
+        emit_str(&mut c.out, "return ");
+    }
+    emit_str(&mut c.out, piece);
+    t
+}
+
+fn emit_fn(c: &mut Cc) {
+    expect(c, lex::kind_fn());
+    let i: usize = c.i;
+    expect(c, lex::kind_ident());
+    let raw: usize = intern_tok(c, i);
+    let name: usize = qualify(c, raw);
+    let fid: usize = lookup_fn(&c.tab, name);
+    clear_locals(&mut c.tab);
+    if fid < buf_len(&c.tab.fn_arity) {
+        c.ret = get_ty(&c.tab.fn_ret, fid);
+    }
+    emit_ty(c, c.ret);
+    emit_str(&mut c.out, " ");
+    emit_fn_cname(c, name);
+    emit_str(&mut c.out, "(");
+    expect(c, lex::kind_lparen());
+    let mut k: u8 = 0;
+    let mut going: i32 = 1;
+    while going == 1 && peek(c) != lex::kind_rparen() && peek(c) != lex::kind_eof() {
+        if k > 0 { emit_str(&mut c.out, ", "); }
+        let pi: usize = c.i;
+        expect(c, lex::kind_ident());
+        expect(c, lex::kind_colon());
+        let pty: Ty = parse_type(c);
+        emit_ty(c, pty);
+        emit_str(&mut c.out, " ");
+        let pn: usize = intern_tok(c, pi);
+        emit_cname(c, pn);
+        add_local(&mut c.tab, pn, pty);
+        k = k + 1;
+        if eat(c, lex::kind_comma()) == false { going = 0; }
+    }
+    if k == 0 { emit_str(&mut c.out, "void"); }
+    expect(c, lex::kind_rparen());
+    emit_str(&mut c.out, ") ");
+    if eat(c, lex::kind_arrow()) { let _ = parse_type(c); }
+    if eat(c, lex::kind_requires()) { cx::skip_braces(c); }
+    if eat(c, lex::kind_ensures()) { cx::skip_braces(c); }
+    c.want_ret = 1;
+    let _ = emit_block(c);
+    c.want_ret = 0;
+}
+
+fn walk_emit(c: &mut Cc, path: str, module: str) {
+    let mods: Buf = cx::collect_mod_names(c, path);
+    let n: usize = buf_len(&mods) / 4;
+    let mut i: usize = 0;
+    while i < n {
+        let name_id: usize = read_u32(&mods, i);
+        if tab::already_loaded(&c.tab, name_id) == false {
+            tab::mark_loaded(&mut c.tab, name_id);
+            let name: str = cx::buf_name(c, name_id);
+            walk_emit(c, sibling_path(path, name), name);
+        }
+        i = i + 1;
+    }
+    load_tokens(c, path);
+    cx::set_prefix(c, module);
+    while peek(c) != lex::kind_eof() {
+        if peek(c) == lex::kind_fn() { emit_fn(c); }
+        else { bump(c); }
+    }
+}
+
+fn emit_main_wrapper(c: &mut Cc) {
+    emit_str(&mut c.out, "int main(int argc, char** argv) {");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "  krait_args_init(argc, argv);");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "  return krait_user_main();");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "}");
+    emit_nl(&mut c.out);
+}
+
+fn finish(c: &mut Cc) -> str {
+    let mut all: Buf = buf_new();
+    let pre: str = buf_str(&c.pre);
+    let body: str = buf_str(&c.out);
+    let mut i: usize = 0;
+    while i < str_len(pre) {
+        buf_push(&mut all, str_byte(pre, i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < str_len(body) {
+        buf_push(&mut all, str_byte(body, i));
+        i = i + 1;
+    }
+    buf_str(&all)
+}
+
+
