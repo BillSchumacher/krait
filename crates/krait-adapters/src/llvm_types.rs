@@ -46,6 +46,53 @@ pub fn llvm_ty(ty: &Type) -> String {
     }
 }
 
+fn int_width(llvm: &str) -> Option<u32> {
+    match llvm {
+        "i1" => Some(1),
+        "i8" => Some(8),
+        "i16" => Some(16),
+        "i32" => Some(32),
+        "i64" => Some(64),
+        _ => None,
+    }
+}
+
+/// LLVM integer cast opcode: trunc when narrowing, zext for unsigned/bool
+/// widening, sext for signed widening.
+pub fn int_cast_op(from: &str, to: &str, unsigned: bool) -> &'static str {
+    match (int_width(from), int_width(to)) {
+        (Some(a), Some(b)) if b < a => "trunc",
+        (Some(a), Some(b)) if b > a && unsigned => "zext",
+        (Some(_), Some(_)) => "sext",
+        _ => "sext",
+    }
+}
+
+pub fn coerce_llvm_int(
+    s: &mut String,
+    val: &str,
+    from: &str,
+    to: &str,
+    tmp: &mut u32,
+) -> String {
+    if from == to || int_width(from).is_none() || int_width(to).is_none() {
+        return val.to_string();
+    }
+    let unsigned = from == "i1" || from == "i8" || from == "i64";
+    let op = int_cast_op(from, to, unsigned);
+    let t = fresh(tmp);
+    s.push_str(&format!("  %{t} = {op} {from} {val} to {to}\n"));
+    format!("%{t}")
+}
+
+pub fn int_is_unsigned(ty: &Type) -> bool {
+    match ty {
+        Type::Bool => true,
+        Type::Int(i) => !i.signed(),
+        _ => false,
+    }
+}
+
 pub fn llvm_scalar(ty: &Type) -> String {
     match ty {
         Type::Float(FloatTy::F16) => "half".into(),
@@ -148,6 +195,27 @@ mod tests {
     fn llvm_ty_str_is_ptr_and_enum_is_i32() {
         assert_eq!(llvm_ty(&Type::Str), "ptr");
         assert_eq!(llvm_ty(&Type::Enum("Kind".into())), "i32");
+    }
+
+    #[test]
+    fn integer_cast_opcodes_trunc_zext_sext() {
+        assert_eq!(int_cast_op("i64", "i8", true), "trunc");
+        assert_eq!(int_cast_op("i32", "i8", false), "trunc");
+        assert_eq!(int_cast_op("i8", "i64", true), "zext");
+        assert_eq!(int_cast_op("i8", "i32", false), "sext");
+        assert_eq!(int_cast_op("i1", "i32", true), "zext");
+        assert!(int_is_unsigned(&Type::Int(krait_domain::types::IntTy::U8)));
+        assert!(int_is_unsigned(&Type::Bool));
+        assert!(!int_is_unsigned(&Type::Int(krait_domain::types::IntTy::I32)));
+    }
+
+    #[test]
+    fn coerce_llvm_int_truncates_wider_operand() {
+        let mut s = String::new();
+        let mut tmp = 0;
+        let v = coerce_llvm_int(&mut s, "%5", "i64", "i32", &mut tmp);
+        assert_eq!(v, "%1");
+        assert!(s.contains("trunc i64 %5 to i32"), "{s}");
     }
 
     #[test]

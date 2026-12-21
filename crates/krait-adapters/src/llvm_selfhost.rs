@@ -16,7 +16,23 @@ pub fn decls() -> String {
     s.push_str("declare void @krait_buf_push(ptr, i8)\n");
     s.push_str("declare i64 @krait_buf_len(ptr)\n");
     s.push_str("declare i8 @krait_buf_byte(ptr, i64)\n");
+    s.push_str("declare ptr @krait_buf_str(ptr)\n");
+    s.push_str("declare void @krait_args_init(i32, ptr)\n");
+    s.push_str("declare i64 @krait_arg_count()\n");
+    s.push_str("declare ptr @krait_arg(i64)\n");
     s
+}
+
+pub fn fn_sym(name: &str, crate_type: &str) -> String {
+    if name == "main" && crate_type != "cdylib" {
+        "krait_user_main".into()
+    } else {
+        crate::llvm_types::sanitize(name)
+    }
+}
+
+pub fn emit_c_main() -> String {
+    "define i32 @main(i32 %argc, ptr %argv) {\nentry:\n  call void @krait_args_init(i32 %argc, ptr %argv)\n  %r = call i32 @krait_user_main()\n  ret i32 %r\n}\n".into()
 }
 
 pub fn runtime_name(name: &str) -> Option<&'static str> {
@@ -31,15 +47,18 @@ pub fn runtime_name(name: &str) -> Option<&'static str> {
         "buf_push" => "krait_buf_push",
         "buf_len" => "krait_buf_len",
         "buf_byte" => "krait_buf_byte",
+        "buf_str" => "krait_buf_str",
+        "arg_count" => "krait_arg_count",
+        "arg" => "krait_arg",
         _ => return None,
     })
 }
 
 pub fn runtime_ret(name: &str) -> Option<&'static str> {
     Some(match name {
-        "str_len" | "buf_len" => "i64",
+        "str_len" | "buf_len" | "arg_count" => "i64",
         "str_byte" | "buf_byte" => "i8",
-        "read_file" | "buf_new" => "ptr",
+        "read_file" | "buf_new" | "buf_str" | "arg" => "ptr",
         "write_file" => "i32",
         "print_i32" | "print_str" | "buf_push" => "void",
         _ => return None,
@@ -105,7 +124,9 @@ fn collect_check(kind: &CheckKind, out: &mut BTreeSet<String>) {
 
 fn collect_rvalue(rv: &Rvalue, out: &mut BTreeSet<String>) {
     match rv {
-        Rvalue::Use(op) | Rvalue::UnaryNeg(op) | Rvalue::Len(op) => collect_operand(op, out),
+        Rvalue::Use(op) | Rvalue::UnaryNeg(op) | Rvalue::UnaryNot(op) | Rvalue::Len(op) => {
+            collect_operand(op, out)
+        }
         Rvalue::Binary { lhs, rhs, .. } => {
             collect_operand(lhs, out);
             collect_operand(rhs, out);
@@ -207,5 +228,11 @@ mod tests {
         assert_eq!(runtime_name("buf_new"), Some("krait_buf_new"));
         assert_eq!(runtime_ret("buf_len"), Some("i64"));
         assert_eq!(runtime_ret("buf_push"), Some("void"));
+        assert_eq!(runtime_name("buf_str"), Some("krait_buf_str"));
+        assert_eq!(runtime_ret("buf_str"), Some("ptr"));
+        assert_eq!(runtime_name("arg_count"), Some("krait_arg_count"));
+        assert_eq!(runtime_ret("arg"), Some("ptr"));
+        assert_eq!(fn_sym("main", "bin"), "krait_user_main");
+        assert!(emit_c_main().contains("krait_args_init"));
     }
 }
