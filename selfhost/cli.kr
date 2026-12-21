@@ -3,6 +3,7 @@ mod cc;
 mod cx;
 mod diag;
 mod emit;
+mod emit_ty;
 mod link;
 mod rel;
 mod util;
@@ -103,7 +104,7 @@ fn cmd_test() -> i32 {
     }
     let bin: str = if str_len(job.binp) == 0 { "a.out" } else { job.binp };
     let cpath: str = with_dot_c(bin);
-    if write_file(cpath, emit::finish(&mut c)) != 0 {
+    if write_file(cpath, emit_ty::finish(&mut c)) != 0 {
         eprint_line("test build failed");
         return 1;
     }
@@ -173,7 +174,7 @@ fn release_build(bin: str, target: str) -> i32 {
         return 1;
     }
     let cpath: str = with_dot_c(bin);
-    if write_file(cpath, emit::finish(&mut c)) != 0 { return 1; }
+    if write_file(cpath, emit_ty::finish(&mut c)) != 0 { return 1; }
     if link_user(cpath, bin, target, 1, "") != 0 {
         eprint_line("release failed: link");
         return 1;
@@ -203,7 +204,7 @@ fn emit_and_link(c: &mut Cc, job: &Job) -> i32 {
         cpath = with_dot_c(bin);
     }
     if str_len(cpath) > 0 {
-        if write_file(cpath, emit::finish(c)) != 0 { return 2; }
+        if write_file(cpath, emit_ty::finish(c)) != 0 { return 2; }
     }
     if str_len(bin) == 0 { return 0; }
     if link_user(cpath, bin, job.target, job.static_link, job.runtime) != 0 {
@@ -259,7 +260,7 @@ fn legacy() -> i32 {
     let mut c: Cc = cc_new();
     c.proved = 0;
     if cc::compile_path(&mut c, path) != 0 { return 1; }
-    if write_file(outp, emit::finish(&mut c)) != 0 { return 1; }
+    if write_file(outp, emit_ty::finish(&mut c)) != 0 { return 1; }
     if str_len(binp) == 0 { return 0; }
     link_user(outp, binp, target, static_link, runtime)
 }
@@ -380,7 +381,7 @@ fn emit_krait_runtime(dest: str) -> i32 {
         eprint_str(diag::build_line(&c));
         return 1;
     }
-    if write_file(dest, emit::finish(&mut c)) != 0 { return 1; }
+    if write_file(dest, emit_ty::finish(&mut c)) != 0 { return 1; }
     0
 }
 

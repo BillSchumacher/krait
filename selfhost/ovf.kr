@@ -16,6 +16,7 @@ fn emit_helpers(c: &mut Cc) {
     line(c, "#include <stdlib.h>");
     line(c, "#include <unistd.h>");
     line(c, "static void krait_panic_overflow(void) { static const char msg[] = {111,118,101,114,102,108,111,119,32,112,97,110,105,99,10,0}; (void)write(2, msg, 15); abort(); }");
+    line(c, "static void krait_panic_bounds(void) { static const char msg[] = {98,111,117,110,100,115,32,112,97,110,105,99,10,0}; (void)write(2, msg, 13); abort(); }");
     line(c, "static int krait_add_i32(int a, int b) { long long s = (long long)a + (long long)b; if (s > 2147483647LL || s < (-2147483647LL - 1)) krait_panic_overflow(); return (int)s; }");
     line(c, "static int krait_sub_i32(int a, int b) { long long s = (long long)a - (long long)b; if (s > 2147483647LL || s < (-2147483647LL - 1)) krait_panic_overflow(); return (int)s; }");
     line(c, "static int krait_mul_i32(int a, int b) { long long s = (long long)a * (long long)b; if (s > 2147483647LL || s < (-2147483647LL - 1)) krait_panic_overflow(); return (int)s; }");
@@ -41,6 +42,8 @@ fn emit_binop(c: &mut Cc, lhs: str, rhs: str, ty: Ty, op: i32, tok: usize, kkn: 
         discharged = range::discharge(c, op, kind, kkn, klo, khi, rkn, rlo, rhi);
     } else {
         c.rng_known = 0;
+        c.rng_hi_set = 0;
+        c.rng_lt_set = 0;
     }
     if intop == 1 && c.proved == 0 {
         emit_call(c, lhs, rhs, kind, op);

@@ -1,6 +1,8 @@
 // Tensor shapes, indexing, and bf16 conversion for the self-host emitter.
 mod cx;
+mod diag;
 mod emit_ty;
+mod range;
 mod tab;
 mod util;
 use cx::Cc;
@@ -51,12 +53,51 @@ fn finish_index(c: &mut Cc, inner: Ty, base_c: str, i0: str, i1: str, i2: str, i
         c.tab.err = 1;
         return tab::ty_err();
     }
+    check_dims(c, inner.sid as usize, rank);
     emit_str(&mut c.out, base_c);
     emit_str(&mut c.out, "[");
     emit_linear(c, inner.sid as usize, rank, i0, i1, i2, i3);
     emit_str(&mut c.out, "]");
     c.rng_known = 0;
+    c.rng_lt_set = 0;
+    c.rng_hi_set = 0;
     elem_ty(inner.elem)
+}
+
+fn check_dims(c: &mut Cc, sid: usize, rank: usize) {
+    let mut d: usize = 0;
+    while d < rank {
+        check_dim(c, sid, d);
+        d = d + 1;
+    }
+}
+
+fn check_dim(c: &mut Cc, sid: usize, d: usize) {
+    if d >= buf_len(&c.idx_known) { 
+        if c.proved == 1 {
+            let at: usize = if c.i > 0 { c.i - 1 } else { c.i };
+            diag::mark_bounds(c, at, "index is not proved to be in range");
+        }
+        return;
+    }
+    let known: i32 = buf_byte(&c.idx_known, d) as i32;
+    let lo: i32 = read_u32(&c.idx_lo, d) as i32;
+    let hi: i32 = read_u32(&c.idx_hi, d) as i32;
+    let lt: usize = read_u32(&c.idx_lt, d);
+    let lt_set: i32 = buf_byte(&c.idx_lt_set, d) as i32;
+    let off: usize = ts_off(c, sid) + d;
+    let mut len: i32 = 0;
+    let mut name: usize = 0;
+    if buf_byte(&c.tab.ts_flag, off) == 0 {
+        len = read_u32(&c.tab.ts_dim, off) as i32;
+    } else {
+        name = read_u32(&c.tab.ts_dim, off);
+    }
+    let proved: i32 = range::proved_index(known, lo, hi, known, lt_set, lt, len, name, 3);
+    if c.proved == 1 && proved == 0 {
+        let at: usize = if c.i > 0 { c.i - 1 } else { c.i };
+        diag::mark_bounds(c, at, "index is not proved to be in range");
+    }
 }
 
 fn emit_linear(c: &mut Cc, sid: usize, rank: usize, i0: str, i1: str, i2: str, i3: str) {
@@ -95,11 +136,15 @@ fn emit_to_f32(c: &mut Cc, base: Ty, piece: str) -> Ty {
         emit_str(&mut c.out, piece);
         emit_str(&mut c.out, ")");
         c.rng_known = 0;
+        c.rng_hi_set = 0;
+        c.rng_lt_set = 0;
         return tab::ty_f32();
     }
     if b.is_ref == 0 && b.kind == 10 {
         emit_str(&mut c.out, piece);
         c.rng_known = 0;
+        c.rng_hi_set = 0;
+        c.rng_lt_set = 0;
         return tab::ty_f32();
     }
     c.tab.err = 1;

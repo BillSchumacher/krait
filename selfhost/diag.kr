@@ -250,6 +250,18 @@ fn field_raw(b: &mut Buf, pad: usize, key: str, raw: str, comma: i32) {
     nl(b);
 }
 
+fn mark_bounds(c: &mut Cc, tok: usize, msg: str) {
+    if c.ovf_pend != 0 { return; }
+    c.ovf_pend = 1;
+    c.ovf_tag = "K0301";
+    c.ovf_file = c.path;
+    c.ovf_fn = c.cur_name;
+    measure(c, tok);
+    let mut m: Buf = buf_new();
+    emit_str(&mut m, msg);
+    c.ovf_msg = m;
+}
+
 fn mark_overflow(c: &mut Cc, tok: usize, lhs: str, rhs: str, op: str, code: str, divz: i32) {
     if c.ovf_pend != 0 { return; }
     c.ovf_pend = 1;
