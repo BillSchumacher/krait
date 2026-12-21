@@ -145,6 +145,7 @@ pub enum Rvalue {
         rhs: Operand,
     },
     UnaryNeg(Operand),
+    UnaryNot(Operand),
     Cast {
         src: Operand,
         to: Type,
