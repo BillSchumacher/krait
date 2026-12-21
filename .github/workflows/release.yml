@@ -1,0 +1,113 @@
+# Build Krait binaries on a v* tag and publish them to the GitHub Release.
+# Pull requests and branch pushes do not create releases.
+#
+# Krait is licensed under MITNC-1.0 (LicenseRef-MITNC-1.0) and is
+# source-available (not OSI-approved open source).
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64
+            runner: ubuntu-latest
+            rust_target: x86_64-unknown-linux-musl
+            require_static: "1"
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-musl
+            require_static: "1"
+          - target: darwin-arm64
+            runner: macos-latest
+            rust_target: aarch64-apple-darwin
+            require_static: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - name: Check tag matches Cargo.toml
+        run: |
+          chmod +x scripts/check-release-tag.sh scripts/release.sh
+          ./scripts/check-release-tag.sh
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld z3 musl-tools
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
+        run: brew install z3
+      - name: Build static release archives
+        env:
+          KRAIT_TARGET: ${{ matrix.target }}
+          KRAIT_RUST_TARGET: ${{ matrix.rust_target }}
+          KRAIT_REQUIRE_STATIC: ${{ matrix.require_static }}
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+        run: ./scripts/release.sh
+      - name: Upload target archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: krait-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download target archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write SHA256SUMS
+        run: |
+          cd dist
+          sha256sum *.tar.gz | sort -k2 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          ls -l
+      - name: Create or update the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          notes="$(cat <<EOF
+          Krait ${tag} prebuilt compiler binaries.
+
+          - krait-${tag#v}-<target>.tar.gz — host krait, LICENSE, README.md
+          - krait-selfhost-${tag#v}-<target>.tar.gz — self-hosted krait-selfhost, LICENSE, README.md
+          - SHA256SUMS — checksums for those archives
+
+          Linux archives are static musl binaries. The macOS archive is a native darwin-arm64 binary.
+
+          Verify with \`sha256sum -c SHA256SUMS\`.
+
+          License: MITNC-1.0 (LicenseRef-MITNC-1.0). Source-available, not OSI-approved open source.
+          EOF
+          )"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/*.tar.gz dist/SHA256SUMS --clobber
+          else
+            gh release create "$tag" dist/*.tar.gz dist/SHA256SUMS --title "Krait ${tag}" --notes "$notes"
+          fi

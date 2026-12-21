@@ -57,7 +57,9 @@ fn runtime_in_root(root: &Path) -> Option<String> {
         return Some(direct.to_string_lossy().into_owned());
     }
     let deps = root.join("deps");
-    let entries = std::fs::read_dir(&deps).or_else(|_| std::fs::read_dir(root)).ok()?;
+    let entries = std::fs::read_dir(&deps)
+        .or_else(|_| std::fs::read_dir(root))
+        .ok()?;
     for e in entries.flatten() {
         let name = e.file_name();
         let name = name.to_string_lossy();
@@ -149,6 +151,9 @@ pub fn resolve_link_mode(opts: &CodegenOptions) -> Result<bool, BackendError> {
 }
 
 pub fn can_emit_executable(target: TargetTriple) -> bool {
+    if target == TargetTriple::host() {
+        return true;
+    }
     if !target.is_linux() {
         return false;
     }
@@ -204,7 +209,11 @@ pub fn link_executable(
                 cmd.arg(unwind);
             }
         }
-        cmd.args(["-lpthread", "-ldl", "-lm"]);
+        if opts.target.is_linux() {
+            cmd.args(["-lpthread", "-ldl", "-lm"]);
+        } else {
+            cmd.args(["-lpthread", "-lm"]);
+        }
     } else if opts.target.is_musl() {
         return Err(BackendError {
             message: format!(
@@ -257,7 +266,10 @@ fn cross_linker(target: TargetTriple) -> Option<String> {
         }
         TargetTriple::Aarch64Macos => &[],
     };
-    candidates.iter().find(|c| tool_exists(c)).map(|s| (*s).to_string())
+    candidates
+        .iter()
+        .find(|c| tool_exists(c))
+        .map(|s| (*s).to_string())
 }
 
 fn musl_libunwind(target: TargetTriple) -> Option<String> {
@@ -319,7 +331,8 @@ mod tests {
     #[test]
     fn default_linux_prefers_static_when_crt_exists() {
         if static_link_available(TargetTriple::X86_64Linux) {
-            let want = resolve_link_mode(&opts(TargetTriple::X86_64Linux, LinkMode::Default)).unwrap();
+            let want =
+                resolve_link_mode(&opts(TargetTriple::X86_64Linux, LinkMode::Default)).unwrap();
             assert!(want);
         }
     }
@@ -328,5 +341,33 @@ mod tests {
     fn explicit_dynamic_skips_static() {
         let want = resolve_link_mode(&opts(TargetTriple::host(), LinkMode::Dynamic)).unwrap();
         assert!(!want);
+    }
+
+    #[test]
+    fn darwin_default_link_is_dynamic() {
+        let want = resolve_link_mode(&opts(TargetTriple::Aarch64Macos, LinkMode::Default)).unwrap();
+        assert!(!want);
+    }
+
+    #[test]
+    fn darwin_static_link_is_rejected() {
+        let err =
+            resolve_link_mode(&opts(TargetTriple::Aarch64Macos, LinkMode::Static)).unwrap_err();
+        assert!(err.message.contains("static"));
+    }
+
+    #[test]
+    fn host_can_emit_an_executable() {
+        assert!(can_emit_executable(TargetTriple::host()));
+    }
+
+    #[test]
+    fn darwin_executable_requires_a_darwin_host() {
+        let can = can_emit_executable(TargetTriple::Aarch64Macos);
+        if TargetTriple::host() == TargetTriple::Aarch64Macos {
+            assert!(can);
+        } else {
+            assert!(!can);
+        }
     }
 }
