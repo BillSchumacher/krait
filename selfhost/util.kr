@@ -1,0 +1,107 @@
+// Shared helpers for the Krait-in-Krait compiler.
+
+fn read_u32(buf: &Buf, i: usize) -> usize {
+    let b0: usize = buf_byte(buf, i * 4) as usize;
+    let b1: usize = buf_byte(buf, i * 4 + 1) as usize;
+    let b2: usize = buf_byte(buf, i * 4 + 2) as usize;
+    let b3: usize = buf_byte(buf, i * 4 + 3) as usize;
+    b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+fn push_u32(buf: &mut Buf, n: usize) {
+    buf_push(buf, (n % 256) as u8);
+    buf_push(buf, ((n / 256) % 256) as u8);
+    buf_push(buf, ((n / 65536) % 256) as u8);
+    buf_push(buf, ((n / 16777216) % 256) as u8);
+}
+
+fn emit_byte(out: &mut Buf, b: u8) {
+    buf_push(out, b);
+}
+
+fn emit_nl(out: &mut Buf) {
+    emit_byte(out, 10);
+}
+
+fn emit_str(out: &mut Buf, s: str) {
+    let n: usize = str_len(s);
+    let mut i: usize = 0;
+    while i < n {
+        emit_byte(out, str_byte(s, i));
+        i = i + 1;
+    }
+}
+
+fn emit_usize(out: &mut Buf, n: usize) {
+    if n >= 10 {
+        emit_usize(out, n / 10);
+    }
+    emit_byte(out, (48 + (n % 10)) as u8);
+}
+
+fn bytes_eq(a: str, a0: usize, an: usize, b: str, b0: usize, bn: usize) -> bool {
+    if an != bn {
+        return false;
+    }
+    let mut k: usize = 0;
+    while k < an {
+        if str_byte(a, a0 + k) != str_byte(b, b0 + k) {
+            return false;
+        }
+        k = k + 1;
+    }
+    true
+}
+
+fn lit_eq(src: str, start: usize, n: usize, lit: str) -> bool {
+    bytes_eq(src, start, n, lit, 0, str_len(lit))
+}
+
+fn last_slash(path: str) -> usize {
+    let n: usize = str_len(path);
+    let mut i: usize = 0;
+    let mut last: usize = n;
+    while i < n {
+        if str_byte(path, i) == 47 {
+            last = i;
+        }
+        i = i + 1;
+    }
+    last
+}
+
+fn sibling_path(path: str, name: str) -> str {
+    let mut b: Buf = buf_new();
+    let slash: usize = last_slash(path);
+    if slash != str_len(path) {
+        let mut i: usize = 0;
+        while i <= slash {
+            buf_push(&mut b, str_byte(path, i));
+            i = i + 1;
+        }
+    }
+    let mut k: usize = 0;
+    while k < str_len(name) {
+        buf_push(&mut b, str_byte(name, k));
+        k = k + 1;
+    }
+    emit_str(&mut b, ".kr");
+    buf_str(&b)
+}
+
+fn sanitize_name(names: &Buf, off: usize, n: usize) -> str {
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < n {
+        let c: u8 = buf_byte(names, off + i);
+        if c == 58 {
+            buf_push(&mut b, 95);
+            buf_push(&mut b, 95);
+            i = i + 2;
+        } else {
+            buf_push(&mut b, c);
+            i = i + 1;
+        }
+    }
+    buf_str(&b)
+}
