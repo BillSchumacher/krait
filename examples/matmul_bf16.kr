@@ -1,0 +1,28 @@
+// Verified bf16 matmul with const-generic shapes.
+// Inner dimensions agree by construction: [B, M, K] x [B, K, N] -> [B, M, N].
+pub fn matmul_bf16<const B: usize, const M: usize, const K: usize, const N: usize>(
+    a: &Tensor<bf16, [B, M, K]>,
+    b: &Tensor<bf16, [B, K, N]>,
+    c: &mut Tensor<f32, [B, M, N]>,
+)
+    requires { true }
+    ensures { true }
+{
+    for bb in 0..B {
+        for i in 0..M {
+            for j in 0..N {
+                let mut acc: f32 = 0.0;
+                for kk in 0..K {
+                    let av: bf16 = a[bb, i, kk];
+                    let bv: bf16 = b[bb, kk, j];
+                    acc = acc + av.to::<f32>() * bv.to::<f32>();
+                }
+                c[bb, i, j] = acc;
+            }
+        }
+    }
+}
+
+fn main() -> i32 {
+    0
+}

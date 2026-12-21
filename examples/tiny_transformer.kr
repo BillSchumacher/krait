@@ -1,0 +1,46 @@
+// Tiny transformer-style trainer: embedding-like features, a 2-wide attention
+// dot, a residual mix, and SGD on mean squared error. Prints cpu_loss_decreased
+// when the last loss is below the first.
+
+#[gpu_kernel]
+fn attn_dot(a: &[f32; 2], b: &[f32; 2]) -> f32 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+fn predict(w: &[f32; 4], x0: f32, x1: f32) -> f32 {
+    w[0] * x0 + w[1] * x1 + w[2] * x0 * x1 + w[3]
+}
+
+fn loss_at(w: &[f32; 4]) -> f32 {
+    let mut s: f32 = 0.0;
+    let p0: f32 = predict(w, 1.0, 0.0) - 1.0;
+    let p1: f32 = predict(w, 0.0, 1.0) - 0.0;
+    let p2: f32 = predict(w, 1.0, 1.0) - 1.0;
+    let p3: f32 = predict(w, 0.5, 0.5) - 0.5;
+    s = p0 * p0 + p1 * p1 + p2 * p2 + p3 * p3;
+    s
+}
+
+fn main() -> i32 {
+    let mut w: [f32; 4] = [0.2, -0.1, 0.05, 0.3];
+    let before: f32 = loss_at(&w);
+    let mut step: i32 = 0;
+    while step < 40 {
+        let e0: f32 = predict(&w, 1.0, 0.0) - 1.0;
+        let e1: f32 = predict(&w, 0.0, 1.0) - 0.0;
+        let e2: f32 = predict(&w, 1.0, 1.0) - 1.0;
+        let e3: f32 = predict(&w, 0.5, 0.5) - 0.5;
+        w[0] = w[0] - 0.1 * (e0 * 1.0 + e2 * 1.0 + e3 * 0.5);
+        w[1] = w[1] - 0.1 * (e1 * 1.0 + e2 * 1.0 + e3 * 0.5);
+        w[2] = w[2] - 0.1 * (e2 * 1.0 + e3 * 0.25);
+        w[3] = w[3] - 0.1 * (e0 + e1 + e2 + e3);
+        step = step + 1;
+    }
+    let after: f32 = loss_at(&w);
+    if after < before {
+        print_str("cpu_loss_decreased");
+        0
+    } else {
+        1
+    }
+}

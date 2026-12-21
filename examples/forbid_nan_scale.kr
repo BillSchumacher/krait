@@ -1,0 +1,13 @@
+// NaN is allowed by default. This function opts in to proving NaN-freedom.
+#[forbid_nan]
+pub fn scale_f32(x: f32, s: f32) -> f32
+    requires { x.is_finite() && s.is_finite() }
+    ensures { true }
+{
+    x * s
+}
+
+fn main() -> i32 {
+    let y: f32 = scale_f32(1.5, 2.0);
+    if y == 3.0 { 0 } else { 1 }
+}

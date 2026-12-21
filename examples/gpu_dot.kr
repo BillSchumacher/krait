@@ -1,0 +1,19 @@
+// Phase 3 GPU dot kernel. Host launch stays on the CPU path; PTX and Metal
+// are emitted from the same MIR. Vendor calls are axioms in the manifest.
+
+extern "C" {
+    fn cublas_sdot(n: i32) -> i32
+        requires { n > 0 }
+}
+
+#[gpu_kernel]
+fn gpu_dot(a: &[f32; 4], b: &[f32; 4]) -> f32
+    requires { true }
+    ensures { true }
+{
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+}
+
+fn main() -> i32 {
+    0
+}
