@@ -84,6 +84,11 @@ fn push_ty(out: &mut Buf, c: &Cc, t: Ty) {
     else if t.kind == 6 { emit_str(out, "Buf"); }
     else if t.kind == 7 { emit_str(out, "()"); }
     else if t.kind == 8 { push_struct(out, c, t.sid as usize); }
+    else if t.kind == 9 {
+        emit_str(out, "[i32; ");
+        emit_usize(out, t.sid as usize);
+        emit_str(out, "]");
+    }
     else { emit_str(out, "<error>"); }
 }
 

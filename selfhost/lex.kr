@@ -54,6 +54,9 @@ fn kind_percent() -> u8 { 44 }
 fn kind_coloncolon() -> u8 { 45 }
 fn kind_enum() -> u8 { 46 }
 fn kind_match() -> u8 { 47 }
+fn kind_lbracket() -> u8 { 48 }
+fn kind_rbracket() -> u8 { 49 }
+fn kind_pub() -> u8 { 50 }
 
 fn is_ident_start(b: u8) -> bool {
     (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
@@ -104,6 +107,7 @@ fn keyword_kind(src: str, start: usize, end: usize) -> u8 {
     if ident_is(src, start, end, "as") { return kind_as(); }
     if ident_is(src, start, end, "enum") { return kind_enum(); }
     if ident_is(src, start, end, "match") { return kind_match(); }
+    if ident_is(src, start, end, "pub") { return kind_pub(); }
     kind_ident()
 }
 
@@ -219,6 +223,8 @@ fn lex_punct(src: str, toks: &mut Tokens, start: usize) -> usize {
     if b == 38 { kind = kind_amp(); }
     if b == 46 { kind = kind_dot(); }
     if b == 37 { kind = kind_percent(); }
+    if b == 91 { kind = kind_lbracket(); }
+    if b == 93 { kind = kind_rbracket(); }
     push_tok(toks, kind, start, 1);
     start + 1
 }

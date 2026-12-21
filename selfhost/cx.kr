@@ -148,6 +148,13 @@ fn parse_type(c: &mut Cc) -> Ty {
             is_mut = 1;
         }
     }
+    if peek(c) == lex::kind_lbracket() {
+        let mut t: Ty = parse_array_body(c);
+        if is_ref == 1 {
+            t = ty_ref(t, is_mut);
+        }
+        return t;
+    }
     let i: usize = c.i;
     expect(c, lex::kind_ident());
     let id: usize = intern_tok(c, i);
@@ -172,6 +179,38 @@ fn parse_type(c: &mut Cc) -> Ty {
         t = ty_ref(t, is_mut);
     }
     t
+}
+
+fn parse_array_body(c: &mut Cc) -> Ty {
+    expect(c, lex::kind_lbracket());
+    let i: usize = c.i;
+    expect(c, lex::kind_ident());
+    if name_eq_lit(&c.tab, intern_tok(c, i), "i32") == false {
+        c.tab.err = 1;
+    }
+    expect(c, lex::kind_semi());
+    let ntok: usize = c.i;
+    expect(c, lex::kind_int());
+    let n: i32 = array_len(c, ntok);
+    expect(c, lex::kind_rbracket());
+    if n < 1 || n > 255 {
+        c.tab.err = 1;
+        return ty_err();
+    }
+    Ty { kind: 9, is_ref: 0, is_mut: 0, sid: n as u8 }
+}
+
+fn array_len(c: &Cc, tok: usize) -> i32 {
+    let start: usize = tok_start(c, tok);
+    let n: usize = tok_len(c, tok);
+    let mut v: i32 = 0;
+    let mut i: usize = 0;
+    while i < n {
+        let d: i32 = (str_byte(c.src, start + i) - 48) as i32;
+        v = v * 10 + d;
+        i = i + 1;
+    }
+    v
 }
 
 fn load_tokens(c: &mut Cc, path: str) {
