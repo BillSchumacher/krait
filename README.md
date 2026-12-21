@@ -1,0 +1,79 @@
+# Krait
+
+Krait is a verified systems language with first-class machine-learning numerics. Source files use the `.kr` extension. The compiler CLI is `krait`.
+
+This repository implements **Phase 1**, **Phase 2**, and **Phase 3** of the [design specification](docs/SPEC.md): a Rust compiler with a decidable shape solver, SMT verification (Z3 and CVC5), an LLVM backend, SIMD/float-mode/FFI/mmap systems support, proved `cdylib` exports, reverse-mode autodiff, GPU kernel lowering to PTX and Metal, and release monomorphization. The pre-release goal is a self-compiling Krait compiler. Rust remains the bootstrap host. Stage 0 adds `str`, `enum`/`match`, and file IO so `selfhost/lexer.kr` can be compiled by the host `krait`. Stage 1 adds structs, growable `Buf` values, and `mod`/`use` so later compiler stages can be split across files.
+
+## License
+
+Krait is licensed under the **MIT + NO CLAUDE License (MITNC-1.0)**, SPDX identifier `LicenseRef-MITNC-1.0`. MITNC means **MIT No Claude**: MIT-style terms for everyone except Anthropic, PBC, its affiliates, crawlers, training and evaluation pipelines, products, and models including Claude and Claude Code.
+
+This license is **source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5)**.
+
+See [LICENSE](LICENSE). Programs written in Krait are not restricted by this license.
+
+## Phase 1 targets
+
+| Triple | Role |
+|---|---|
+| `x86_64-unknown-linux-gnu` | Native x86-64 Linux |
+| `aarch64-unknown-linux-gnu` | Native ARM64 Linux |
+| `aarch64-apple-darwin` | Native ARM64 macOS |
+
+## Build
+
+Requires Rust 1.83+, LLVM/Clang 18, Z3, and optionally CVC5.
+
+```bash
+cargo build --workspace
+cargo test --workspace
+```
+
+## CLI
+
+```bash
+krait check examples/at.kr
+krait check examples/matmul_bf16.kr --json
+krait build examples/matmul_bf16.kr -o /tmp/matmul_bf16
+krait build examples/matmul_bf16.kr --unproved -o /tmp/matmul_bf16_debug
+krait build examples/add.kr --target aarch64-unknown-linux-gnu --emit-llvm
+krait build examples/add.kr --target aarch64-apple-darwin --emit-llvm
+krait test examples/add.kr
+krait axioms examples/matmul_bf16.kr
+krait build examples/dot_bf16.kr --crate-type cdylib -o /tmp/libkrait_dot_bf16.so
+python3 python/tests/test_bf16_kernel.py
+```
+
+- `krait check` type-checks, borrow-checks, and discharges proof obligations.
+- `krait build` emits a native binary. Proved builds elide verified bounds and overflow checks. `--unproved` and debug builds keep checked panics so safe code stays memory-safe.
+- `krait test` builds and runs a `.kr` file whose `main` returns `0` on success.
+- `krait axioms` prints the axiom manifest.
+
+NaN is allowed by default. Mark a function with `#[forbid_nan]` to require a proof that float operations do not produce NaN.
+
+## Workspace layout
+
+Clean Architecture, dependencies pointing inward:
+
+- `krait-domain` — syntax, types, HIR, MIR semantics
+- `krait-ports` — `SolverPort`, `BackendPort`, filesystem and Tier 2 proof-checker traits
+- `krait-application` — lexer, parser, type checker, borrow/linearity, VC generation, check/build/test/axioms
+- `krait-adapters` — Z3/CVC5 SMT, LLVM backend, incremental cache, Tier 2 stub
+- `krait-runtime` — allocator, mmap/SIGBUS, float-state, atomics, NUMA/shm, FFI trampolines
+- `krait-cli` — `krait` binary
+- `python/krait_runtime` — thin ctypes wrapper over the proved C ABI
+
+Unit tests use in-memory fakes for solver and backend ports. Integration tests run real LLVM and Z3.
+
+## Examples
+
+- `examples/at.kr` — bounds-check-free accessor with `requires { i < N }`
+- `examples/matmul_bf16.kr` — verified `bf16` matmul with const-generic shapes
+- `examples/forbid_nan_scale.kr` — `#[forbid_nan]` numeric function
+- `examples/failing_bounds.kr` — missing bounds proof, JSON counterexample
+- `examples/dot_bf16.kr` — proved `bf16` dot kernel exported as a stable C ABI `cdylib`
+- `examples/gpu_dot.kr` — `#[gpu_kernel]` dot product with a cuBLAS vendor contract
+- `examples/tiny_transformer.kr` — tiny transformer-style trainer that prints `cpu_loss_decreased`
+- `selfhost/lexer.kr` — stage-0 lexer written in Krait, compiled by the Rust host
+- Stage 1 language support: `struct` fields and literals, `Buf` with `buf_new`/`buf_push`/`buf_len`/`buf_byte`, and file or inline modules with `mod`/`use`
+- `selfhost/parser.kr` — parser written in Krait that counts functions in `examples/add.kr`
