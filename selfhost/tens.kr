@@ -9,6 +9,7 @@ mod util;
 use cx::Cc;
 use tab::Ty;
 use util::emit_str;
+use util::emit_nl;
 use util::emit_usize;
 use util::read_u32;
 
@@ -211,6 +212,24 @@ fn emit_as_f32(c: &mut Cc, b: Ty, piece: str) {
     emit_str(&mut c.out, "(");
     emit_str(&mut c.out, piece);
     emit_str(&mut c.out, ")");
+}
+
+fn emit_bind(c: &mut Cc, ty: Ty, name: usize, init: Ty, piece: str) {
+    if ty.kind == 7 && ty.is_ref == 0 {
+        emit_str(&mut c.out, piece);
+        emit_str(&mut c.out, ";");
+        emit_nl(&mut c.out);
+        emit_str(&mut c.out, "int ");
+        emit_ty::emit_cname(c, name);
+        emit_str(&mut c.out, ";");
+        emit_nl(&mut c.out);
+        return;
+    }
+    arr::emit_decl(c, ty, name);
+    emit_str(&mut c.out, " = ");
+    emit_init(c, ty, init, piece);
+    emit_str(&mut c.out, ";");
+    emit_nl(&mut c.out);
 }
 
 fn emit_init(c: &mut Cc, ty: Ty, init: Ty, piece: str) {
