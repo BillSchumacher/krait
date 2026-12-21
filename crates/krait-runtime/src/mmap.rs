@@ -67,7 +67,16 @@ impl MappedFile {
             .map_err(|e| MapError::Io(e.to_string()))?
             .len() as usize;
         let map_len = len.max(1);
-        let ptr = unsafe { mmap(std::ptr::null_mut(), map_len, PROT_READ, MAP_PRIVATE, file.as_raw_fd(), 0) };
+        let ptr = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                map_len,
+                PROT_READ,
+                MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            )
+        };
         if ptr.is_null() || ptr as isize == -1 {
             return Err(MapError::Io("mmap failed".into()));
         }
@@ -236,7 +245,7 @@ impl<'a> MappedSlice<'a, u8> {
 #[cfg(target_os = "linux")]
 fn seal_memfd(bytes: &[u8]) -> Result<MappedFile, MapError> {
     extern "C" {
-        fn memfd_create(name: *const i8, flags: u32) -> i32;
+        fn memfd_create(name: *const std::os::raw::c_char, flags: u32) -> i32;
         fn ftruncate(fd: i32, len: i64) -> i32;
         fn write(fd: i32, buf: *const u8, count: usize) -> isize;
         fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
@@ -248,7 +257,12 @@ fn seal_memfd(bytes: &[u8]) -> Result<MappedFile, MapError> {
     const F_SEAL_SHRINK: i32 = 0x0002;
     const F_SEAL_WRITE: i32 = 0x0008;
     let name = b"krait-sealed\0";
-    let fd = unsafe { memfd_create(name.as_ptr() as *const i8, MFD_CLOEXEC | MFD_ALLOW_SEALING) };
+    let fd = unsafe {
+        memfd_create(
+            name.as_ptr() as *const std::os::raw::c_char,
+            MFD_CLOEXEC | MFD_ALLOW_SEALING,
+        )
+    };
     if fd < 0 {
         return Err(MapError::Io("memfd_create failed".into()));
     }

@@ -74,6 +74,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
       - name: Download target archives
@@ -92,22 +93,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${GITHUB_REF_NAME}"
-          notes="$(cat <<EOF
-          Krait ${tag} prebuilt compiler binaries.
-
-          - krait-${tag#v}-<target>.tar.gz — host krait, LICENSE, README.md
-          - krait-selfhost-${tag#v}-<target>.tar.gz — self-hosted krait-selfhost, LICENSE, README.md
-          - SHA256SUMS — checksums for those archives
-
-          Linux archives are static musl binaries. The macOS archive is a native darwin-arm64 binary.
-
-          Verify with \`sha256sum -c SHA256SUMS\`.
-
-          License: MITNC-1.0 (LicenseRef-MITNC-1.0). Source-available, not OSI-approved open source.
-          EOF
-          )"
+          gh api --method POST \
+            -H "Accept: application/vnd.github+json" \
+            "/repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="$tag" \
+            --jq .body > release-notes.md
           if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --title "$tag" --notes-file release-notes.md
             gh release upload "$tag" dist/*.tar.gz dist/SHA256SUMS --clobber
           else
-            gh release create "$tag" dist/*.tar.gz dist/SHA256SUMS --title "Krait ${tag}" --notes "$notes"
+            gh release create "$tag" dist/*.tar.gz dist/SHA256SUMS \
+              --title "$tag" \
+              --notes-file release-notes.md \
+              --verify-tag \
+              --target "$GITHUB_SHA"
           fi

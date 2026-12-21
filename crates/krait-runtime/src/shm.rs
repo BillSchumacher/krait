@@ -1,6 +1,7 @@
 //! POSIX shared-memory segments for inter-process tensor exchange.
 
 use crate::MapError;
+use std::os::raw::c_char;
 
 pub struct ShmSegment {
     pub name: String,
@@ -20,11 +21,11 @@ pub fn open(name: &str, len: usize) -> Result<ShmSegment, MapError> {
 
 fn map_shm(name: &str, len: usize, owner: bool) -> Result<ShmSegment, MapError> {
     extern "C" {
-        fn shm_open(name: *const i8, oflag: i32, mode: u32) -> i32;
+        fn shm_open(name: *const c_char, oflag: i32, mode: u32) -> i32;
         fn ftruncate(fd: i32, len: i64) -> i32;
         fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
         fn close(fd: i32) -> i32;
-        fn shm_unlink(name: *const i8) -> i32;
+        fn shm_unlink(name: *const c_char) -> i32;
     }
     let cname = std::ffi::CString::new(name).map_err(|e| MapError::Io(e.to_string()))?;
     let flags = if owner { 0o102 } else { 0o2 }; // O_CREAT|O_RDWR or O_RDWR
@@ -61,7 +62,7 @@ impl Drop for ShmSegment {
     fn drop(&mut self) {
         extern "C" {
             fn munmap(addr: *mut u8, len: usize) -> i32;
-            fn shm_unlink(name: *const i8) -> i32;
+            fn shm_unlink(name: *const c_char) -> i32;
         }
         unsafe {
             munmap(self.ptr, self.len);
@@ -71,5 +72,21 @@ impl Drop for ShmSegment {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shm_name_pointer_is_c_char() {
+        let name = std::ffi::CString::new("krait-shm").unwrap();
+        let ptr: *const c_char = name.as_ptr();
+        assert!(!ptr.is_null());
+        assert_eq!(
+            unsafe { std::ffi::CStr::from_ptr(ptr) }.to_bytes(),
+            b"krait-shm"
+        );
     }
 }
