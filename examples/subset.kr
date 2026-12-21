@@ -1,0 +1,18 @@
+struct Point { x: i32, y: i32 }
+
+fn sum(p: Point) -> i32 {
+    p.x + p.y
+}
+
+fn main() -> i32 {
+    let mut b: Buf = buf_new();
+    buf_push(&mut b, 7);
+    let mut i: i32 = 0;
+    while i < 3 {
+        i = i + 1;
+    }
+    let p: Point = Point { x: 2, y: 3 };
+    let s: str = "ok";
+    let n: u8 = (5 % 2) as u8;
+    if sum(p) == 5 && buf_len(&b) == 1 && str_len(s) == 2 && i == 3 && n == 1 { 0 } else { 1 }
+}

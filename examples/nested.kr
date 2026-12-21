@@ -1,0 +1,13 @@
+fn is_space(b: u8) -> bool {
+    b == 32
+}
+
+fn main() -> i32 {
+    let src: str = " a";
+    let spaced: bool = is_space(str_byte(src, 0));
+    if spaced {
+        if is_space(str_byte(src, 1)) { 1 } else { 0 }
+    } else {
+        1
+    }
+}

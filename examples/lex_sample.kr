@@ -1,0 +1,8 @@
+mod lex;
+use lex::Tokens;
+struct Point { x: i32 }
+fn main() -> i32 {
+    let s: str = "hi";
+    let n: u8 = (3 % 2) as u8;
+    0
+}
