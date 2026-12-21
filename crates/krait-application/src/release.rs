@@ -1,5 +1,6 @@
 //! Release packaging: versioned archives and SHA-256 checksums.
 
+use krait_domain::{LinkMode, TargetTriple};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
@@ -23,6 +24,15 @@ pub struct ReleaseReport {
     pub checksums: PathBuf,
 }
 
+/// Linux release binaries are static. Darwin links libSystem.
+pub fn release_link_mode(target: TargetTriple) -> LinkMode {
+    if target.is_linux() {
+        LinkMode::Static
+    } else {
+        LinkMode::Default
+    }
+}
+
 /// File name for a host or self-host release archive.
 pub fn archive_name(version: &str, target: &str, selfhost: bool) -> String {
     if selfhost {
@@ -35,12 +45,7 @@ pub fn archive_name(version: &str, target: &str, selfhost: bool) -> String {
 pub fn package_release(opts: &ReleaseOptions) -> Result<ReleaseReport, String> {
     fs::create_dir_all(&opts.out_dir).map_err(|e| e.to_string())?;
     let mut archives = Vec::new();
-    archives.push(pack_one(
-        opts,
-        &opts.krait_bin,
-        "krait",
-        false,
-    )?);
+    archives.push(pack_one(opts, &opts.krait_bin, "krait", false)?);
     if let Some(selfhost) = &opts.selfhost_bin {
         archives.push(pack_one(opts, selfhost, "krait-selfhost", true)?);
     }
@@ -144,6 +149,22 @@ mod tests {
         assert_eq!(
             archive_name("0.1.0", "linux-amd64", true),
             "krait-selfhost-0.1.0-linux-amd64.tar.gz"
+        );
+    }
+
+    #[test]
+    fn linux_releases_are_static_and_darwin_releases_are_not() {
+        assert_eq!(
+            release_link_mode(TargetTriple::X86_64LinuxMusl),
+            LinkMode::Static
+        );
+        assert_eq!(
+            release_link_mode(TargetTriple::Aarch64LinuxMusl),
+            LinkMode::Static
+        );
+        assert_eq!(
+            release_link_mode(TargetTriple::Aarch64Macos),
+            LinkMode::Default
         );
     }
 }

@@ -37,7 +37,7 @@ $ readelf -d ./krait-app
 
 `<target>` is the Go-style name (`linux-amd64`, `linux-arm64`, `darwin-arm64`).
 
-Copy `docs/workflows/release.yml` to `.github/workflows/release.yml` to publish those archives from tagged GitHub Actions runs. The template lives under `docs/` so a token without `workflow` scope can still land the rest of the release tooling.
+Push a tag that matches the workspace version, for example `v0.1.0`, to run `.github/workflows/release.yml`. That workflow builds `linux-amd64`, `linux-arm64`, and `darwin-arm64` archives and publishes them with `SHA256SUMS` on the GitHub Release. `workflow_dispatch` builds the same archives without creating a release unless the run is on a `v*` tag.
 
 ## Bootstrap chain
 

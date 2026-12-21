@@ -52,13 +52,14 @@ fn krait_release_writes_tarball_and_sha256sums() {
     let _ = fs::remove_dir_all(&extract);
     fs::create_dir_all(&extract).unwrap();
     let tar = Command::new("tar")
-        .args([
-            "-tzf",
-            dist.join(&tarball).to_str().unwrap(),
-        ])
+        .args(["-tzf", dist.join(&tarball).to_str().unwrap()])
         .output()
         .expect("tar tzf");
-    assert!(tar.status.success(), "{}", String::from_utf8_lossy(&tar.stderr));
+    assert!(
+        tar.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tar.stderr)
+    );
     let names = String::from_utf8_lossy(&tar.stdout);
     assert!(names.contains("krait"), "{names}");
     assert!(names.contains("LICENSE"), "{names}");
@@ -105,8 +106,50 @@ fn krait_release_includes_selfhost_artifact() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     assert!(
-        listing.iter().any(|n| n.contains("selfhost") && n.ends_with(".tar.gz")),
+        listing
+            .iter()
+            .any(|n| n.contains("selfhost") && n.ends_with(".tar.gz")),
         "expected krait-selfhost archive in {listing:?}"
+    );
+}
+
+#[test]
+fn darwin_release_selfhost_does_not_require_static_crt() {
+    let dist = PathBuf::from("/tmp/krait-release-darwin-dist");
+    let _ = fs::remove_dir_all(&dist);
+    fs::create_dir_all(&dist).unwrap();
+    let output = Command::new(krait_bin())
+        .current_dir(repo_root())
+        .args([
+            "release",
+            "--out",
+            dist.to_str().unwrap(),
+            "--target",
+            "darwin-arm64",
+            "--selfhost",
+        ])
+        .output()
+        .expect("krait release --target darwin-arm64");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("static linking requested"),
+        "darwin release must not require a static CRT: {stderr}"
+    );
+    assert!(
+        output.status.success(),
+        "darwin release failed: stdout={} stderr={stderr}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let listing: Vec<_> = fs::read_dir(&dist)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        listing
+            .iter()
+            .any(|n| n.contains("darwin-arm64") && n.ends_with(".tar.gz")),
+        "expected darwin-arm64 archive in {listing:?}"
     );
 }
 

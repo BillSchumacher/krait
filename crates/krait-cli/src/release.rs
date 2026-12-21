@@ -1,6 +1,8 @@
 use krait_adapters::{LlvmBackend, Z3Solver};
-use krait_application::{build_source, package_release, BuildOptions, ReleaseOptions};
-use krait_domain::{LinkMode, TargetTriple};
+use krait_application::{
+    build_source, package_release, release_link_mode, BuildOptions, ReleaseOptions,
+};
+use krait_domain::TargetTriple;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -46,7 +48,11 @@ pub fn cmd_release(args: &[String]) -> i32 {
     }
 }
 
-fn run_release(out_dir: &Path, target: TargetTriple, selfhost: bool) -> Result<Vec<PathBuf>, String> {
+fn run_release(
+    out_dir: &Path,
+    target: TargetTriple,
+    selfhost: bool,
+) -> Result<Vec<PathBuf>, String> {
     let root = repo_root();
     let krait_bin = env::var("KRAIT_RELEASE_BIN")
         .map(PathBuf::from)
@@ -91,7 +97,7 @@ fn build_selfhost(root: &Path, target: TargetTriple, out_dir: &Path) -> Result<P
             output: output.clone(),
             cache_dir: out_dir.join(".selfhost-cache"),
             crate_type: "bin".into(),
-            link: LinkMode::Static,
+            link: release_link_mode(target),
         },
     );
     if !report.ok {

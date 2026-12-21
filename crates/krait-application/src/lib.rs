@@ -34,4 +34,4 @@ pub mod verify;
 pub use build::{build_source, BuildOptions, BuildReport};
 pub use check::{check_source, CheckReport};
 pub use pipeline::{compile_to_mir, resolve_req};
-pub use release::{archive_name, package_release, ReleaseOptions, ReleaseReport};
+pub use release::{archive_name, package_release, release_link_mode, ReleaseOptions, ReleaseReport};
