@@ -10,8 +10,11 @@ pub fn expand_modules(file: &str, program: Program) -> Result<Program, String> {
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
     let mut visited = HashSet::new();
+    let mut stack = HashSet::new();
     visited.insert(PathBuf::from(file));
-    let items = expand_items(program.items, &dir, "", &mut visited)?;
+    stack.insert(PathBuf::from(file));
+    let items = expand_items(program.items, &dir, "", &mut visited, &mut stack)?;
+    stack.remove(&PathBuf::from(file));
     Ok(Program {
         items,
         file: program.file,
@@ -23,6 +26,7 @@ fn expand_items(
     dir: &Path,
     prefix: &str,
     visited: &mut HashSet<PathBuf>,
+    stack: &mut HashSet<PathBuf>,
 ) -> Result<Vec<Item>, String> {
     let mut local = Vec::new();
     let mut nested = Vec::new();
@@ -30,13 +34,21 @@ fn expand_items(
     for item in items {
         match item {
             Item::Mod(m) => {
-                let child_prefix = qualify(prefix, &m.name);
+                let child_prefix = if m.body.is_some() {
+                    qualify(prefix, &m.name)
+                } else {
+                    m.name.clone()
+                };
+                let file_mod = m.body.is_none();
                 let body = if let Some(body) = m.body {
                     body
                 } else {
-                    load_file_mod(dir, &m.name, visited)?
+                    load_file_mod(dir, &m.name, visited, stack)?
                 };
-                nested.extend(expand_items(body, dir, &child_prefix, visited)?);
+                nested.extend(expand_items(body, dir, &child_prefix, visited, stack)?);
+                if file_mod {
+                    stack.remove(&dir.join(format!("{}.kr", m.name)));
+                }
             }
             Item::Use(u) => {
                 aliases.insert(u.item.clone(), qualify(&u.module, &u.item));
@@ -81,11 +93,16 @@ fn load_file_mod(
     dir: &Path,
     name: &str,
     visited: &mut HashSet<PathBuf>,
+    stack: &mut HashSet<PathBuf>,
 ) -> Result<Vec<Item>, String> {
     let path = dir.join(format!("{name}.kr"));
-    if !visited.insert(path.clone()) {
+    if stack.contains(&path) {
         return Err(format!("cyclic module `{name}`"));
     }
+    if !visited.insert(path.clone()) {
+        return Ok(Vec::new());
+    }
+    stack.insert(path.clone());
     let src = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read module `{name}` at {}: {e}", path.display()))?;
     let parsed = parse_source(&path.display().to_string(), &src)?;
@@ -379,6 +396,62 @@ mod tests {
             },
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn nested_file_module_keeps_sibling_prefix() {
+        let dir = std::env::temp_dir().join(format!("krait-nested-mod-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("util.kr"), "fn one() -> i32 { 1 }\n").unwrap();
+        std::fs::write(
+            dir.join("cc.kr"),
+            "mod util;\nfn two() -> i32 { util::one() + 1 }\n",
+        )
+        .unwrap();
+        let main = dir.join("main.kr");
+        let src = "mod cc;\nmod util;\nfn main() -> i32 { cc::two() + util::one() }\n";
+        std::fs::write(&main, src).unwrap();
+        let p = parse_source(main.to_str().unwrap(), src).unwrap();
+        let e = expand_modules(main.to_str().unwrap(), p).expect("nested file modules");
+        let names: Vec<_> = e
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Fn(f) => Some(f.name.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(names.contains(&"util::one".into()), "{names:?}");
+        assert!(names.contains(&"cc::two".into()), "{names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diamond_file_modules_load_once() {
+        let dir = std::env::temp_dir().join(format!("krait-diamond-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.kr"), "fn fa() -> i32 { 1 }\n").unwrap();
+        std::fs::write(
+            dir.join("b.kr"),
+            "mod a;\nuse a::fa;\nfn fb() -> i32 { fa() }\n",
+        )
+        .unwrap();
+        let main = dir.join("main.kr");
+        let src = "mod a;\nmod b;\nfn main() -> i32 { a::fa() + b::fb() }\n";
+        std::fs::write(&main, src).unwrap();
+        let p = parse_source(main.to_str().unwrap(), src).unwrap();
+        let e = expand_modules(main.to_str().unwrap(), p).expect("diamond modules");
+        let names: Vec<_> = e
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Fn(f) => Some(f.name.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(names.contains(&"a::fa".into()), "{names:?}");
+        assert!(names.contains(&"b::fb".into()), "{names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
