@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Compile the Krait compiler with a Krait binary. The compiler links each
-# stage against libkrait_runtime.a. This script does not invoke cargo.
+# Compile the Krait compiler with a Krait binary. Each stage emits the
+# runtime ABI into its C, so the link does not need a runtime archive.
+# This script does not invoke cargo or the linker.
 # License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available (not OSI-approved open source).
 set -euo pipefail
 
@@ -9,10 +10,6 @@ cd "$ROOT"
 
 if [[ -z "${KRAIT_BIN:-}" || ! -x "${KRAIT_BIN}" ]]; then
   echo "KRAIT_BIN must be the krait compiler to self-compile with" >&2
-  exit 1
-fi
-if [[ -z "${KRAIT_RUNTIME_LIB:-}" || ! -f "${KRAIT_RUNTIME_LIB}" ]]; then
-  echo "KRAIT_RUNTIME_LIB must be libkrait_runtime.a" >&2
   exit 1
 fi
 
@@ -24,13 +21,13 @@ echo "stage0: krait compiles selfhost/krait.kr"
 "$KRAIT_BIN" build selfhost/krait.kr --unproved --static -o "$WORKDIR/stage0-kraitc"
 
 echo "stage1: stage0 compiler compiles and links selfhost/krait.kr"
-"$WORKDIR/stage0-kraitc" build selfhost/krait.kr --unproved --static --runtime "$KRAIT_RUNTIME_LIB" --emit-c "$WORKDIR/stage1.c" -o "$WORKDIR/stage1"
+"$WORKDIR/stage0-kraitc" build selfhost/krait.kr --unproved --static --emit-c "$WORKDIR/stage1.c" -o "$WORKDIR/stage1"
 
 echo "stage2: stage1 compiler compiles and links selfhost/krait.kr"
-"$WORKDIR/stage1" build selfhost/krait.kr --unproved --static --runtime "$KRAIT_RUNTIME_LIB" --emit-c "$WORKDIR/stage2.c" -o "$WORKDIR/stage2"
+"$WORKDIR/stage1" build selfhost/krait.kr --unproved --static --emit-c "$WORKDIR/stage2.c" -o "$WORKDIR/stage2"
 
 echo "stage3: stage2 compiler compiles and links selfhost/krait.kr"
-"$WORKDIR/stage2" build selfhost/krait.kr --unproved --static --runtime "$KRAIT_RUNTIME_LIB" --emit-c "$WORKDIR/stage3.c" -o "$WORKDIR/stage3"
+"$WORKDIR/stage2" build selfhost/krait.kr --unproved --static --emit-c "$WORKDIR/stage3.c" -o "$WORKDIR/stage3"
 
 if cmp -s "$WORKDIR/stage2.c" "$WORKDIR/stage3.c"; then
   echo "fixed-point: stage2 and stage3 emitted C are equivalent"
@@ -41,7 +38,7 @@ else
 fi
 
 echo "stage3 compiles examples/add.kr"
-"$WORKDIR/stage3" build examples/add.kr --static --runtime "$KRAIT_RUNTIME_LIB" --emit-c "$WORKDIR/add.c" -o "$WORKDIR/add"
+"$WORKDIR/stage3" build examples/add.kr --static --emit-c "$WORKDIR/add.c" -o "$WORKDIR/add"
 "$WORKDIR/add"
 echo "stage3 add.kr ok"
 

@@ -28,8 +28,15 @@ fn selfcompile_script_uses_krait_without_cargo() {
         "selfcompile.sh must let the krait driver link"
     );
     assert!(
-        text.contains("--static") && text.contains("--runtime"),
-        "selfcompile.sh must pass link flags to the driver"
+        text.contains("--static"),
+        "selfcompile.sh must pass the static link flag to the driver"
+    );
+    assert!(
+        text.lines().all(|line| {
+            let code = line.split('#').next().unwrap_or("");
+            !code.contains("--runtime") && !code.contains("KRAIT_RUNTIME_LIB")
+        }),
+        "selfcompile.sh must link the runtime the compiler emits, not an archive"
     );
     assert!(
         text.contains(" build ") && text.contains(" check "),

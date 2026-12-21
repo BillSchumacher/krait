@@ -83,17 +83,17 @@ Build the stage-6 compiler, then let it compile and link a program:
 ```bash
 krait build selfhost/krait.kr --unproved --static -o /tmp/kraitc
 /tmp/kraitc check examples/add.kr
-/tmp/kraitc build examples/add.kr --target linux-amd64 --static --runtime target/debug/libkrait_runtime.a --emit-c /tmp/add.c -o /tmp/add
-/tmp/kraitc test examples/add.kr --runtime target/debug/libkrait_runtime.a -o /tmp/add
+/tmp/kraitc build examples/add.kr --target linux-amd64 --static --emit-c /tmp/add.c -o /tmp/add
+/tmp/kraitc test examples/add.kr -o /tmp/add
 /tmp/kraitc axioms examples/add.kr
 ```
 
-`selfhost/krait.kr` speaks the host commands: `krait check`, `krait build`, `krait test`, and `krait axioms`. `check` prints `ok: <file>` or `K0201 <file>:<line>: <message>`. `build` prints `built <path>` or `K0201: <message>`. `test` prints `test ok: <file>`. `axioms` prints the JSON manifest. `--json` on `check` prints the same diagnostic object as the host. `--runtime` is `libkrait_runtime.a`. `--target` accepts the same Go-style aliases and triples as the host, and any other value is passed through to `clang`. `--static` adds `-static -fuse-ld=lld`. `--dynamic` keeps a shared libc. `--emit-c` writes the C file used for the fixed-point compare. A proved `build` drops an overflow or division check whose bounds were discharged, and rejects the rest with `K0302` or `K0303`. `--unproved` and `--debug` keep those checks as calls to `krait_panic_overflow`. The older `<in.kr> <out.c>` form still compiles.
+`selfhost/krait.kr` speaks the host commands: `krait check`, `krait build`, `krait test`, and `krait axioms`. `check` prints `ok: <file>` or `K0201 <file>:<line>: <message>`. `build` prints `built <path>` or `K0201: <message>`. `test` prints `test ok: <file>`. `axioms` prints the JSON manifest. `--json` on `check` prints the same diagnostic object as the host. The compiler emits the subset runtime ABI, so `--runtime` is an optional extra archive rather than a required `libkrait_runtime.a`. `--target` accepts the same Go-style aliases and triples as the host, and any other value is passed through to `clang`. `--static` adds `-static -fuse-ld=lld`. `--dynamic` keeps a shared libc. `--emit-c` writes the C file used for the fixed-point compare. A proved `build` drops an overflow or division check whose bounds were discharged, and rejects the rest with `K0302` or `K0303`. `--unproved` and `--debug` keep those checks as calls to `krait_panic_overflow`. The older `<in.kr> <out.c>` form still compiles.
 
 From a release tarball:
 
 ```bash
-KRAIT_BIN=./krait KRAIT_RUNTIME_LIB=./libkrait_runtime.a ./scripts/selfcompile.sh
+KRAIT_BIN=./krait ./scripts/selfcompile.sh
 ```
 
 `scripts/selfcompile.sh` passes those flags to the driver. It does not invoke the linker itself. Stage 2 and stage 3 must emit the same C.
@@ -109,7 +109,7 @@ Dependencies point inward.
 - `krait-runtime` — allocator, mmap and SIGBUS, float state, atomics, NUMA and shared memory, FFI trampolines, and `exec` for the self-hosted driver
 - `krait-cli` — the `krait` binary
 - `selfhost/` — the Krait compiler, including `krait.kr` and `link.kr`
-- `scripts/selfcompile.sh` — the three-stage bootstrap from a `krait` binary and `libkrait_runtime.a`
+- `scripts/selfcompile.sh` — the three-stage bootstrap from a `krait` binary; later stages emit the runtime ABI
 - `python/krait_runtime` — a thin ctypes wrapper over the proved C ABI
 
 Unit tests use in-memory fakes. Integration tests run real LLVM and Z3.
