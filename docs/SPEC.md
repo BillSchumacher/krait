@@ -35,7 +35,7 @@ Krait changes what Rattle leaves out or limits for ML work:
 - true relaxed atomics
 - targets beyond x86-64 Linux
 
-The Rattle findings behind this list are in `/workspace/rattle-research.md`.
+The Rattle findings behind this list come from the public Rattle repository and the sources in Appendix B.
 
 ### 1.1 Design principles
 
@@ -666,7 +666,6 @@ Bill locked these decisions on Dec 20, 2026. They are final for v1.
 ## Appendix B. Sources
 
 - Rattle repository: https://github.com/anthropics/rattle (commit 3237c1496)
-- Rattle research brief: `/workspace/rattle-research.md`
 - Third-party ML audit of Rattle: https://macintog.github.io/rattle-ml-audit/
 - Community ML library in Rattle: https://github.com/ZW471/ml-with-rattle
 - Krait repository: https://github.com/BillSchumacher/krait

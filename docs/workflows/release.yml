@@ -24,7 +24,7 @@ jobs:
       - name: Install LLVM, static libc, and cross tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang llvm lld z3 musl-tools gcc-aarch64-linux-gnu qemu-user-static
+          sudo apt-get install -y clang llvm lld z3 musl-tools gcc-aarch64-linux-gnu qemu-user
       - name: Build static release archives
         run: |
           chmod +x scripts/release.sh scripts/verify-selfhost-bootstrap.sh
