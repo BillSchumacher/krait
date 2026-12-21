@@ -38,7 +38,8 @@ fn ty_array(n: i32, elem: u8) -> Ty {
 }
 
 fn emit_elem(c: &mut Cc, elem: u8) {
-    emit_ty::emit_scalar(c, elem);
+    if elem >= 32 { emit_ty(c, tab::nest_ty(&c.tab, elem)); }
+    else { emit_ty::emit_scalar(c, elem); }
 }
 
 fn want_elem(c: &Cc) -> u8 {
@@ -53,13 +54,15 @@ fn elem_want(c: &Cc, elem: u8) -> Ty {
 
 fn pick_elem(c: &mut Cc, prev: u8, n: i32, got: Ty) -> u8 {
     if n != 0 || prev != 0 { return prev; }
-    if got.kind == 9 && got.is_ref == 0 { return tab::intern_nest(&mut c.tab, got); }
+    if got.is_ref == 0 && (got.kind == 9 || got.kind == 8 || got.kind == 5) {
+        return tab::intern_nest(&mut c.tab, got);
+    }
     got.kind
 }
 
 fn elem_fits(c: &Cc, want: u8, got: Ty, flt: i32) -> i32 {
     if want >= 32 {
-        if got.is_ref == 1 || got.kind != 9 { return 0; }
+        if got.is_ref == 1 { return 0; }
         if tab::ty_eq(tab::ty_deref(got), tab::nest_ty(&c.tab, want)) { return 1; }
         return 0;
     }
@@ -109,12 +112,7 @@ fn emit_decl(c: &mut Cc, t: Ty, name: usize) {
         return;
     }
     if t.kind == 9 && t.is_ref == 1 {
-        if tab::nested_arr(t) {
-            emit_ty::need_arr(c, tab::ty_deref(t));
-            emit_ty(c, tab::ty_deref(t));
-        } else {
-            emit_elem(c, elem_of(t));
-        }
+        emit_elem(c, elem_of(t));
         emit_str(&mut c.out, " (*");
         emit_cname(c, name);
         emit_str(&mut c.out, ")[");

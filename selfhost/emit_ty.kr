@@ -16,6 +16,12 @@ fn emit_scalar(c: &mut Cc, elem: u8) {
     emit_scalar_c(c, tab::elem_kind(elem));
 }
 
+fn emit_arr_elem(c: &mut Cc, t: Ty) {
+    let elem: u8 = tab::arr_elem(t);
+    if elem >= 32 { emit_ty(c, tab::nest_ty(&c.tab, elem)); }
+    else { emit_scalar(c, elem); }
+}
+
 fn by_val_arr(t: Ty) -> bool {
     t.kind == 9 && t.is_ref == 0 && t.sid != 0 && t.cg == 0
 }
@@ -41,11 +47,11 @@ fn need_arr(c: &mut Cc, t: Ty) {
     }
     buf_push(&mut c.arr_seen, elem);
     buf_push(&mut c.arr_seen, t.sid);
-    if elem >= 32 { need_arr(c, tab::nest_ty(&c.tab, elem)); }
+    if elem >= 32 && tab::nest_ty(&c.tab, elem).kind == 9 { need_arr(c, tab::nest_ty(&c.tab, elem)); }
     emit_str(&mut c.pre, "typedef struct { ");
     let save0: Buf = c.out;
     c.out = buf_new();
-    if elem >= 32 { emit_arr_name(c, tab::nest_ty(&c.tab, elem)); }
+    if elem >= 32 { emit_ty(c, tab::nest_ty(&c.tab, elem)); }
     else { emit_scalar(c, elem); }
     emit_str(&mut c.pre, buf_str(&c.out));
     c.out = save0;
@@ -78,7 +84,7 @@ fn emit_ty(c: &mut Cc, t: Ty) {
         return;
     }
     if cg_arr(t) {
-        emit_scalar(c, tab::arr_elem(t));
+        emit_arr_elem(c, t);
         emit_str(&mut c.out, "*");
         return;
     }
@@ -88,17 +94,12 @@ fn emit_ty(c: &mut Cc, t: Ty) {
         return;
     }
     if t.is_ref == 1 && t.kind == 9 && t.cg != 0 {
-        emit_scalar(c, tab::arr_elem(t));
+        emit_arr_elem(c, t);
         emit_str(&mut c.out, "*");
         return;
     }
     if t.is_ref == 1 && t.kind == 9 {
-        if tab::nested_arr(t) {
-            need_arr(c, tab::ty_deref(t));
-            emit_arr_name(c, tab::ty_deref(t));
-        } else {
-            emit_scalar(c, tab::arr_elem(t));
-        }
+        emit_arr_elem(c, t);
         emit_str(&mut c.out, " (*)[");
         emit_usize(&mut c.out, t.sid as usize);
         emit_str(&mut c.out, "]");
@@ -236,21 +237,101 @@ fn emit_structs(c: &mut Cc) {
         emit_nl_pre(c);
         i = i + 1;
     }
+    let mut defined: Buf = buf_new();
     i = 0;
     while i < n {
-        let off: usize = read_u32(&c.tab.st_foff, i);
-        let fc: usize = buf_byte(&c.tab.st_fcnt, i) as usize;
-        let mut k: usize = 0;
-        while k < fc {
-            need_arr(c, get_ty(&c.tab.st_ftys, off + k));
-            k = k + 1;
-        }
+        buf_push(&mut defined, 0);
         i = i + 1;
+    }
+    let mut progress: i32 = 1;
+    while progress == 1 {
+        progress = 0;
+        i = 0;
+        while i < n {
+            if buf_byte(&defined, i) == 0 && struct_ready(c, i, &defined) {
+                emit_ready_arrs(c, i, &defined);
+                emit_struct_def(c, i);
+                defined = mark_byte(&defined, i);
+                progress = 1;
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while i < n {
+            emit_ready_arrs(c, i, &defined);
+            i = i + 1;
+        }
     }
     i = 0;
     while i < n {
-        emit_struct_def(c, i);
+        if buf_byte(&defined, i) == 0 { emit_struct_def(c, i); }
         i = i + 1;
+    }
+}
+
+fn mark_byte(b: &Buf, i: usize) -> Buf {
+    let mut next: Buf = buf_new();
+    let mut k: usize = 0;
+    while k < buf_len(b) {
+        if k == i { buf_push(&mut next, 1); }
+        else { buf_push(&mut next, buf_byte(b, k)); }
+        k = k + 1;
+    }
+    next
+}
+
+fn arr_ready(c: &Cc, t: Ty, defined: &Buf) -> bool {
+    if by_val_arr(t) == false { return true; }
+    let elem: u8 = tab::arr_elem(t);
+    if elem < 32 { return true; }
+    let inner: Ty = tab::nest_ty(&c.tab, elem);
+    if inner.kind == 9 { return arr_ready(c, inner, defined); }
+    if inner.kind == 8 {
+        if (inner.sid as usize) >= buf_len(defined) { return false; }
+        return buf_byte(defined, inner.sid as usize) == 1;
+    }
+    true
+}
+
+fn field_ready(c: &Cc, t: Ty, defined: &Buf) -> bool {
+    if t.kind == 9 && t.is_ref == 0 && t.cg == 0 { return arr_seen(c, t) && arr_ready(c, t, defined); }
+    if t.kind == 8 && t.is_ref == 0 {
+        if (t.sid as usize) >= buf_len(defined) { return false; }
+        return buf_byte(defined, t.sid as usize) == 1;
+    }
+    true
+}
+
+fn struct_ready(c: &Cc, i: usize, defined: &Buf) -> bool {
+    let off: usize = read_u32(&c.tab.st_foff, i);
+    let fc: usize = buf_byte(&c.tab.st_fcnt, i) as usize;
+    let mut k: usize = 0;
+    while k < fc {
+        if field_ready(c, get_ty(&c.tab.st_ftys, off + k), defined) == false { return false; }
+        k = k + 1;
+    }
+    true
+}
+
+fn arr_seen(c: &Cc, t: Ty) -> bool {
+    if by_val_arr(t) == false { return true; }
+    let elem: u8 = tab::arr_elem(t);
+    let mut i: usize = 0;
+    while i + 1 < buf_len(&c.arr_seen) {
+        if buf_byte(&c.arr_seen, i) == elem && buf_byte(&c.arr_seen, i + 1) == t.sid { return true; }
+        i = i + 2;
+    }
+    false
+}
+
+fn emit_ready_arrs(c: &mut Cc, i: usize, defined: &Buf) {
+    let off: usize = read_u32(&c.tab.st_foff, i);
+    let fc: usize = buf_byte(&c.tab.st_fcnt, i) as usize;
+    let mut k: usize = 0;
+    while k < fc {
+        let ft: Ty = get_ty(&c.tab.st_ftys, off + k);
+        if arr_ready(c, ft, defined) { need_arr(c, ft); }
+        k = k + 1;
     }
 }
 

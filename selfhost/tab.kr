@@ -230,10 +230,6 @@ fn arr_inner(t: &Tab, arr: Ty) -> Ty {
     ty_elem(arr_elem(arr))
 }
 
-fn nested_arr(t: Ty) -> bool {
-    t.kind == 9 && t.elem >= 32
-}
-
 fn intern_bytes(t: &mut Tab, src: str, start: usize, n: usize) -> usize {
     let count: usize = buf_len(&t.nlen) / 4;
     let mut i: usize = 0;
