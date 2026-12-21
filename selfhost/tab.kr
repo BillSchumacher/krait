@@ -38,6 +38,20 @@ fn ty_f16() -> Ty { Ty { kind: 22, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 
 fn ty_fp8e4() -> Ty { Ty { kind: 23, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
 fn ty_fp8e5() -> Ty { Ty { kind: 24, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
 
+fn elem_kind(elem: u8) -> u8 {
+    if elem == 0 { return 1; }
+    elem
+}
+
+fn ty_elem(elem: u8) -> Ty {
+    Ty { kind: elem_kind(elem), is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 }
+}
+
+fn elem_ok(kind: u8) -> bool {
+    if kind == 2 || ty_int(ty_elem(kind)) { return true; }
+    floaty(ty_elem(kind))
+}
+
 fn floaty(t: Ty) -> bool {
     t.is_ref == 0 && (t.kind == 10 || t.kind == 11 || t.kind == 14 || t.kind == 22 || t.kind == 23 || t.kind == 24)
 }

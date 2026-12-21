@@ -115,9 +115,9 @@ fn push_scalar(out: &mut Buf, kind: u8) {
 }
 
 fn push_elem(out: &mut Buf, elem: u8) {
-    if elem == 10 { emit_str(out, "f32"); }
-    else if elem == 11 { emit_str(out, "bf16"); }
-    else { emit_str(out, "i32"); }
+    let kind: u8 = tab::elem_kind(elem);
+    if kind == 2 { emit_str(out, "bool"); }
+    else { push_scalar(out, kind); }
 }
 
 fn push_struct(out: &mut Buf, c: &Cc, sid: usize) {

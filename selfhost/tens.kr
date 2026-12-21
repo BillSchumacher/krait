@@ -22,9 +22,8 @@ fn ts_off(c: &Cc, sid: usize) -> usize {
 }
 
 fn emit_elem_ptr(c: &mut Cc, elem: u8) {
-    if elem == 10 { emit_str(&mut c.out, "float*"); }
-    else if elem == 11 { emit_str(&mut c.out, "unsigned short*"); }
-    else { emit_str(&mut c.out, "int*"); }
+    emit_ty::emit_scalar(c, elem);
+    emit_str(&mut c.out, "*");
 }
 
 fn emit_dim(c: &mut Cc, sid: usize, dim: usize) {
@@ -37,9 +36,7 @@ fn emit_dim(c: &mut Cc, sid: usize, dim: usize) {
 }
 
 fn elem_ty(elem: u8) -> Ty {
-    if elem == 10 { return tab::ty_f32(); }
-    if elem == 11 { return tab::ty_bf16(); }
-    tab::ty_i32()
+    tab::ty_elem(elem)
 }
 
 fn finish_index(c: &mut Cc, inner: Ty, base_c: str, i0: str, i1: str, i2: str, i3: str, n: usize) -> Ty {
@@ -138,18 +135,64 @@ fn emit_to(c: &mut Cc, base: Ty, to: Ty, piece: str) -> Ty {
     c.rng_known = 0;
     c.rng_hi_set = 0;
     c.rng_lt_set = 0;
-    if to.kind != 10 && to.kind != 14 {
+    if to.is_ref == 1 || tab::elem_ok(to.kind) == false || tab::elem_ok(b.kind) == false {
         c.tab.err = 1;
         return tab::ty_err();
     }
-    if tab::floaty(b) == false {
-        c.tab.err = 1;
-        return tab::ty_err();
+    if tab::floaty(to) {
+        emit_to_float(c, b, to, piece);
+        return to;
     }
-    if to.kind == 14 { emit_str(&mut c.out, "((double)"); }
-    emit_as_f32(c, b, piece);
-    if to.kind == 14 { emit_str(&mut c.out, ")"); }
+    emit_str(&mut c.out, "((");
+    emit_ty::emit_scalar_c(c, to.kind);
+    emit_str(&mut c.out, ")(");
+    emit_num(c, b, piece);
+    emit_str(&mut c.out, "))");
     to
+}
+
+fn emit_to_float(c: &mut Cc, b: Ty, to: Ty, piece: str) {
+    if tab::reduced(to) {
+        emit_str(&mut c.out, to_bits(to.kind));
+        emit_str(&mut c.out, "(");
+        emit_as_f32_num(c, b, piece);
+        emit_str(&mut c.out, ")");
+        return;
+    }
+    if to.kind == 10 {
+        emit_as_f32_num(c, b, piece);
+        return;
+    }
+    emit_as_f64(c, b, piece);
+}
+
+fn emit_as_f64(c: &mut Cc, b: Ty, piece: str) {
+    if b.kind == 14 {
+        emit_str(&mut c.out, piece);
+        return;
+    }
+    emit_str(&mut c.out, "((double)(");
+    if tab::floaty(b) { emit_as_f32(c, b, piece); }
+    else { emit_str(&mut c.out, piece); }
+    emit_str(&mut c.out, "))");
+}
+
+fn emit_as_f32_num(c: &mut Cc, b: Ty, piece: str) {
+    if tab::floaty(b) {
+        emit_as_f32(c, b, piece);
+        return;
+    }
+    emit_str(&mut c.out, "((float)(");
+    emit_str(&mut c.out, piece);
+    emit_str(&mut c.out, "))");
+}
+
+fn emit_num(c: &mut Cc, b: Ty, piece: str) {
+    if tab::reduced(b) {
+        emit_as_f32(c, b, piece);
+        return;
+    }
+    emit_str(&mut c.out, piece);
 }
 
 fn emit_as_f32(c: &mut Cc, b: Ty, piece: str) {
