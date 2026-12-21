@@ -39,21 +39,174 @@ fn take_requires(c: &mut Cc) {
     if cx::eat(c, lex::kind_lbrace()) == false {
         return;
     }
-    let mut depth: i32 = 1;
-    while depth > 0 && cx::peek(c) != lex::kind_eof() {
-        if cx::peek(c) == lex::kind_lbrace() {
-            depth = depth + 1;
+    while cx::peek(c) != lex::kind_rbrace() && cx::peek(c) != lex::kind_eof() {
+        note_clause(c);
+        if cx::eat(c, lex::kind_comma()) == false {
+            let _ = cx::eat(c, lex::kind_semi());
+        }
+    }
+    cx::expect(c, lex::kind_rbrace());
+}
+
+fn at_stop(c: &Cc) -> i32 {
+    let k: u8 = cx::peek(c);
+    if k == lex::kind_rparen() || k == lex::kind_rbrace() || k == lex::kind_rbracket() {
+        return 1;
+    }
+    if k == lex::kind_comma() || k == lex::kind_semi() || k == lex::kind_ampamp() || k == lex::kind_oror() {
+        return 1;
+    }
+    if k == lex::kind_eof() { return 1; }
+    0
+}
+
+fn note_clause(c: &mut Cc) {
+    if at_stop(c) == 1 { return; }
+    let mark: usize = bound_len(c);
+    note_and(c);
+    if cx::peek(c) != lex::kind_oror() {
+        return;
+    }
+    keep_bounds(c, mark);
+    while cx::eat(c, lex::kind_oror()) {
+        skip_and(c);
+    }
+}
+
+fn note_and(c: &mut Cc) {
+    if at_stop(c) == 1 { return; }
+    note_atom(c);
+    while cx::eat(c, lex::kind_ampamp()) {
+        if at_stop(c) == 1 { return; }
+        note_atom(c);
+    }
+}
+
+fn note_atom(c: &mut Cc) {
+    if at_stop(c) == 1 { return; }
+    if cx::eat(c, lex::kind_bang()) {
+        skip_atom(c);
+        return;
+    }
+    if cx::eat(c, lex::kind_lparen()) {
+        note_clause(c);
+        cx::expect(c, lex::kind_rparen());
+        skip_postfix(c);
+        return;
+    }
+    if cx::peek(c) == lex::kind_ident() {
+        let id: usize = cx::intern_tok(c, c.i);
+        if tab::name_eq_lit(&c.tab, id, "forall") {
+            note_forall(c);
+            return;
+        }
+        cx::bump(c);
+        if rel_ahead(c) == 1 { note_rel(c, id); }
+        else { skip_postfix(c); }
+        return;
+    }
+    cx::bump(c);
+    skip_postfix(c);
+}
+
+fn rel_ahead(c: &Cc) -> i32 {
+    let k: u8 = cx::peek(c);
+    if k == lex::kind_lt() || k == lex::kind_le() || k == lex::kind_gt() || k == lex::kind_ge() {
+        return 1;
+    }
+    0
+}
+
+fn note_forall(c: &mut Cc) {
+    cx::bump(c);
+    while cx::peek(c) != lex::kind_lbrace() && cx::peek(c) != lex::kind_eof() {
+        cx::bump(c);
+    }
+    if cx::eat(c, lex::kind_lbrace()) {
+        note_clause(c);
+        cx::expect(c, lex::kind_rbrace());
+    }
+}
+
+fn skip_clause(c: &mut Cc) {
+    skip_and(c);
+    while cx::eat(c, lex::kind_oror()) {
+        skip_and(c);
+    }
+}
+
+fn skip_and(c: &mut Cc) {
+    skip_atom(c);
+    while cx::eat(c, lex::kind_ampamp()) {
+        skip_atom(c);
+    }
+}
+
+fn skip_atom(c: &mut Cc) {
+    if at_stop(c) == 1 { return; }
+    if cx::eat(c, lex::kind_bang()) {
+        skip_atom(c);
+        return;
+    }
+    if cx::eat(c, lex::kind_lparen()) {
+        skip_clause(c);
+        cx::expect(c, lex::kind_rparen());
+        skip_postfix(c);
+        return;
+    }
+    if cx::peek(c) == lex::kind_ident() {
+        let id: usize = cx::intern_tok(c, c.i);
+        if tab::name_eq_lit(&c.tab, id, "forall") {
+            skip_forall(c);
+            return;
+        }
+        cx::bump(c);
+        if rel_ahead(c) == 1 {
             cx::bump(c);
-        } else if cx::peek(c) == lex::kind_rbrace() {
-            depth = depth - 1;
             cx::bump(c);
-        } else if cx::peek(c) == lex::kind_ident() {
-            let id: usize = cx::intern_tok(c, c.i);
-            cx::bump(c);
-            note_rel(c, id);
         } else {
+            skip_postfix(c);
+        }
+        return;
+    }
+    cx::bump(c);
+    skip_postfix(c);
+}
+
+fn skip_postfix(c: &mut Cc) {
+    let mut going: i32 = 1;
+    while going == 1 {
+        if cx::eat(c, lex::kind_dot()) {
+            if cx::peek(c) == lex::kind_ident() { cx::bump(c); }
+        } else if cx::eat(c, lex::kind_lparen()) {
+            skip_list(c, lex::kind_rparen());
+        } else if cx::eat(c, lex::kind_lbracket()) {
+            skip_list(c, lex::kind_rbracket());
+        } else {
+            going = 0;
+        }
+    }
+}
+
+fn skip_list(c: &mut Cc, endk: u8) {
+    while cx::peek(c) != endk && cx::peek(c) != lex::kind_eof() {
+        let before: usize = c.i;
+        skip_clause(c);
+        if cx::eat(c, lex::kind_comma()) == false && cx::peek(c) != endk && c.i == before {
             cx::bump(c);
         }
+    }
+    cx::expect(c, endk);
+}
+
+fn skip_forall(c: &mut Cc) {
+    cx::bump(c);
+    while cx::peek(c) != lex::kind_lbrace() && cx::peek(c) != lex::kind_eof() {
+        cx::bump(c);
+    }
+    if cx::eat(c, lex::kind_lbrace()) {
+        skip_clause(c);
+        cx::expect(c, lex::kind_rbrace());
     }
 }
 
@@ -258,17 +411,26 @@ fn use_name(c: &mut Cc, name: usize) {
     while i < n {
         if read_u32(&c.b_name, i) == name {
             let flag: u8 = buf_byte(&c.b_has, i);
-            if flag == 1 || flag == 3 {
+            if flag == 3 {
                 has_lo = 1;
-                lo = read_u32(&c.b_lo, i) as i32;
-            }
-            if flag == 2 || flag == 3 {
                 has_hi = 1;
+                lo = read_u32(&c.b_lo, i) as i32;
                 hi = read_u32(&c.b_hi, i) as i32;
-            }
-            if flag == 4 {
+            } else if flag == 4 {
                 c.rng_lt_set = 1;
                 c.rng_lt = read_u32(&c.b_hi, i);
+            } else if flag == 1 {
+                let v: i32 = read_u32(&c.b_lo, i) as i32;
+                if has_lo == 0 || v > lo {
+                    has_lo = 1;
+                    lo = v;
+                }
+            } else if flag == 2 {
+                let v: i32 = read_u32(&c.b_hi, i) as i32;
+                if has_hi == 0 || v < hi {
+                    has_hi = 1;
+                    hi = v;
+                }
             }
         }
         i = i + 1;

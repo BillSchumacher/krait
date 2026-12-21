@@ -62,7 +62,7 @@ KRAIT_BIN=./krait ./scripts/selfcompile.sh
 
 `./scripts/verify-selfhost-bootstrap.sh` does the same after it finds or builds `krait`. `scripts/selfcompile.sh` passes `build`, `--static`, `--emit-c`, and `-o` to the self-hosted driver. The script does not invoke the linker itself, and it does not pass `--runtime`.
 
-CI's `selfhost` job does not install Rust. `scripts/ci-bootstrap.sh` downloads `krait-selfhost-0.1.2-linux-amd64.tar.gz` from the `v0.1.2` release, checks it against that release's `SHA256SUMS`, and runs bootstrap verification and `scripts/release.sh` with `KRAIT_SELFHOST_RELEASE=1`.
+CI's `selfhost` job does not install Rust. `scripts/ci-bootstrap.sh` downloads `krait-selfhost-0.1.3-linux-amd64.tar.gz` from the `v0.1.3` release, checks it against that release's `SHA256SUMS`, and runs bootstrap verification and `scripts/release.sh` with `KRAIT_SELFHOST_RELEASE=1`.
 
 Override the pin with `KRAIT_BOOTSTRAP_TAG` when a newer release should become the bootstrap compiler. The `test` job still builds `crates/`.
 
@@ -89,7 +89,7 @@ krait release [--out DIR] [--target T] [--selfhost]
   - Slice parameters `&[T]` and `&mut [T]` accept a reference to a fixed-length array of the same element type. The call passes a pointer to the first element.
   - `forall i in 0..N { body }` is a bool expression. The emitted value is the body, matching the host lowering.
   - A constant index outside a literal length is `K0301`, matching the host (`xs[5]` on `[i32; 4]` is `5 < 4`). A proved `check` or `build` rejects a dynamic index that is not shown to be in range with `K0301`. The constant index `0` is proved for `[T; N]`, matching the host. Assigning `xs[i] = ...` keeps the bounds of `i`, so a later `xs[i]` still uses `requires { i < N }`.
-  - The proof accepts `requires { i < N }` or `requires { i < 4 }` for a `usize` index, including the same fact inside `forall`, and a loop `for i in 0..N` whose bound is the array length or tensor dimension.
+  - The proof accepts `requires { i < N }` or `requires { i < 4 }` for a `usize` index, including the same fact inside `forall`, and a loop `for i in 0..N` whose bound is the array length or tensor dimension. `requires` and `ensures` may repeat in either order. A conjunction keeps the tighter bound, so `i < 4 && i < 5` proves `i < 4`. A disjunction such as `i < 4 || i < 1` leaves the index unproved.
   - Arrays may hold references, so `let xs: [&i32; 1] = [&x]` and `[&mut i32; 1]` construct and pass like the host.
   - `examples/array.kr` and `examples/at.kr` cover proved array indexes. `examples/failing_bounds.kr` is rejected.
 - The numeric subset accepts the host integer widths, `f16`, `bf16`, `fp8_e4m3`, `fp8_e5m2`, `f32`, `f64`, float literals, `for i in 0..N`, `x.to::<T>()` for those scalar types and `bool`, and `&Tensor<T, [B, M, K]>` with multi-index loads and stores. `f64` is emitted as C `double`, and `i64` is emitted as C `long long`. A float literal may initialize any of those float types; a named value of a different float type may not. `to::<T>()` converts by numeric value, so `3.9.to::<i32>()` is `3`. `#[forbid_nan]` and `#[export(...)]` are accepted and skipped. `examples/forbid_nan_scale.kr`, `examples/dot_bf16.kr`, and `examples/matmul_bf16.kr` cover that surface.

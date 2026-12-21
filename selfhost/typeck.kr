@@ -395,11 +395,9 @@ fn parse_fn(c: &mut Ck) {
     buf_push(&mut c.fn_arity, arity);
     buf_push(&mut c.fn_ret, ret);
     c.ret = ret;
-    if eat(c, kind_requires()) {
-        check_same(c, parse_block(c), ty_bool());
-    }
-    if eat(c, kind_ensures()) {
-        check_same(c, parse_block(c), ty_bool());
+    while peek(c) == kind_requires() || peek(c) == kind_ensures() {
+        if eat(c, kind_requires()) { check_same(c, parse_block(c), ty_bool()); }
+        else if eat(c, kind_ensures()) { check_same(c, parse_block(c), ty_bool()); }
     }
     check_same(c, parse_block(c), ret);
 }

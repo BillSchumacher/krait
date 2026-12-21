@@ -229,11 +229,9 @@ fn scan_fn(c: &mut Cc) {
     }
     push_ty(&mut c.tab.fn_ret, ret);
     buf_push(&mut c.tab.fn_arity, arity);
-    if eat(c, lex::kind_requires()) {
-        skip_braces(c);
-    }
-    if eat(c, lex::kind_ensures()) {
-        skip_braces(c);
+    while peek(c) == lex::kind_requires() || peek(c) == lex::kind_ensures() {
+        if eat(c, lex::kind_requires()) { skip_braces(c); }
+        else if eat(c, lex::kind_ensures()) { skip_braces(c); }
     }
     if peek(c) == lex::kind_lbrace() {
         skip_braces(c);

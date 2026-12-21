@@ -217,8 +217,10 @@ fn emit_fn(g: &mut Gen) {
     bump(g);
     emit_str(g, ") ");
     if eat(g, kind_arrow()) { bump(g); }
-    if eat(g, kind_requires()) { skip_contract(g); }
-    if eat(g, kind_ensures()) { skip_contract(g); }
+    while peek(g) == kind_requires() || peek(g) == kind_ensures() {
+        if eat(g, kind_requires()) { skip_contract(g); }
+        else if eat(g, kind_ensures()) { skip_contract(g); }
+    }
     emit_block(g);
 }
 
