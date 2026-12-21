@@ -61,6 +61,10 @@ fn emit_preamble(c: &mut Cc) {
     emit_nl(&mut c.pre);
     emit_str(&mut c.pre, "void krait_print_str(void*);");
     emit_nl(&mut c.pre);
+    emit_str(&mut c.pre, "void krait_eprint_str(void*);");
+    emit_nl(&mut c.pre);
+    emit_str(&mut c.pre, "int krait_file_ok(void*);");
+    emit_nl(&mut c.pre);
     emit_str(&mut c.pre, "void* krait_buf_new(void);");
     emit_nl(&mut c.pre);
     emit_str(&mut c.pre, "void krait_buf_push(void**, unsigned char);");

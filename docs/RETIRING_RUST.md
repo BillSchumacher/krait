@@ -54,22 +54,29 @@ Run the chain with a `krait` binary and its runtime, without building the compil
 KRAIT_BIN=./krait KRAIT_RUNTIME_LIB=./libkrait_runtime.a ./scripts/selfcompile.sh
 ```
 
-`./scripts/verify-selfhost-bootstrap.sh` does the same after it finds or builds those two tools. `scripts/selfcompile.sh` passes `--static`, `--runtime`, and `-o` to the self-hosted driver. The script does not invoke the linker itself.
+`./scripts/verify-selfhost-bootstrap.sh` does the same after it finds or builds those two tools. `scripts/selfcompile.sh` passes `build`, `--static`, `--runtime`, `--emit-c`, and `-o` to the self-hosted driver. The script does not invoke the linker itself.
 
 ## Self-hosted driver
 
-`selfhost/krait.kr` is the stage-6 compiler. Its command line is:
+`selfhost/krait.kr` is the stage-6 compiler. It accepts the host commands:
 
 ```text
-kraitc [--target T] [--static|--dynamic] [--unproved] [--runtime LIB] [-o BIN] <in.kr> <out.c>
+krait check <file.kr> [--json]
+krait build <file.kr> [--target T] [--static|--dynamic] [--unproved] [--runtime LIB] [--emit-c OUT.c] [-o BIN]
+krait test <file.kr> [--runtime LIB] [-o BIN]
+krait axioms <file.kr>
 ```
 
-- `<out.c>` is always written.
-- `-o` links `<out.c>` with `clang`. `--runtime` is `libkrait_runtime.a`, passed on that link with `-lpthread`, `-ldl` (except Apple targets), and `-lm`.
+- `check` prints `ok: <file>` or a host diagnostic, `K0201 <file>:<line>: <message>`, on stderr. `--json` prints the diagnostic object.
+- `build` links when `-o` is set and prints `built <path>`. A type error is `K0201: <message>`. `--emit-c` writes the C used to compare bootstrap stages.
+- `test` builds, runs, and prints `test ok: <file>` when `main` returns 0.
+- `axioms` prints the JSON manifest. This C backend records no proof axioms yet, so the list is empty for the self-host subset.
+- `--runtime` is `libkrait_runtime.a`, passed on the link with `-lpthread`, `-ldl` (except Apple targets), and `-lm`.
 - `--static` adds `-static -fuse-ld=lld`. `--dynamic` leaves the link shared. When `-o` is set and neither flag is given, the link is static.
 - `--target` accepts the same Go-style aliases and musl, GNU, and Darwin triples as the host table above. Any other value is forwarded to `clang` unchanged.
 - `--unproved` is accepted. This C backend has no proof pass, so the flag does not change the emitted C.
 - `exec(path, args)` is the runtime call that runs `clang`. `args` is a `Buf` of NUL-separated arguments.
+- The positional form `<in.kr> <out.c>` still writes C, so earlier invocations keep working.
 
 Until the checklist below is complete, every release is still produced by the Rust host. After parity, the previous release's static `krait` binary becomes the only bootstrap compiler, and `crates/` can be removed.
 
@@ -84,7 +91,7 @@ The self-hosted compiler in `selfhost/krait.kr` must match the Rust host on all 
 - [x] `--target` and `--static` are accepted and passed through to the backend or linker
 - [x] Go-style aliases and musl/gnu/darwin triples resolve to the same matrix as the host
 - [x] Static Linux executables have no `NEEDED` entries
-- [ ] `krait check`, `krait build`, `krait test`, and `krait axioms` exist with host-compatible diagnostics
+- [x] `krait check`, `krait build`, `krait test`, and `krait axioms` exist with host-compatible diagnostics
 - [ ] Proved vs `--unproved` builds preserve the host safety model
 - [ ] Runtime ABI (`libkrait_runtime`) is either emitted by the self-hosted compiler or replaced by a Krait runtime
 - [ ] Release archives and `SHA256SUMS` can be produced without invoking `crates/`

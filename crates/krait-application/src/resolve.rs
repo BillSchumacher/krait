@@ -50,6 +50,8 @@ pub fn resolve_program(program: &Program) -> Result<HashSet<String>, Vec<Diagnos
         "write_file",
         "print_i32",
         "print_str",
+        "eprint_str",
+        "file_ok",
         "buf_new",
         "buf_push",
         "buf_len",

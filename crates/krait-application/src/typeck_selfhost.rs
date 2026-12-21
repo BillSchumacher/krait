@@ -24,7 +24,8 @@ pub fn builtin_sig(name: &str) -> Option<(Vec<Type>, Type)> {
         "read_file" => Some((vec![Type::Str], Type::Str)),
         "write_file" => Some((vec![Type::Str, Type::Str], Type::Int(IntTy::I32))),
         "print_i32" => Some((vec![Type::Int(IntTy::I32)], Type::Unit)),
-        "print_str" => Some((vec![Type::Str], Type::Unit)),
+        "print_str" | "eprint_str" => Some((vec![Type::Str], Type::Unit)),
+        "file_ok" => Some((vec![Type::Str], Type::Int(IntTy::I32))),
         "buf_new" => Some((vec![], Type::Buf)),
         "buf_push" => Some((
             vec![
@@ -98,6 +99,8 @@ mod tests {
         assert_eq!(params[0], Type::Str);
         assert!(matches!(params[1], Type::Ref { mutable: false, .. }));
         assert_eq!(ret, Type::Int(IntTy::I32));
+        assert_eq!(builtin_sig("eprint_str").unwrap().1, Type::Unit);
+        assert_eq!(builtin_sig("file_ok").unwrap().1, Type::Int(IntTy::I32));
     }
 }
 
