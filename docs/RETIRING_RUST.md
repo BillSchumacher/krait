@@ -35,11 +35,15 @@ $ readelf -d ./krait-app
 - `dist/krait-selfhost-<version>-<target>.tar.gz` — standalone `krait-selfhost`, `LICENSE`, `README.md`
 - `dist/SHA256SUMS` — SHA-256 checksums for those archives
 
-The self-hosted compiler accepts `krait release --out dist --target linux-amd64 --selfhost`. It rebuilds `selfhost/krait.kr`, packs `krait-<version>-<target>.tar.gz` and, with `--selfhost`, `krait-selfhost-<version>-<target>.tar.gz`, and writes `SHA256SUMS` with `sha256sum` or `shasum`. Those archives contain the compiler, `LICENSE`, and `README.md`. The runtime is already linked into the binary, so this path does not ship `libkrait_runtime.a` and does not invoke `crates/`. `KRAIT_SELFHOST_RELEASE=1 KRAIT_BIN=./krait ./scripts/release.sh` uses that path. The Rust host `krait release` still packs `libkrait_runtime.a` for LLVM builds.
+The self-hosted compiler accepts `krait release --out dist --target linux-amd64 --selfhost`. It rebuilds `selfhost/krait.kr`, packs `krait-<version>-<target>.tar.gz` and, with `--selfhost`, `krait-selfhost-<version>-<target>.tar.gz`, and writes `SHA256SUMS` with `sha256sum` or `shasum`. Those archives contain the compiler, `LICENSE`, and `README.md`. The runtime is already linked into the binary, so this path does not ship `libkrait_runtime.a` and does not invoke `crates/`.
+
+`KRAIT_SELFHOST_RELEASE=1 KRAIT_BIN=./krait ./scripts/release.sh` uses that path. The Rust host `krait release` still packs `libkrait_runtime.a` for LLVM builds.
 
 `<target>` is the Go-style name (`linux-amd64`, `linux-arm64`, `darwin-arm64`).
 
-Push a tag that matches the workspace version, for example `v0.1.0`, to run `.github/workflows/release.yml`. That workflow builds `linux-amd64`, `linux-arm64`, and `darwin-arm64` archives and publishes them with `SHA256SUMS` on a GitHub Release named `v0.1.0`. GitHub generates the release notes from the commits since the previous tag. `workflow_dispatch` builds the same archives without creating a release unless the run is on a `v*` tag.
+Push a tag that matches the workspace version, for example `v0.1.0`, to run `.github/workflows/release.yml`. That workflow builds `linux-amd64`, `linux-arm64`, and `darwin-arm64` archives and publishes them with `SHA256SUMS` on a GitHub Release named `v0.1.0`. GitHub generates the release notes from the commits since the previous tag.
+
+`workflow_dispatch` builds the same archives without creating a release unless the run is on a `v*` tag.
 
 ## Bootstrap chain
 
@@ -58,7 +62,9 @@ KRAIT_BIN=./krait ./scripts/selfcompile.sh
 
 `./scripts/verify-selfhost-bootstrap.sh` does the same after it finds or builds `krait`. `scripts/selfcompile.sh` passes `build`, `--static`, `--emit-c`, and `-o` to the self-hosted driver. The script does not invoke the linker itself, and it does not pass `--runtime`.
 
-CI's `selfhost` job does not install Rust. `scripts/ci-bootstrap.sh` downloads `krait-selfhost-0.1.2-linux-amd64.tar.gz` from the `v0.1.2` release, checks it against that release's `SHA256SUMS`, and runs bootstrap verification and `scripts/release.sh` with `KRAIT_SELFHOST_RELEASE=1`. Override the pin with `KRAIT_BOOTSTRAP_TAG` when a newer release should become the bootstrap compiler. The `test` job still builds `crates/`.
+CI's `selfhost` job does not install Rust. `scripts/ci-bootstrap.sh` downloads `krait-selfhost-0.1.2-linux-amd64.tar.gz` from the `v0.1.2` release, checks it against that release's `SHA256SUMS`, and runs bootstrap verification and `scripts/release.sh` with `KRAIT_SELFHOST_RELEASE=1`.
+
+Override the pin with `KRAIT_BOOTSTRAP_TAG` when a newer release should become the bootstrap compiler. The `test` job still builds `crates/`.
 
 ## Self-hosted driver
 
@@ -77,7 +83,11 @@ krait release [--out DIR] [--target T] [--selfhost]
 - `test` builds, runs, and prints `test ok: <file>` when `main` returns 0.
 - `axioms` prints the JSON manifest. This C backend records no proof axioms yet, so the list is empty for the self-host subset.
 - The self-hosted driver compiles `selfhost/runtime.kr` and links `selfhost/rt_amd64.s` or `selfhost/rt_arm64.s`. That runtime provides `krait_str_len`, `krait_buf_new`, `krait_exec`, and the other self-host builtins, so a link does not need `libkrait_runtime.a`. `--runtime` still appends an extra archive when one is given, and then the Krait runtime is left out of the link. The link also passes `-lpthread`, `-ldl` (except Apple targets), and `-lm`.
-- Fixed-length arrays are part of the subset: `[i32; N]`, `[f32; N]`, `[bf16; N]`, literals, indexing, and references to those arrays. A literal `N` is from 1 to 255. A function may declare several `const` parameters and use those names as array lengths or tensor dimensions. The call site infers each length from the argument and passes it as a hidden parameter. A constant index outside a literal length is a `K0201` error. A proved `check` or `build` rejects a dynamic index that is not shown to be in range with `K0301`. The proof accepts `requires { i < N }` or `requires { i < 4 }` for a `usize` index, and a loop `for i in 0..N` whose bound is the array length or tensor dimension. `examples/array.kr` and `examples/at.kr` cover proved array indexes. `examples/failing_bounds.kr` is rejected.
+- Fixed-length arrays are part of the subset: `[i32; N]`, `[f32; N]`, `[bf16; N]`, literals, indexing, and references to those arrays. A literal `N` is from 1 to 255.
+  - A function may declare several `const` parameters and use those names as array lengths or tensor dimensions. The call site infers each length from the argument and passes it as a hidden parameter.
+  - A constant index outside a literal length is a `K0201` error. A proved `check` or `build` rejects a dynamic index that is not shown to be in range with `K0301`.
+  - The proof accepts `requires { i < N }` or `requires { i < 4 }` for a `usize` index, and a loop `for i in 0..N` whose bound is the array length or tensor dimension.
+  - `examples/array.kr` and `examples/at.kr` cover proved array indexes. `examples/failing_bounds.kr` is rejected.
 - The numeric subset accepts `f32`, `bf16`, float literals, `for i in 0..N`, `x.to::<f32>()`, and `&Tensor<T, [B, M, K]>` with multi-index loads and stores. `#[forbid_nan]` and `#[export(...)]` are accepted and skipped. `examples/forbid_nan_scale.kr`, `examples/dot_bf16.kr`, and `examples/matmul_bf16.kr` cover that surface.
 - `--static` adds `-static -fuse-ld=lld`. `--dynamic` leaves the link shared. When `-o` is set and neither flag is given, the link is static.
 - `--target` accepts the same Go-style aliases and musl, GNU, and Darwin triples as the host table above. Any other value is forwarded to `clang` unchanged.

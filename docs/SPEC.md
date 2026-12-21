@@ -1,13 +1,21 @@
 # Krait: Language & Compiler Design Spec
 
 **Status:** v1.0 blueprint, decisions locked by Bill on Dec 20, 2026. Ready for Phase 1 implementation.
+
 **Phase 1 amendments (Bill, Dec 21, 2026):** MITNC means MIT No Claude (canonical MITNC-1.0, `LicenseRef-MITNC-1.0`). ARM64 Linux (`aarch64-unknown-linux-gnu`) is a first-class Phase 1 native target alongside x86-64 Linux and ARM64 macOS. The license is source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5).
+
 **Pre-release amendment:** Krait must be self-compiling before release. The Rust compiler remains the bootstrap host. Release requires a Krait compiler written in Krait that can compile itself.
+
 **Release amendment (Bill, Dec 21, 2026):** `krait build --target` accepts Go-style aliases and emits static Linux executables with zero shared-library dependencies when a static CRT or `lld` path is available. Release archives are `dist/krait-<version>-<target>.tar.gz` plus `SHA256SUMS`. The Rust `crates/` bootstrap is retired only after the self-hosted compiler meets the checklist in `docs/RETIRING_RUST.md`.
+
 **Name:** Krait (final).
+
 **License:** MITNC (MIT No Claude), canonical text MITNC-1.0 (`LicenseRef-MITNC-1.0`). Source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5).
+
 **Repository:** public, `BillSchumacher/krait` (https://github.com/BillSchumacher/krait).
+
 **Host implementation language:** Rust.
+
 **Syntax:** every code sample is illustrative. The grammar is fixed once Phase 1 starts, with a failing parser test for each construct (strict TDD).
 
 ---
@@ -17,6 +25,7 @@
 Krait is a verified systems language that keeps every core strength of Anthropic's Rattle and makes machine learning and GPU systems first-class.
 
 Rattle's strengths are worth keeping:
+
 - **Rust-like ownership with a Polonius-style borrow checker.** This gives memory safety by default.
 - **`requires`/`ensures` contracts that remove runtime checks.** Bounds and overflow checks are proved at build time, so the compiled code carries none of them. NaN is allowed by default; in code marked `forbid_nan` / `#[forbid_nan]`, the absence of NaN is proved at build time too.
 - **Swift-style compile-once generics.** A generic function is compiled once and reads its types' layout from tables at run time, which keeps debug builds fast.
@@ -24,6 +33,7 @@ Rattle's strengths are worth keeping:
 - **Verification diagnostics an LLM or agent can act on.**
 
 Krait changes what Rattle leaves out or limits for ML work:
+
 - low-precision numerics
 - vectorized conversions
 - float-mode control
@@ -49,6 +59,7 @@ The Rattle findings behind this list come from the public Rattle repository, the
 ### 1.2 Goals and non-goals
 
 **Goals**
+
 - Memory safety and functional contracts proved at build time.
 - Debug builds at least as fast as Rattle's goal of under 100 ms from edit to binary in incremental mode. This is a target to measure, not a promise.
 - Release code competitive with LLVM O3 on CPU, and GPU kernels that call vendor libraries (cuBLAS, cuDNN, Metal Performance Shaders) or are written in Krait.
@@ -57,6 +68,7 @@ The Rattle findings behind this list come from the public Rattle repository, the
 - Self-compiling before release: a Krait compiler written in Krait that compiles Krait, including itself. Rust stays the bootstrap host that builds the first compiler.
 
 **Non-goals for v0**
+
 - A verified backend like Rattle's or CompCert's. Krait's v0 trusts the backends, or validates them by translation validation in deep mode (see §4.6).
 - Proving that gradients are numerically correct. Krait proves shapes, bounds, definedness and memory safety of autodiff. Numerical gradient checks stay tests.
 - Distributed multi-process verification theorems.
@@ -104,6 +116,7 @@ Sources for the Rattle column: the anthropics/rattle repo at commit 3237c1496 (R
 ### 3.2 Contracts and proof obligations
 
 A function may declare:
+
 - `requires { P }`: the precondition the caller must prove.
 - `ensures { Q }`: the postcondition the function must prove.
 - `#[total]`: the function terminates and does not panic.
@@ -155,6 +168,7 @@ pub fn at<'a, T, const N: usize>(xs: &'a [T; N], i: usize) -> &'a T
 | `tf32` | 19-bit tensor-core input mode | Not a storage type; an accumulation mode selected by `#[float_mode(tf32_inputs)]` on GPU kernels |
 
 **Conversions**
+
 - `x.to::<f32>()` widens exactly.
 - `x.to_rounded::<bf16>(Rounding::NearestEven)` narrows.
 - `v.cast::<f32>()` on `Simd<i32, N>` is a native vector conversion in MIR (`simd_cast`), never a scalar loop.
@@ -163,6 +177,7 @@ pub fn at<'a, T, const N: usize>(xs: &'a [T; N], i: usize) -> &'a T
 **Float semantics and modes**
 
 Each float operation is specified against IEEE 754 under a **float mode**, a compile-time value with these fields:
+
 - rounding: nearest-even (default), toward zero, up or down
 - subnormals: `keep` (default, IEEE strict) or `flush` (FTZ/DAZ)
 - NaN policy: `allow` (default, for ML ergonomics: float operations may produce NaN and create no NaN obligation) or `forbid` (opt-in with `forbid_nan` on a function or `#[forbid_nan]` on a function, module or crate: each float operation must be proved not to produce NaN)
@@ -182,6 +197,7 @@ pub fn layernorm_fast(x: &[f32]) -> Vec<f32> { ... }
 ~~~
 
 Rules:
+
 1. The float mode is part of a function's signature for proof purposes. A caller in a different mode may call a callee only through an explicit mode-switch boundary, which the compiler inserts and which saves and restores MXCSR (x86) or FPCR (ARM64).
 2. Around every foreign call, the runtime saves the float control register, sets the callee's declared mode, and restores it afterwards. A C library that turns on FTZ therefore cannot silently invalidate Krait float proofs, which is the failure Rattle's model is exposed to.
 3. Changing the rounding mode is allowed only through the same scoped mechanism.
@@ -190,6 +206,7 @@ Rules:
 ### 3.4 Const-generic arithmetic and tensor shapes
 
 Krait allows arithmetic in const-generic expressions and in array and shape positions:
+
 - operators `+`, `-`, `*`, `/`, `%` on const parameters
 - `min`, `max`, `ceil_div`
 - shape concatenation and broadcasting as type-level functions
@@ -207,6 +224,7 @@ pub fn conv_out<const N: usize, const K: usize, const S: usize, const P: usize>(
 ~~~
 
 **Shape checking**
+
 - Shapes are lists of dimensions. A dimension is either a constant expression over const generics or a symbolic run-time value.
 - Broadcasting follows NumPy rules. Compatibility is a VC.
 - Matmul shapes: `[B, M, K] x [B, K, N] -> [B, M, N]`, with batch dimensions broadcast.
@@ -260,6 +278,7 @@ pub fn matmul_bf16<const B: usize, const M: usize, const K: usize, const N: usiz
 ~~~
 
 Proof notes:
+
 - `a.load_row_block(bb, i, kk)` requires `kk + 32 <= K`. The loop invariant `kk + 32 <= K`, together with `requires { K % 32 == 0 }`, discharges it, so there are no bounds checks.
 - The loop ranges are bounded by const generics, so the termination measure is trivial.
 - The postcondition compares against a spec-level dot product with f32 accumulation. Rounding differences between SIMD and scalar order are allowed only if the contract says so. Here the spec fixes the accumulation order per block.
@@ -279,6 +298,7 @@ The kernel is checked against the reference body for all inputs that meet `requi
 ### 3.6 Example (b): proved Python/C cdylib export with checked preconditions
 
 A library that foreign code calls cannot assume the caller proved anything. Krait therefore splits each export into:
+
 - a **proved inner function** with contracts
 - a **boundary wrapper** that checks the preconditions at run time and converts failures into errors
 
@@ -308,6 +328,7 @@ pub extern "C" fn scale_bf16_boundary(ptr: *mut bf16, len: usize, s: f32) -> i32
 ~~~
 
 Rules:
+
 1. `#[export]` generates the wrapper. The wrapper is verified to check every `requires` of the inner function, and to validate pointer, length, alignment and aliasing assumptions that C or Python cannot express.
 2. A panic inside an export becomes an error code (C) or an exception (Python). It never unwinds across the boundary.
 3. The boundary's `unsafe_boundary` block is part of the trusted boundary code. It is small, reviewed, and listed in the build report.
@@ -357,6 +378,7 @@ pub fn copy_tensor(src: MappedSlice<'_, u8>, dst: &mut [u8]) -> Result<(), MapEr
 ~~~
 
 **Fault model**
+
 1. A `MappedSlice` may only be read through fault-aware accessors (`try_copy_to`, `try_read`, `try_iter`), or inside a `with_fault_handler` scope. Plain indexing on a `MappedSlice` is a compile error unless the mapping is **sealed**.
 2. **Sealed mappings** are mappings that cannot be truncated:
    - a Linux `memfd` sealed with `F_SEAL_SHRINK | F_SEAL_WRITE`, optionally after copying the file into it
@@ -369,6 +391,7 @@ pub fn copy_tensor(src: MappedSlice<'_, u8>, dst: &mut [u8]) -> Result<(), MapEr
 5. `mlock`, `madvise` (prefetch, huge pages) and `O_DIRECT` reads are available as ordinary IO operations with their own contracts.
 
 ### 3.8 Other language features carried over from Rattle
+
 - `async`/futures with pinning
 - leveled locks for deadlock freedom (optional)
 - trait contracts
@@ -439,16 +462,19 @@ Every failed or unknown goal produces a JSON record:
 ### 4.5 Proved cdylib, Python extensions and C/CUDA FFI
 
 **Exports (Krait called from outside)**
+
 - Generated boundary wrappers (§3.6) check preconditions and validate memory.
 - The inner functions keep their proofs.
 - The exported library's report lists the boundary wrappers as reviewed trusted code.
 
 **Imports (Krait calling outside)**
+
 - `extern "C"` declarations carry contracts. Calls either prove the precondition or, with `#[boundary_check]`, check it at run time.
 - Callbacks from C into Krait go through generated trampolines that check the callback's preconditions and catch panics.
 - Verified kernels (`#[kernel]`) may be used in programs that call foreign code, because the kernel's equivalence proof is independent of the link.
 
 **CUDA and GPU libraries**
+
 - GPU driver and library calls (CUDA driver API, cuBLAS, Metal) are foreign calls with contracts, for example that a device pointer is valid for `n` elements of dtype `T`.
 - Device buffers are typed as `DeviceTensor<T, S, D>`, where `D` is the device. Host and device tensors cannot be mixed without an explicit copy.
 - GPU kernels written in Krait are compiled from MIR (§5.4) and verified with the same contracts. The GPU execution model is assumed, and that assumption is listed in the manifest.
@@ -492,6 +518,7 @@ Object files ──► linker ──► executable / cdylib (stable C ABI; Pytho
 ### 5.2 MIR
 
 MIR is a typed control-flow graph of basic blocks with explicit places, as in Rust. Krait adds ML-oriented operations so that lowering does not lose information:
+
 - `simd_cast<Src, Dst, N>`: vector conversions, including int↔float, bf16↔f32 and fp8↔f16/f32
 - `simd_dot` and `simd_dot_i8`: dot products, lowered to VNNI, BF16 dot, NEON dotprod/I8MM or SVE2
 - `tensor_*`: shape-checked tensor primitives that lower to loops, BLAS calls or GPU kernels
@@ -500,6 +527,7 @@ MIR is a typed control-flow graph of basic blocks with explicit places, as in Ru
 - atomics with explicit orderings, including `Relaxed`
 
 MIR semantics define:
+
 - integer overflow as undefined unless wrapping, so it must be proved absent
 - float results per float mode
 - memory faults on mappings
@@ -522,17 +550,19 @@ MIR semantics define:
 | aarch64 macOS (`aarch64-apple-darwin`) | Phase 1 | LLVM O0/O1 | LLVM O3 | NEON, BF16 where available |
 | x86-64 Linux musl (`x86_64-unknown-linux-musl`) | Release | LLVM O0/O1 | LLVM O3, static | AVX2 baseline |
 | aarch64 Linux musl (`aarch64-unknown-linux-musl`) | Release | LLVM O0/O1 | LLVM O3, static | NEON |
-
-**Go-style static cross-compilation**
-- `krait build --target` accepts `linux-amd64` / `linux-x86_64`, `linux-arm64` / `linux-aarch64`, and `darwin-arm64` / `macos-arm64` in addition to the LLVM triples above.
-- `--static` requests a static link. Standalone Linux executables default to static linking when a static libc/CRT or `lld` static path is available, and otherwise fall back with a diagnostic.
-- A successful static Linux link has no `NEEDED` dynamic entries (`ldd` reports `not a dynamic executable`).
-- Release packaging writes `dist/krait-<version>-<go-target>.tar.gz` containing the standalone compiler, `libkrait_runtime.a`, `LICENSE`, and `README.md`, plus `dist/SHA256SUMS`. The self-hosted `krait release` command writes those archives and `SHA256SUMS` without invoking `crates/`; its archive links the Krait runtime into `krait` instead of shipping `libkrait_runtime.a`. See `docs/RETIRING_RUST.md`.
 | x86-64 macOS | Later (best effort) | LLVM O0/O1 | LLVM O3 | AVX2 |
 | NVIDIA GPU | Phase 3 | n/a | MIR → NVVM/PTX (via LLVM NVPTX) or CUDA C emission | Tensor cores through vendor libraries first |
 | Apple GPU | Phase 3 | n/a | MIR → Metal Shading Language or AIR | MPS for library kernels |
 
+**Go-style static cross-compilation**
+
+- `krait build --target` accepts `linux-amd64` / `linux-x86_64`, `linux-arm64` / `linux-aarch64`, and `darwin-arm64` / `macos-arm64` in addition to the LLVM triples above.
+- `--static` requests a static link. Standalone Linux executables default to static linking when a static libc/CRT or `lld` static path is available, and otherwise fall back with a diagnostic.
+- A successful static Linux link has no `NEEDED` dynamic entries (`ldd` reports `not a dynamic executable`).
+- Release packaging writes `dist/krait-<version>-<go-target>.tar.gz` containing the standalone compiler, `libkrait_runtime.a`, `LICENSE`, and `README.md`, plus `dist/SHA256SUMS`. The self-hosted `krait release` command writes those archives and `SHA256SUMS` without invoking `crates/`; its archive links the Krait runtime into `krait` instead of shipping `libkrait_runtime.a`. See `docs/RETIRING_RUST.md`.
+
 **GPU lowering**
+
 - A function marked `#[gpu_kernel]` is checked for GPU-legal MIR: no heap allocation, no host IO, bounded loops or explicit grid/block mapping.
 - Its contracts include launch-shape obligations, such as `thread_id < n`, which remove bounds checks in the kernel.
 - Host-side launch wrappers are proved to pass buffers of the right size and dtype.
@@ -540,38 +570,46 @@ MIR semantics define:
 ### 5.5 Systems runtime
 
 **Allocator**
+
 - Thread-caching, segment-based design (mimalloc-style).
 - One huge-page policy per segment class, so adjacent mappings have matching flags and the kernel can merge them. Large tensor arenas reserve contiguous address ranges with `PROT_NONE` and commit on demand.
 - No fixed cap from mapping fragmentation. Limits come from the OS address space and memory.
 - Optional arena and pooling allocators for per-step ML scratch memory.
 
 **IO and memory**
+
 - `mmap`, `munmap`, `mprotect`, `madvise`, `mlock`/`munlock`, `O_DIRECT`, and io_uring on Linux.
 - `MappedSlice` with the fault model in §3.7.
 
 **Parallelism and placement**
+
 - Thread pools with affinity (`sched_setaffinity` on Linux, affinity hints on macOS).
 - NUMA placement (`mbind`, `set_mempolicy`) on Linux.
 - Shared-memory segments for inter-process tensor exchange, with ownership contracts.
 - Process spawning and pipes.
 
 **Atomics**
+
 - True `Relaxed`, `Acquire`, `Release`, `AcqRel` and `SeqCst` orderings, lowered to the target's instructions with the C11 memory model.
 
 **Float control**
+
 - Save and restore of MXCSR/FPCR around foreign calls and at mode-switch boundaries.
 
 **Foreign boundaries**
+
 - Panic-to-error conversion at exports.
 - Signal handling for mapping faults.
 
 ### 5.6 Tooling
+
 - `krait build`, `krait check` (verify only), `krait test`, `krait prove --deep`, `krait mutate`, `krait axioms`.
 - Cargo-like package manager and lockfile (planned).
 - Language server with inline goal status.
 - Agent skill describing the diagnostic schema and the proof-repair loop.
 
 ### 5.7 Implementation architecture (compiler codebase)
+
 - **Host language:** Rust.
 - **Clean architecture:**
   - `domain`: syntax, types, MIR semantics
@@ -590,6 +628,7 @@ MIR semantics define:
 All phases use strict TDD (a failing test before production code), clean architecture, and merge commits only, with no force pushes.
 
 **Phase 1: core language and fast dev loop**
+
 - Lexer, parser, name resolution for the core language.
 - Type checker, const generics with arithmetic, shape normalization.
 - Ownership, Polonius-style borrow checker, linearity.
@@ -602,6 +641,7 @@ All phases use strict TDD (a failing test before production code), clean archite
 - Exit criteria: bounds-check-free proved builds for sample kernels; debug and unproved builds memory-safe; edit-to-binary latency measured.
 
 **Phase 2: systems and interop for ML**
+
 - SIMD types with native vector casts and dot products; AVX-512/VNNI, NEON dotprod/I8MM, SVE2 lowering.
 - Scoped float modes and foreign-call float-state save/restore.
 - Proved `cdylib` with a stable C ABI, generated boundary wrappers and axiom manifests, plus the thin Python wrapper package over that ABI.
@@ -611,6 +651,7 @@ All phases use strict TDD (a failing test before production code), clean archite
 - Exit criteria: a Python-callable bf16 kernel library with proofs kept; loading a multi-GB safetensors file by mmap.
 
 **Self-hosting (required before release)**
+
 - Rust remains the bootstrap host. The first compiler is the existing Rust `krait` binary.
 - Stage 0: `str`, unit `enum`/`match`, file IO and print builtins, and a lexer written in Krait (`selfhost/lexer.kr`) compiled by the host.
 - Later stages: structs, growable buffers, modules, then parser, type checker, and codegen in Krait.
@@ -620,20 +661,37 @@ All phases use strict TDD (a failing test before production code), clean archite
 - Stage 3: `selfhost/typeck.kr` checks `examples/add.kr` and rejects `examples/type_error.kr`.
 - Stage 4: `selfhost/codegen.kr` emits C for `examples/add.kr`. `buf_str` turns a `Buf` into `str` so the generated C can be written with `write_file`. Integer `as` casts use trunc/zext/sext, `!` is boolean not, and module-prefixed struct names keep their fields.
 - Stage 5: `arg_count` and `arg` expose process arguments. The host wraps Krait `main` so the runtime can read `argv`.
-- Stage 6: `selfhost/krait.kr` is a compiler written in Krait. It accepts `krait check`, `krait build`, `krait test`, `krait axioms`, and `krait release`, and the link flags `--target`, `--static`, `--dynamic`, `--unproved`, `--runtime libkrait_runtime.a`, `--emit-c`, and `-o`. `check` and `build` print the host diagnostic text for the errors this subset catches. `axioms` prints the JSON manifest. `-o` links the emitted C with `clang`. `--static` passes `-static -fuse-ld=lld`. `--dynamic` keeps a shared libc. The emitted C declares the subset runtime ABI. The driver compiles `selfhost/runtime.kr` and links `selfhost/rt_amd64.s` or `selfhost/rt_arm64.s`, so `--runtime` is an optional extra archive rather than a required `libkrait_runtime.a`. `--target` accepts the host's Go-style aliases and triples, and any other value is forwarded to `clang`. A proved build drops an overflow, division, or bounds check whose bounds were discharged, and rejects the rest with `K0302`, `K0303`, or `K0301`. `--unproved` and `--debug` keep those checks as calls to `krait_panic_overflow` or `krait_panic_bounds`. `exec(path, args)` runs the linker; `args` is a `Buf` of NUL-separated arguments. The host builds that compiler; the resulting binary compiles `selfhost/krait.kr` again, and the second-generation compiler compiles the same sources.
-- Arrays: the self-hosted compiler accepts `[i32; N]`, `[f32; N]`, `[bf16; N]`, array literals, indexing, and references to those arrays. A literal `N` is from 1 to 255. A function may declare several `const` parameters and use those names as array lengths or `Tensor` dimensions. The call infers each length from the argument. A constant index outside a literal length is rejected. A proved build rejects a dynamic index that `requires` or a `for i in 0..N` loop does not show to be in range, with `K0301`. `pub` on an item is accepted and does not change the emitted C. `examples/at.kr` is the const-generic accessor. `examples/failing_bounds.kr` is the missing bounds proof.
+- Stage 6: `selfhost/krait.kr` is a compiler written in Krait. It accepts `krait check`, `krait build`, `krait test`, `krait axioms`, and `krait release`, and the link flags `--target`, `--static`, `--dynamic`, `--unproved`, `--runtime libkrait_runtime.a`, `--emit-c`, and `-o`.
+  - `check` and `build` print the host diagnostic text for the errors this subset catches. `axioms` prints the JSON manifest.
+  - `-o` links the emitted C with `clang`. `--static` passes `-static -fuse-ld=lld`. `--dynamic` keeps a shared libc. The emitted C declares the subset runtime ABI.
+  - The driver compiles `selfhost/runtime.kr` and links `selfhost/rt_amd64.s` or `selfhost/rt_arm64.s`, so `--runtime` is an optional extra archive rather than a required `libkrait_runtime.a`.
+  - `--target` accepts the host's Go-style aliases and triples, and any other value is forwarded to `clang`.
+  - A proved build drops an overflow, division, or bounds check whose bounds were discharged, and rejects the rest with `K0302`, `K0303`, or `K0301`. `--unproved` and `--debug` keep those checks as calls to `krait_panic_overflow` or `krait_panic_bounds`.
+  - `exec(path, args)` runs the linker; `args` is a `Buf` of NUL-separated arguments.
+  - The host builds that compiler; the resulting binary compiles `selfhost/krait.kr` again, and the second-generation compiler compiles the same sources.
+- Arrays: the self-hosted compiler accepts `[i32; N]`, `[f32; N]`, `[bf16; N]`, array literals, indexing, and references to those arrays. A literal `N` is from 1 to 255.
+  - A function may declare several `const` parameters and use those names as array lengths or `Tensor` dimensions. The call infers each length from the argument.
+  - A constant index outside a literal length is rejected. A proved build rejects a dynamic index that `requires` or a `for i in 0..N` loop does not show to be in range, with `K0301`.
+  - `pub` on an item is accepted and does not change the emitted C. `examples/at.kr` is the const-generic accessor. `examples/failing_bounds.kr` is the missing bounds proof.
 - Numerics: the self-hosted compiler accepts `f32`, `bf16`, float literals, `for` loops over `0..N`, `to::<f32>()`, and borrowed `Tensor` values with multi-index access. `examples/forbid_nan_scale.kr`, `examples/dot_bf16.kr`, and `examples/matmul_bf16.kr` compile and their `main` functions return 0.
 - Exit criteria: a Krait compiler written in Krait compiles itself, and that compiler can compile the same sources. Release does not ship until this loop works.
-- Bootstrap verification: `scripts/verify-selfhost-bootstrap.sh` runs stage0 → stage1 → stage2 → stage3. Stage 0 is `KRAIT_BIN` when that compiler is already built; otherwise the script builds the Rust host. CI passes the previous static self-hosted release (`v0.1.2`) via `scripts/ci-bootstrap.sh` and does not invoke cargo. Each stage after stage 0 is linked by the self-hosted driver, not by the shell script. The check requires that stage2 and stage3 emit identical C for `selfhost/krait.kr`, then runs stage3 on `examples/add.kr` and `examples/type_error.kr`.
+- Bootstrap verification: `scripts/verify-selfhost-bootstrap.sh` runs stage0 → stage1 → stage2 → stage3. Stage 0 is `KRAIT_BIN` when that compiler is already built; otherwise the script builds the Rust host.
+  - CI passes the previous static self-hosted release (`v0.1.2`) via `scripts/ci-bootstrap.sh` and does not invoke cargo.
+  - Each stage after stage 0 is linked by the self-hosted driver, not by the shell script.
+  - The check requires that stage2 and stage3 emit identical C for `selfhost/krait.kr`, then runs stage3 on `examples/add.kr` and `examples/type_error.kr`.
 - Rust retirement: `crates/` stays until `selfhost/krait.kr` meets the parity checklist in `docs/RETIRING_RUST.md`. After that, the previous static `krait` release binary is the bootstrap compiler.
 
 **Phase 3: autodiff, GPU and release optimization**
+
 - MIR-level reverse-mode autodiff: a tape or graph built from MIR ops, with shape and definedness proofs for backward ops.
 - CUDA PTX and Metal kernel lowering; typed device tensors; vendor-library bindings with contracts.
 - Selective monomorphization for hot kernels in LLVM O3 release builds; optional MLIR for tensor/GPU lowering.
 - Optional translation validation and the Krait-native Tier 2 proof checker.
 - Exit criteria: train a small transformer end to end on CPU and GPU from Krait, with proved shapes and memory safety; release performance compared with Rust/LLVM and PyTorch baselines.
-- Phase 3 implementation notes: reverse-mode scalar gradients are built from MIR; matmul backward shapes are checked with the shape solver; `#[gpu_kernel]` rejects host IO and lowers to NVPTX/PTX and Metal; `DeviceTensor` cannot mix with host `Tensor`; vendor GPU calls appear in the axiom manifest; release O3 emits `*_specialized` clones for `#[specialize]`; the Tier 2 kernel checks explicit proof terms; translation validation checks MIR adds against LLVM; `examples/tiny_transformer.kr` trains on CPU and the GPU path emits PTX/Metal before the same training math. Hosts without an NVIDIA GPU or PyTorch still emit PTX/Metal and record PyTorch as unavailable.
+- Phase 3 implementation notes: reverse-mode scalar gradients are built from MIR; matmul backward shapes are checked with the shape solver.
+  - `#[gpu_kernel]` rejects host IO and lowers to NVPTX/PTX and Metal. `DeviceTensor` cannot mix with host `Tensor`. Vendor GPU calls appear in the axiom manifest.
+  - Release O3 emits `*_specialized` clones for `#[specialize]`. The Tier 2 kernel checks explicit proof terms. Translation validation checks MIR adds against LLVM.
+  - `examples/tiny_transformer.kr` trains on CPU and the GPU path emits PTX/Metal before the same training math. Hosts without an NVIDIA GPU or PyTorch still emit PTX/Metal and record PyTorch as unavailable.
 
 ### 6.2 Locked-in decisions
 

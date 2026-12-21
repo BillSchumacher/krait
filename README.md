@@ -2,7 +2,9 @@
 
 Krait is a verified systems language with machine-learning numerics built in. You write `.kr`. The compiler proves the shapes, the borrows, and the bounds, then hands you a binary.
 
-The Rust compiler in this repository already covers [Phases 1–3](docs/SPEC.md): a decidable shape solver, SMT proofs through Z3 and CVC5, an LLVM backend, SIMD and float modes, `mmap`, proved `cdylib` exports, reverse-mode autodiff, GPU lowering to PTX and Metal, and release monomorphization. The Krait compiler in [`selfhost/krait.kr`](selfhost/krait.kr) now compiles itself and links the C it emits. Rust stays the bootstrap host until that compiler matches it. The checklist is [docs/RETIRING_RUST.md](docs/RETIRING_RUST.md).
+The Rust compiler in this repository already covers [Phases 1–3](docs/SPEC.md): a decidable shape solver, SMT proofs through Z3 and CVC5, an LLVM backend, SIMD and float modes, `mmap`, proved `cdylib` exports, reverse-mode autodiff, GPU lowering to PTX and Metal, and release monomorphization.
+
+The Krait compiler in [`selfhost/krait.kr`](selfhost/krait.kr) now compiles itself and links the C it emits. Rust stays the bootstrap host until that compiler matches it. The checklist is [docs/RETIRING_RUST.md](docs/RETIRING_RUST.md).
 
 ```kr
 fn add(a: i32, b: i32) -> i32
@@ -28,7 +30,9 @@ See [LICENSE](LICENSE). Programs written in Krait are not restricted by this lic
 
 ## Where the ideas come from
 
-Krait keeps the verification goals of Anthropic's Rattle research preview and cites the papers Rattle published, including Rust MIR, Polonius, RustBelt, Iris, Swift generics, CompCert, IEEE 754, and FIPS 180-4. It also cites the SMT, Hoare/Dijkstra, LLVM, numeric-format, `mmap`, autodiff, C11 atomics, GPU ISA, and Go target-name sources that Rattle left out and that this repository uses. The list is [docs/RELATED_WORK.md](docs/RELATED_WORK.md).
+Krait keeps the verification goals of Anthropic's Rattle research preview and cites the papers Rattle published, including Rust MIR, Polonius, RustBelt, Iris, Swift generics, CompCert, IEEE 754, and FIPS 180-4.
+
+It also cites the SMT, Hoare/Dijkstra, LLVM, numeric-format, `mmap`, autodiff, C11 atomics, GPU ISA, and Go target-name sources that Rattle left out and that this repository uses. The list is [docs/RELATED_WORK.md](docs/RELATED_WORK.md).
 
 ## Targets
 
@@ -88,7 +92,13 @@ krait build selfhost/krait.kr --unproved --static -o /tmp/kraitc
 /tmp/kraitc axioms examples/add.kr
 ```
 
-`selfhost/krait.kr` speaks the host commands: `krait check`, `krait build`, `krait test`, and `krait axioms`. It also accepts fixed-length arrays, several `const` parameters, `f32`, `bf16`, `for` loops, and borrowed tensors, as in `examples/array.kr`, `examples/at.kr`, `examples/forbid_nan_scale.kr`, `examples/dot_bf16.kr`, and `examples/matmul_bf16.kr`. `check` prints `ok: <file>` or `K0201 <file>:<line>: <message>`. An index that is not proved in range is `K0301`. `build` prints `built <path>` or `K0201: <message>`. `test` prints `test ok: <file>`. `axioms` prints the JSON manifest. `--json` on `check` prints the same diagnostic object as the host. The driver compiles the Krait runtime in `selfhost/runtime.kr` and links `selfhost/rt_amd64.s` or `selfhost/rt_arm64.s`, so `--runtime` is an optional extra archive rather than a required `libkrait_runtime.a`. `--target` accepts the same Go-style aliases and triples as the host, and any other value is passed through to `clang`. `--static` adds `-static -fuse-ld=lld`. `--dynamic` keeps a shared libc. `--emit-c` writes the C file used for the fixed-point compare. A proved `build` drops an overflow, division, or bounds check whose bounds were discharged, and rejects the rest with `K0302`, `K0303`, or `K0301`. `--unproved` and `--debug` keep those checks as calls to `krait_panic_overflow` or `krait_panic_bounds`. The older `<in.kr> <out.c>` form still compiles.
+`selfhost/krait.kr` speaks the host commands: `krait check`, `krait build`, `krait test`, and `krait axioms`. It also accepts fixed-length arrays, several `const` parameters, `f32`, `bf16`, `for` loops, and borrowed tensors, as in `examples/array.kr`, `examples/at.kr`, `examples/forbid_nan_scale.kr`, `examples/dot_bf16.kr`, and `examples/matmul_bf16.kr`.
+
+`check` prints `ok: <file>` or `K0201 <file>:<line>: <message>`. An index that is not proved in range is `K0301`. `build` prints `built <path>` or `K0201: <message>`. `test` prints `test ok: <file>`. `axioms` prints the JSON manifest. `--json` on `check` prints the same diagnostic object as the host.
+
+The driver compiles the Krait runtime in `selfhost/runtime.kr` and links `selfhost/rt_amd64.s` or `selfhost/rt_arm64.s`, so `--runtime` is an optional extra archive rather than a required `libkrait_runtime.a`. `--target` accepts the same Go-style aliases and triples as the host, and any other value is passed through to `clang`. `--static` adds `-static -fuse-ld=lld`. `--dynamic` keeps a shared libc. `--emit-c` writes the C file used for the fixed-point compare.
+
+A proved `build` drops an overflow, division, or bounds check whose bounds were discharged, and rejects the rest with `K0302`, `K0303`, or `K0301`. `--unproved` and `--debug` keep those checks as calls to `krait_panic_overflow` or `krait_panic_bounds`. The older `<in.kr> <out.c>` form still compiles.
 
 From a release tarball:
 
