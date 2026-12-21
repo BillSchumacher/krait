@@ -146,7 +146,8 @@ fn emit_decl(c: &mut Cc, t: Ty, name: usize) {
 fn finish_index(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str, idx: Ty, known: i32, lo: i32, hi: i32) -> Ty {
     let lt_set: i32 = c.rng_lt_set;
     let lt: usize = c.rng_lt;
-    let mut proved: i32 = range::proved_index(known, lo, hi, c.rng_hi_set, lt_set, lt, inner.sid as i32, range::len_name(c, inner.cg), idx.kind);
+    let lim: i32 = if inner.cg != 0 { 0 } else { inner.sid as i32 };
+    let mut proved: i32 = range::proved_index(known, lo, hi, c.rng_hi_set, lt_set, lt, lim, range::len_name(c, inner.cg), idx.kind);
     if proved == 0 && inner.cg != 0 && known == 1 && lo == 0 && hi == 0 && str_len(idx_c) == 1 && str_byte(idx_c, 0) == 48 {
         proved = 1;
     }
@@ -187,7 +188,7 @@ fn emit_plain(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str) {
         emit_str(&mut c.out, ")");
     } else {
         emit_str(&mut c.out, base_c);
-        if base.is_ref == 0 && inner.kind == 9 && inner.sid != 0 { emit_str(&mut c.out, ".e"); }
+        if base.is_ref == 0 && inner.kind == 9 && inner.sid != 0 && inner.cg == 0 { emit_str(&mut c.out, ".e"); }
     }
     emit_str(&mut c.out, "[");
     emit_str(&mut c.out, idx_c);

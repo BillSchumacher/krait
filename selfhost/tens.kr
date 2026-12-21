@@ -28,10 +28,33 @@ fn emit_elem_ptr(c: &mut Cc, elem: u8) {
     emit_str(&mut c.out, "*");
 }
 
+fn low_slot(mask: u8) -> u8 {
+    let mut m: i32 = mask as i32;
+    let mut low: u8 = 0;
+    if m >= 128 { low = 8; m = m - 128; }
+    if m >= 64 { low = 7; m = m - 64; }
+    if m >= 32 { low = 6; m = m - 32; }
+    if m >= 16 { low = 5; m = m - 16; }
+    if m >= 8 { low = 4; m = m - 8; }
+    if m >= 4 { low = 3; m = m - 4; }
+    if m >= 2 { low = 2; m = m - 2; }
+    if m >= 1 { low = 1; }
+    low
+}
+
+fn slot_name(c: &Cc, slot: u8) -> usize {
+    if slot == 0 || (slot as usize) > c.tab.cg_cnt { return 0; }
+    read_u32(&c.tab.cg_names, c.tab.cg_off + (slot as usize) - 1)
+}
+
 fn emit_dim(c: &mut Cc, sid: usize, dim: usize) {
     let off: usize = ts_off(c, sid) + dim;
     if buf_byte(&c.tab.ts_flag, off) == 0 {
         emit_usize(&mut c.out, read_u32(&c.tab.ts_dim, off));
+        return;
+    }
+    if buf_byte(&c.tab.ts_flag, off) == 2 {
+        emit_ty::emit_cname(c, slot_name(c, low_slot(read_u32(&c.tab.ts_dim, off) as u8)));
         return;
     }
     emit_ty::emit_cname(c, read_u32(&c.tab.ts_dim, off));
@@ -89,6 +112,8 @@ fn check_dim(c: &mut Cc, sid: usize, d: usize) {
     let mut name: usize = 0;
     if buf_byte(&c.tab.ts_flag, off) == 0 {
         len = read_u32(&c.tab.ts_dim, off) as i32;
+    } else if buf_byte(&c.tab.ts_flag, off) == 2 {
+        name = slot_name(c, low_slot(read_u32(&c.tab.ts_dim, off) as u8));
     } else {
         name = read_u32(&c.tab.ts_dim, off);
     }
@@ -332,7 +357,8 @@ fn begin_bind(c: &mut Cc, fid: usize) {
 fn bind_arg(c: &mut Cc, fid: usize, pty: Ty, at: Ty) {
     if pty.kind == 9 && pty.cg != 0 {
         let got: Ty = tab::ty_deref(at);
-        bind_len(c, pty.cg, got.sid as i32);
+        if pty.sid != 0 { bind_mask(c, pty.sid, got.sid as i32); }
+        else { bind_len(c, pty.cg, got.sid as i32); }
         return;
     }
     if pty.kind == 12 {
@@ -359,9 +385,26 @@ fn bind_tensor(c: &mut Cc, fid: usize, pty: Ty, at: Ty) {
     }
 }
 
+fn bind_mask(c: &mut Cc, mask: u8, n: i32) {
+    let mut m: i32 = mask as i32;
+    if m >= 128 { bind_len(c, 8, n); m = m - 128; }
+    if m >= 64 { bind_len(c, 7, n); m = m - 64; }
+    if m >= 32 { bind_len(c, 6, n); m = m - 32; }
+    if m >= 16 { bind_len(c, 5, n); m = m - 16; }
+    if m >= 8 { bind_len(c, 4, n); m = m - 8; }
+    if m >= 4 { bind_len(c, 3, n); m = m - 4; }
+    if m >= 2 { bind_len(c, 2, n); m = m - 2; }
+    if m >= 1 { bind_len(c, 1, n); }
+}
+
 fn bind_dim(c: &mut Cc, coff: usize, p: usize, g: usize) {
     if buf_byte(&c.tab.ts_flag, p) == 0 { return; }
     if buf_byte(&c.tab.ts_flag, g) != 0 { return; }
+    let n0: i32 = read_u32(&c.tab.ts_dim, g) as i32;
+    if buf_byte(&c.tab.ts_flag, p) == 2 {
+        bind_mask(c, read_u32(&c.tab.ts_dim, p) as u8, n0);
+        return;
+    }
     let name: usize = read_u32(&c.tab.ts_dim, p);
     let n: i32 = read_u32(&c.tab.ts_dim, g) as i32;
     let cnt: usize = buf_len(&c.cg_bind) / 4;

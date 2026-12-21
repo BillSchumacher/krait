@@ -404,7 +404,7 @@ fn emit_primary(c: &mut Cc) -> Ty {
         return t;
     }
     if peek(c) == lex::kind_if() { return emit_if(c); }
-    if peek(c) == lex::kind_lbrace() { return emit_block(c); }
+    if peek(c) == lex::kind_lbrace() { return emit_expr_block(c); }
     if peek(c) == lex::kind_lbracket() { return emit_array_lit(c); }
     fail(c);
     bump(c);
@@ -613,9 +613,21 @@ fn emit_let(c: &mut Cc) {
     tens::emit_bind(c, ty, name, init, piece);
     add_local(&mut c.tab, name, ty);
 }
+fn emit_expr_block(c: &mut Cc) -> Ty {
+    let saved_ret: i32 = c.want_ret;
+    c.want_ret = 0;
+    c.blk_expr = 1;
+    let t: Ty = emit_block(c);
+    c.want_ret = saved_ret;
+    c.blk_expr = 0;
+    t
+}
 fn emit_block(c: &mut Cc) -> Ty {
     expect(c, lex::kind_lbrace());
-    emit_str(&mut c.out, "{");
+    let wrap: i32 = c.blk_expr;
+    c.blk_expr = 0;
+    if wrap == 1 { emit_str(&mut c.out, "({"); }
+    else { emit_str(&mut c.out, "{"); }
     emit_nl(&mut c.out);
     let mut tail: Ty = ty_unit();
     while peek(c) != lex::kind_rbrace() && peek(c) != lex::kind_eof() {
@@ -654,7 +666,8 @@ fn emit_block(c: &mut Cc) -> Ty {
         }
     }
     expect(c, lex::kind_rbrace());
-    emit_str(&mut c.out, "}");
+    if wrap == 1 { emit_str(&mut c.out, "})"); }
+    else { emit_str(&mut c.out, "}"); }
     emit_nl(&mut c.out);
     tail
 }
