@@ -37,7 +37,7 @@ $ readelf -d ./krait-app
 
 `<target>` is the Go-style name (`linux-amd64`, `linux-arm64`, `darwin-arm64`).
 
-Push a tag that matches the workspace version, for example `v0.1.0`, to run `.github/workflows/release.yml`. That workflow builds `linux-amd64`, `linux-arm64`, and `darwin-arm64` archives and publishes them with `SHA256SUMS` on the GitHub Release. `workflow_dispatch` builds the same archives without creating a release unless the run is on a `v*` tag.
+Push a tag that matches the workspace version, for example `v0.1.0`, to run `.github/workflows/release.yml`. That workflow builds `linux-amd64`, `linux-arm64`, and `darwin-arm64` archives and publishes them with `SHA256SUMS` on a GitHub Release named `v0.1.0`. GitHub generates the release notes from the commits since the previous tag. `workflow_dispatch` builds the same archives without creating a release unless the run is on a `v*` tag.
 
 ## Bootstrap chain
 
