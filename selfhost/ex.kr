@@ -57,7 +57,7 @@ fn cmp_ty(c: &mut Cc, a: Ty, b: Ty) {
     check(c, a, b);
 }
 fn fit(c: &mut Cc, want: Ty, got: Ty) {
-    if want.kind == 14 && got.kind == 10 && c.flt == 1 { return; }
+    if tab::floaty(want) && got.kind == 10 && c.flt == 1 { return; }
     check(c, want, got);
 }
 fn emit_or(c: &mut Cc) -> Ty {
@@ -147,11 +147,11 @@ fn fold_bin(c: &mut Cc, lhs_ty: Ty, op: i32, tok: usize, add: i32) -> Ty {
     let rhi: i32 = c.rng_hi;
     c.out = buf_new();
     if tab::floaty(lhs_ty) && tab::floaty(rhs_ty) {
-        if lhs_ty.kind == 14 || rhs_ty.kind == 14 { lhs_ty = tab::ty_f64(); }
+        if tab::widef(lhs_ty) && tab::widef(rhs_ty) && (lhs_ty.kind == 14 || rhs_ty.kind == 14) { lhs_ty = tab::ty_f64(); }
     } else {
         check(c, lhs_ty, rhs_ty);
     }
-    ovf::emit_binop(c, lhs, rhs, lhs_ty, op, tok, kkn, klo, khi, rkn, rlo, rhi);
+    ovf::emit_binop(c, lhs, rhs, lhs_ty, rhs_ty, op, tok, kkn, klo, khi, rkn, rlo, rhi);
     lhs_ty
 }
 fn finish_prefix(c: &mut Cc, prefix: Buf) {
@@ -241,8 +241,7 @@ fn emit_to(c: &mut Cc, base: Ty) -> Ty {
     expect(c, lex::kind_lparen());
     expect(c, lex::kind_rparen());
     let piece: str = buf_str(&c.out);
-    if to.kind != 10 { fail(c); }
-    tens::emit_to_f32(c, base, piece)
+    return tens::emit_to(c, base, to, piece);
 }
 fn emit_field(c: &mut Cc, base: Ty) -> Ty {
     c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
@@ -620,7 +619,7 @@ fn emit_let(c: &mut Cc) {
     let ty: Ty = if annot.kind != 0 { annot } else { init };
     arr::emit_decl(c, ty, name);
     emit_str(&mut c.out, " = ");
-    emit_str(&mut c.out, piece);
+    tens::emit_init(c, ty, init, piece);
     emit_str(&mut c.out, ";");
     emit_nl(&mut c.out);
     add_local(&mut c.tab, name, ty);

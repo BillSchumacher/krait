@@ -76,10 +76,7 @@ fn push_ty(out: &mut Buf, c: &Cc, t: Ty) {
             emit_str(out, "mut ");
         }
     }
-    if t.kind == 1 { emit_str(out, "i32"); }
-    else if t.kind == 2 { emit_str(out, "bool"); }
-    else if t.kind == 3 { emit_str(out, "usize"); }
-    else if t.kind == 4 { emit_str(out, "u8"); }
+    if t.kind == 2 { emit_str(out, "bool"); }
     else if t.kind == 5 { emit_str(out, "str"); }
     else if t.kind == 6 { emit_str(out, "Buf"); }
     else if t.kind == 7 { emit_str(out, "()"); }
@@ -92,11 +89,28 @@ fn push_ty(out: &mut Buf, c: &Cc, t: Ty) {
         else { emit_usize(out, t.sid as usize); }
         emit_str(out, "]");
     }
-    else if t.kind == 10 { emit_str(out, "f32"); }
-    else if t.kind == 11 { emit_str(out, "bf16"); }
     else if t.kind == 12 { emit_str(out, "Tensor"); }
     else if t.kind == 13 { push_enum(out, c, t.sid as usize); }
-    else if t.kind == 14 { emit_str(out, "f64"); }
+    else { push_scalar(out, t.kind); }
+}
+
+fn push_scalar(out: &mut Buf, kind: u8) {
+    if kind == 1 { emit_str(out, "i32"); }
+    else if kind == 3 { emit_str(out, "usize"); }
+    else if kind == 4 { emit_str(out, "u8"); }
+    else if kind == 10 { emit_str(out, "f32"); }
+    else if kind == 11 { emit_str(out, "bf16"); }
+    else if kind == 14 { emit_str(out, "f64"); }
+    else if kind == 15 { emit_str(out, "i64"); }
+    else if kind == 16 { emit_str(out, "u64"); }
+    else if kind == 17 { emit_str(out, "i8"); }
+    else if kind == 18 { emit_str(out, "i16"); }
+    else if kind == 19 { emit_str(out, "u16"); }
+    else if kind == 20 { emit_str(out, "u32"); }
+    else if kind == 21 { emit_str(out, "isize"); }
+    else if kind == 22 { emit_str(out, "f16"); }
+    else if kind == 23 { emit_str(out, "fp8_e4m3"); }
+    else if kind == 24 { emit_str(out, "fp8_e5m2"); }
     else { emit_str(out, "<error>"); }
 }
 

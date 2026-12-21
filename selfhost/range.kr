@@ -20,7 +20,7 @@ fn clear_bounds(c: &mut Cc) {
 
 fn proved_index(known: i32, lo: i32, hi: i32, hi_set: i32, lt_set: i32, lt: usize, len: i32, bound_name: usize, idx_kind: u8) -> i32 {
     let mut nonneg: i32 = 0;
-    if idx_kind == 3 || idx_kind == 4 { nonneg = 1; }
+    if idx_kind == 3 || idx_kind == 4 || idx_kind == 16 || idx_kind == 19 || idx_kind == 20 { nonneg = 1; }
     if known == 1 && lo >= 0 { nonneg = 1; }
     if nonneg == 0 { return 0; }
     if hi_set == 1 && len > 0 && hi < len { return 1; }
@@ -316,6 +316,9 @@ fn lit_val(c: &Cc, tok: usize) -> i32 {
 fn discharge(c: &mut Cc, op: i32, kind: u8, kkn: i32, klo: i32, khi: i32, rkn: i32, rlo: i32, rhi: i32) -> i32 {
     let mut lim: i32 = 2147483647;
     if kind == 4 { lim = 255; }
+    if kind == 17 { lim = 127; }
+    if kind == 18 { lim = 32767; }
+    if kind == 19 { lim = 65535; }
     if kkn == 0 || rkn == 0 || klo < 0 || khi < 0 || rlo < 0 || rhi < 0 || klo > khi || rlo > rhi || khi > lim || rhi > lim {
         c.rng_known = 0;
         c.rng_hi_set = 0;
@@ -347,7 +350,7 @@ fn discharge_add(c: &mut Cc, lo1: i32, hi1: i32, lo2: i32, hi2: i32, lim: i32) -
 }
 
 fn discharge_sub(c: &mut Cc, lo1: i32, hi1: i32, lo2: i32, hi2: i32, kind: u8) -> i32 {
-    if kind != 1 && lo1 < hi2 {
+    if tab::ty_signed(kind) == false && lo1 < hi2 {
         c.rng_known = 0;
         c.rng_hi_set = 0;
         return 0;

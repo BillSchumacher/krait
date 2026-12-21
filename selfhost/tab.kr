@@ -27,8 +27,26 @@ fn ty_f32() -> Ty { Ty { kind: 10, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 
 fn ty_bf16() -> Ty { Ty { kind: 11, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
 fn ty_enum(sid: u8) -> Ty { Ty { kind: 13, is_ref: 0, is_mut: 0, sid: sid, elem: 0, cg: 0 } }
 fn ty_f64() -> Ty { Ty { kind: 14, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
+fn ty_i64() -> Ty { Ty { kind: 15, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
+fn ty_u64() -> Ty { Ty { kind: 16, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
+fn ty_i8() -> Ty { Ty { kind: 17, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
+fn ty_i16() -> Ty { Ty { kind: 18, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
+fn ty_u16() -> Ty { Ty { kind: 19, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
+fn ty_u32() -> Ty { Ty { kind: 20, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
+fn ty_isize() -> Ty { Ty { kind: 21, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
+fn ty_f16() -> Ty { Ty { kind: 22, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
+fn ty_fp8e4() -> Ty { Ty { kind: 23, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
+fn ty_fp8e5() -> Ty { Ty { kind: 24, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
 
 fn floaty(t: Ty) -> bool {
+    t.is_ref == 0 && (t.kind == 10 || t.kind == 11 || t.kind == 14 || t.kind == 22 || t.kind == 23 || t.kind == 24)
+}
+
+fn reduced(t: Ty) -> bool {
+    t.is_ref == 0 && (t.kind == 11 || t.kind == 22 || t.kind == 23 || t.kind == 24)
+}
+
+fn widef(t: Ty) -> bool {
     t.is_ref == 0 && (t.kind == 10 || t.kind == 14)
 }
 
@@ -45,7 +63,13 @@ fn ty_eq(a: Ty, b: Ty) -> bool {
 }
 
 fn ty_int(t: Ty) -> bool {
-    t.is_ref == 0 && (t.kind == 1 || t.kind == 3 || t.kind == 4)
+    if t.is_ref == 1 { return false; }
+    if t.kind == 1 || t.kind == 3 || t.kind == 4 { return true; }
+    t.kind >= 15 && t.kind <= 21
+}
+
+fn ty_signed(kind: u8) -> bool {
+    kind == 1 || kind == 15 || kind == 17 || kind == 18 || kind == 21
 }
 
 fn ty_compat(a: Ty, b: Ty) -> bool {

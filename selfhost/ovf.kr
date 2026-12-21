@@ -32,9 +32,18 @@ fn emit_helpers(c: &mut Cc) {
     line(c, "static unsigned char krait_mul_u8(unsigned char a, unsigned char b) { unsigned s = (unsigned)a * (unsigned)b; if (s > 255u) krait_panic_overflow(); return (unsigned char)s; }");
     line(c, "static unsigned char krait_div_u8(unsigned char a, unsigned char b) { if (b == 0) krait_panic_overflow(); return (unsigned char)(a / b); }");
     line(c, "static unsigned char krait_rem_u8(unsigned char a, unsigned char b) { if (b == 0) krait_panic_overflow(); return (unsigned char)(a % b); }");
+    line(c, "static long long krait_add_i64(long long a, long long b) { if ((b > 0 && a > 9223372036854775807LL - b) || (b < 0 && a < (-9223372036854775807LL - 1) - b)) krait_panic_overflow(); return a + b; }");
+    line(c, "static long long krait_sub_i64(long long a, long long b) { if ((b < 0 && a > 9223372036854775807LL + b) || (b > 0 && a < (-9223372036854775807LL - 1) + b)) krait_panic_overflow(); return a - b; }");
+    line(c, "static long long krait_mul_i64(long long a, long long b) { if (a > 0 && b > 0 && a > 9223372036854775807LL / b) krait_panic_overflow(); return a * b; }");
+    line(c, "static long long krait_div_i64(long long a, long long b) { if (b == 0 || (a == (-9223372036854775807LL - 1) && b == -1)) krait_panic_overflow(); return a / b; }");
+    line(c, "static long long krait_rem_i64(long long a, long long b) { if (b == 0 || (a == (-9223372036854775807LL - 1) && b == -1)) krait_panic_overflow(); return a % b; }");
 }
 
-fn emit_binop(c: &mut Cc, lhs: str, rhs: str, ty: Ty, op: i32, tok: usize, kkn: i32, klo: i32, khi: i32, rkn: i32, rlo: i32, rhi: i32) {
+fn emit_binop(c: &mut Cc, lhs: str, rhs: str, ty: Ty, rhs_ty: Ty, op: i32, tok: usize, kkn: i32, klo: i32, khi: i32, rkn: i32, rlo: i32, rhi: i32) {
+    if tab::reduced(ty) {
+        emit_reduced(c, lhs, rhs, ty, rhs_ty, op);
+        return;
+    }
     let kind: u8 = ty.kind;
     let intop: i32 = is_int(ty);
     let mut discharged: i32 = 0;
@@ -60,8 +69,47 @@ fn emit_binop(c: &mut Cc, lhs: str, rhs: str, ty: Ty, op: i32, tok: usize, kkn: 
 }
 
 fn is_int(ty: Ty) -> i32 {
-    if ty.is_ref == 0 && (ty.kind == 1 || ty.kind == 3 || ty.kind == 4) { return 1; }
+    if tab::ty_int(ty) { return 1; }
     0
+}
+
+fn emit_reduced(c: &mut Cc, lhs: str, rhs: str, ty: Ty, rhs_ty: Ty, op: i32) {
+    c.rng_known = 0;
+    c.rng_hi_set = 0;
+    c.rng_lt_set = 0;
+    emit_str(&mut c.out, tens_to_bits(ty.kind));
+    emit_str(&mut c.out, "(");
+    emit_wide(c, lhs, ty);
+    emit_str(&mut c.out, " ");
+    emit_str(&mut c.out, op_text(op));
+    emit_str(&mut c.out, " ");
+    emit_wide(c, rhs, rhs_ty);
+    emit_str(&mut c.out, "))");
+}
+
+fn emit_wide(c: &mut Cc, piece: str, ty: Ty) {
+    if tab::reduced(ty) {
+        emit_str(&mut c.out, tens_from_bits(ty.kind));
+        emit_str(&mut c.out, "(");
+        emit_str(&mut c.out, piece);
+        emit_str(&mut c.out, ")");
+        return;
+    }
+    emit_str(&mut c.out, piece);
+}
+
+fn tens_from_bits(kind: u8) -> str {
+    if kind == 22 { return "krait_f16_to_f32"; }
+    if kind == 23 { return "krait_fp8e4_to_f32"; }
+    if kind == 24 { return "krait_fp8e5_to_f32"; }
+    "krait_bf16_to_f32"
+}
+
+fn tens_to_bits(kind: u8) -> str {
+    if kind == 22 { return "krait_f32_to_f16"; }
+    if kind == 23 { return "krait_f32_to_fp8e4"; }
+    if kind == 24 { return "krait_f32_to_fp8e5"; }
+    "krait_f32_to_bf16"
 }
 
 fn emit_call(c: &mut Cc, lhs: str, rhs: str, kind: u8, op: i32) {
@@ -100,6 +148,20 @@ fn helper(kind: u8, op: i32) -> str {
         if op == 2 { return "krait_mul_u8"; }
         if op == 3 { return "krait_div_u8"; }
         return "krait_rem_u8";
+    }
+    if kind == 15 || kind == 21 {
+        if op == 0 { return "krait_add_i64"; }
+        if op == 1 { return "krait_sub_i64"; }
+        if op == 2 { return "krait_mul_i64"; }
+        if op == 3 { return "krait_div_i64"; }
+        return "krait_rem_i64";
+    }
+    if kind == 16 {
+        if op == 0 { return "krait_add_u64"; }
+        if op == 1 { return "krait_sub_u64"; }
+        if op == 2 { return "krait_mul_u64"; }
+        if op == 3 { return "krait_div_u64"; }
+        return "krait_rem_u64";
     }
     if op == 0 { return "krait_add_i32"; }
     if op == 1 { return "krait_sub_i32"; }
