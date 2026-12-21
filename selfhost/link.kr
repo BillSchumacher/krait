@@ -68,6 +68,7 @@ fn link_c(c_path: str, bin_path: str, target: str, static_link: i32, runtime: st
     }
     if static_link != 0 {
         push_arg(&mut args, "-static");
+        push_arg(&mut args, "-fuse-ld=lld");
     }
     push_arg(&mut args, c_path);
     if str_len(runtime) != 0 {
