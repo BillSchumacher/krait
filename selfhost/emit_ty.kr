@@ -9,9 +9,16 @@ use util::read_u32;
 use util::emit_str;
 use util::emit_nl;
 use util::emit_byte;
+use util::emit_usize;
 use util::sanitize_name;
 
 fn emit_ty(c: &mut Cc, t: Ty) {
+    if t.is_ref == 1 && t.kind == 9 {
+        emit_str(&mut c.out, "int (*)[");
+        emit_usize(&mut c.out, t.sid as usize);
+        emit_str(&mut c.out, "]");
+        return;
+    }
     if t.is_ref == 1 {
         if t.kind == 6 || t.kind == 5 { emit_str(&mut c.out, "void**"); }
         else if t.kind == 8 { emit_sname(c, t.sid); emit_str(&mut c.out, "*"); }

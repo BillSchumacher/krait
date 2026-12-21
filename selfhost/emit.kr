@@ -1,4 +1,6 @@
 // Check and emit C for the self-host subset.
+mod arr;
+mod bname;
 mod cx;
 mod diag;
 mod emit_ty;
@@ -232,6 +234,8 @@ fn emit_postfix(c: &mut Cc) -> Ty {
             t = emit_call_after(c, t);
         } else if eat(c, lex::kind_dot()) {
             t = emit_field(c, t);
+        } else if peek(c) == lex::kind_lbracket() {
+            t = emit_index(c, t);
         } else {
             going = 0;
         }
@@ -288,42 +292,37 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
     get_ty(&c.tab.fn_ret, fid)
 }
 
-fn emit_builtin_name(c: &mut Cc, name: usize) {
-    if tab::name_eq_lit(&c.tab, name, "arg_count") { emit_str(&mut c.out, "krait_arg_count"); }
-    else if tab::name_eq_lit(&c.tab, name, "arg") { emit_str(&mut c.out, "krait_arg"); }
-    else if tab::name_eq_lit(&c.tab, name, "str_len") { emit_str(&mut c.out, "krait_str_len"); }
-    else if tab::name_eq_lit(&c.tab, name, "str_byte") { emit_str(&mut c.out, "krait_str_byte"); }
-    else if tab::name_eq_lit(&c.tab, name, "read_file") { emit_str(&mut c.out, "krait_read_file"); }
-    else if tab::name_eq_lit(&c.tab, name, "write_file") { emit_str(&mut c.out, "krait_write_file"); }
-    else if tab::name_eq_lit(&c.tab, name, "print_i32") { emit_str(&mut c.out, "krait_print_i32"); }
-    else if tab::name_eq_lit(&c.tab, name, "print_str") { emit_str(&mut c.out, "krait_print_str"); }
-    else if tab::name_eq_lit(&c.tab, name, "eprint_str") { emit_str(&mut c.out, "krait_eprint_str"); }
-    else if tab::name_eq_lit(&c.tab, name, "file_ok") { emit_str(&mut c.out, "krait_file_ok"); }
-    else if tab::name_eq_lit(&c.tab, name, "buf_new") { emit_str(&mut c.out, "krait_buf_new"); }
-    else if tab::name_eq_lit(&c.tab, name, "buf_push") { emit_str(&mut c.out, "krait_buf_push"); }
-    else if tab::name_eq_lit(&c.tab, name, "buf_len") { emit_str(&mut c.out, "krait_buf_len"); }
-    else if tab::name_eq_lit(&c.tab, name, "buf_byte") { emit_str(&mut c.out, "krait_buf_byte"); }
-    else if tab::name_eq_lit(&c.tab, name, "buf_str") { emit_str(&mut c.out, "krait_buf_str"); }
-    else if tab::name_eq_lit(&c.tab, name, "exec") { emit_str(&mut c.out, "krait_exec"); }
-    else { emit_low_name(c, name); }
+fn emit_array_lit(c: &mut Cc) -> Ty {
+    expect(c, lex::kind_lbracket());
+    emit_str(&mut c.out, "{");
+    let mut n: i32 = 0;
+    let mut going: i32 = 1;
+    while going == 1 && peek(c) != lex::kind_rbracket() && peek(c) != lex::kind_eof() {
+        if n > 0 { emit_str(&mut c.out, ", "); }
+        let t: Ty = emit_expr(c);
+        if t.kind != 1 { fail(c); }
+        n = n + 1;
+        if eat(c, lex::kind_comma()) == false { going = 0; }
+    }
+    expect(c, lex::kind_rbracket());
+    emit_str(&mut c.out, "}");
+    let ty: Ty = arr::ty_i32_array(n);
+    if ty.kind == 0 { fail(c); }
+    ty
 }
 
-fn emit_low_name(c: &mut Cc, name: usize) {
-    if tab::name_eq_lit(&c.tab, name, "as_addr") { emit_str(&mut c.out, "(unsigned long)"); }
-    else if tab::name_eq_lit(&c.tab, name, "str_from_addr") { emit_str(&mut c.out, "(void*)"); }
-    else if tab::name_eq_lit(&c.tab, name, "buf_from_addr") { emit_str(&mut c.out, "(void*)"); }
-    else if tab::name_eq_lit(&c.tab, name, "anchor") { emit_str(&mut c.out, "krait_anchor"); }
-    else if tab::name_eq_lit(&c.tab, name, "mem_load_u8") { emit_str(&mut c.out, "krait_mem_load_u8"); }
-    else if tab::name_eq_lit(&c.tab, name, "mem_store_u8") { emit_str(&mut c.out, "krait_mem_store_u8"); }
-    else if tab::name_eq_lit(&c.tab, name, "mem_load_usize") { emit_str(&mut c.out, "krait_mem_load_usize"); }
-    else if tab::name_eq_lit(&c.tab, name, "mem_store_usize") { emit_str(&mut c.out, "krait_mem_store_usize"); }
-    else if tab::name_eq_lit(&c.tab, name, "sys_mmap") { emit_str(&mut c.out, "krait_sys_mmap"); }
-    else if tab::name_eq_lit(&c.tab, name, "sys_read") { emit_str(&mut c.out, "krait_sys_read"); }
-    else if tab::name_eq_lit(&c.tab, name, "sys_write") { emit_str(&mut c.out, "krait_sys_write"); }
-    else if tab::name_eq_lit(&c.tab, name, "sys_open") { emit_str(&mut c.out, "krait_sys_open"); }
-    else if tab::name_eq_lit(&c.tab, name, "sys_close") { emit_str(&mut c.out, "krait_sys_close"); }
-    else if tab::name_eq_lit(&c.tab, name, "sys_spawn") { emit_str(&mut c.out, "krait_sys_spawn"); }
-    else { emit_cname(c, name); }
+fn emit_index(c: &mut Cc, base: Ty) -> Ty {
+    let inner: Ty = ty_deref(base);
+    expect(c, lex::kind_lbracket());
+    let base_c: str = buf_str(&c.out);
+    c.out = buf_new();
+    let idx: Ty = emit_expr(c);
+    let known: i32 = c.rng_known;
+    let lo: i32 = c.rng_lo;
+    let hi: i32 = c.rng_hi;
+    let idx_c: str = buf_str(&c.out);
+    expect(c, lex::kind_rbracket());
+    arr::finish_index(c, base, inner, base_c, idx_c, idx, known, lo, hi)
 }
 
 fn emit_str_lit(c: &mut Cc, i: usize) {
@@ -399,6 +398,7 @@ fn emit_primary(c: &mut Cc) -> Ty {
     }
     if peek(c) == lex::kind_if() { return emit_if(c); }
     if peek(c) == lex::kind_lbrace() { return emit_block(c); }
+    if peek(c) == lex::kind_lbracket() { return emit_array_lit(c); }
     fail(c);
     bump(c);
     ty_err()
@@ -418,7 +418,7 @@ fn emit_ident_primary(c: &mut Cc) -> Ty {
     c.last_fn = name;
     c.last_is_fn = 1;
     if is_builtin(&c.tab, name) {
-        emit_builtin_name(c, name);
+        bname::emit_builtin_name(c, name);
         return builtin_ret(&c.tab, name);
     }
     let fid: usize = lookup_fn(&c.tab, name);
@@ -601,9 +601,7 @@ fn emit_let(c: &mut Cc) {
         c.tab.diag_at_set = 0;
     }
     let ty: Ty = if annot.kind != 0 { annot } else { init };
-    emit_ty(c, ty);
-    emit_str(&mut c.out, " ");
-    emit_cname(c, name);
+    arr::emit_decl(c, ty, name);
     emit_str(&mut c.out, " = ");
     emit_str(&mut c.out, piece);
     emit_str(&mut c.out, ";");
@@ -702,10 +700,8 @@ fn emit_fn(c: &mut Cc) {
         expect(c, lex::kind_ident());
         expect(c, lex::kind_colon());
         let pty: Ty = parse_type(c);
-        emit_ty(c, pty);
-        emit_str(&mut c.out, " ");
         let pn: usize = intern_tok(c, pi);
-        emit_cname(c, pn);
+        arr::emit_decl(c, pty, pn);
         add_local(&mut c.tab, pn, pty);
         k = k + 1;
         if eat(c, lex::kind_comma()) == false { going = 0; }

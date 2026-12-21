@@ -1,0 +1,46 @@
+// Runtime builtin names emitted into C.
+mod cx;
+mod emit_ty;
+mod tab;
+mod util;
+use cx::Cc;
+use emit_ty::emit_cname;
+use util::emit_str;
+
+fn emit_builtin_name(c: &mut Cc, name: usize) {
+    if tab::name_eq_lit(&c.tab, name, "arg_count") { emit_str(&mut c.out, "krait_arg_count"); }
+    else if tab::name_eq_lit(&c.tab, name, "arg") { emit_str(&mut c.out, "krait_arg"); }
+    else if tab::name_eq_lit(&c.tab, name, "str_len") { emit_str(&mut c.out, "krait_str_len"); }
+    else if tab::name_eq_lit(&c.tab, name, "str_byte") { emit_str(&mut c.out, "krait_str_byte"); }
+    else if tab::name_eq_lit(&c.tab, name, "read_file") { emit_str(&mut c.out, "krait_read_file"); }
+    else if tab::name_eq_lit(&c.tab, name, "write_file") { emit_str(&mut c.out, "krait_write_file"); }
+    else if tab::name_eq_lit(&c.tab, name, "print_i32") { emit_str(&mut c.out, "krait_print_i32"); }
+    else if tab::name_eq_lit(&c.tab, name, "print_str") { emit_str(&mut c.out, "krait_print_str"); }
+    else if tab::name_eq_lit(&c.tab, name, "eprint_str") { emit_str(&mut c.out, "krait_eprint_str"); }
+    else if tab::name_eq_lit(&c.tab, name, "file_ok") { emit_str(&mut c.out, "krait_file_ok"); }
+    else if tab::name_eq_lit(&c.tab, name, "buf_new") { emit_str(&mut c.out, "krait_buf_new"); }
+    else if tab::name_eq_lit(&c.tab, name, "buf_push") { emit_str(&mut c.out, "krait_buf_push"); }
+    else if tab::name_eq_lit(&c.tab, name, "buf_len") { emit_str(&mut c.out, "krait_buf_len"); }
+    else if tab::name_eq_lit(&c.tab, name, "buf_byte") { emit_str(&mut c.out, "krait_buf_byte"); }
+    else if tab::name_eq_lit(&c.tab, name, "buf_str") { emit_str(&mut c.out, "krait_buf_str"); }
+    else if tab::name_eq_lit(&c.tab, name, "exec") { emit_str(&mut c.out, "krait_exec"); }
+    else { emit_low_name(c, name); }
+}
+
+fn emit_low_name(c: &mut Cc, name: usize) {
+    if tab::name_eq_lit(&c.tab, name, "as_addr") { emit_str(&mut c.out, "(unsigned long)"); }
+    else if tab::name_eq_lit(&c.tab, name, "str_from_addr") { emit_str(&mut c.out, "(void*)"); }
+    else if tab::name_eq_lit(&c.tab, name, "buf_from_addr") { emit_str(&mut c.out, "(void*)"); }
+    else if tab::name_eq_lit(&c.tab, name, "anchor") { emit_str(&mut c.out, "krait_anchor"); }
+    else if tab::name_eq_lit(&c.tab, name, "mem_load_u8") { emit_str(&mut c.out, "krait_mem_load_u8"); }
+    else if tab::name_eq_lit(&c.tab, name, "mem_store_u8") { emit_str(&mut c.out, "krait_mem_store_u8"); }
+    else if tab::name_eq_lit(&c.tab, name, "mem_load_usize") { emit_str(&mut c.out, "krait_mem_load_usize"); }
+    else if tab::name_eq_lit(&c.tab, name, "mem_store_usize") { emit_str(&mut c.out, "krait_mem_store_usize"); }
+    else if tab::name_eq_lit(&c.tab, name, "sys_mmap") { emit_str(&mut c.out, "krait_sys_mmap"); }
+    else if tab::name_eq_lit(&c.tab, name, "sys_read") { emit_str(&mut c.out, "krait_sys_read"); }
+    else if tab::name_eq_lit(&c.tab, name, "sys_write") { emit_str(&mut c.out, "krait_sys_write"); }
+    else if tab::name_eq_lit(&c.tab, name, "sys_open") { emit_str(&mut c.out, "krait_sys_open"); }
+    else if tab::name_eq_lit(&c.tab, name, "sys_close") { emit_str(&mut c.out, "krait_sys_close"); }
+    else if tab::name_eq_lit(&c.tab, name, "sys_spawn") { emit_str(&mut c.out, "krait_sys_spawn"); }
+    else { emit_cname(c, name); }
+}
