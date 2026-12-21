@@ -1,6 +1,8 @@
 // Check and emit C for the self-host subset.
 mod arr;
 mod bname;
+mod lit;
+mod tens;
 mod cx;
 mod diag;
 mod emit_ty;
@@ -22,8 +24,6 @@ use cx::intern_tok;
 use cx::qualify;
 use cx::parse_type;
 use cx::load_tokens;
-use cx::tok_start;
-use cx::tok_len;
 use tab::Ty;
 use tab::ty_err;
 use tab::ty_i32;
@@ -47,8 +47,6 @@ use util::emit_str;
 use util::emit_nl;
 use util::emit_byte;
 use util::emit_usize;
-use util::sibling_path;
-
 fn fail(c: &mut Cc) { c.tab.err = 1; }
 
 fn check(c: &mut Cc, a: Ty, b: Ty) {
@@ -58,22 +56,6 @@ fn check(c: &mut Cc, a: Ty, b: Ty) {
 fn emit_preamble(c: &mut Cc) {
     emit_ty::emit_preamble(c);
     ovf::emit_helpers(c);
-}
-
-fn emit_tok(c: &mut Cc, i: usize) {
-    let start: usize = tok_start(c, i);
-    let n: usize = tok_len(c, i);
-    let mut k: usize = 0;
-    while k < n {
-        emit_byte(&mut c.out, str_byte(c.src, start + k));
-        k = k + 1;
-    }
-}
-
-fn resolve_val(c: &mut Cc, raw: usize) -> usize {
-    if lookup_local(&c.tab, raw).kind != 0 { return raw; }
-    if is_builtin(&c.tab, raw) { return raw; }
-    qualify(c, raw)
 }
 
 fn emit_or(c: &mut Cc) -> Ty {
@@ -233,7 +215,7 @@ fn emit_postfix(c: &mut Cc) -> Ty {
         if peek(c) == lex::kind_lparen() {
             t = emit_call_after(c, t);
         } else if eat(c, lex::kind_dot()) {
-            t = emit_field(c, t);
+            t = emit_dot(c, t);
         } else if peek(c) == lex::kind_lbracket() {
             t = emit_index(c, t);
         } else {
@@ -241,6 +223,29 @@ fn emit_postfix(c: &mut Cc) -> Ty {
         }
     }
     t
+}
+
+fn emit_dot(c: &mut Cc, base: Ty) -> Ty {
+    if peek(c) == lex::kind_ident() {
+        let id: usize = intern_tok(c, c.i);
+        if tab::name_eq_lit(&c.tab, id, "to") {
+            return emit_to(c, base);
+        }
+    }
+    emit_field(c, base)
+}
+
+fn emit_to(c: &mut Cc, base: Ty) -> Ty {
+    bump(c);
+    expect(c, lex::kind_coloncolon());
+    expect(c, lex::kind_lt());
+    let to: Ty = parse_type(c);
+    expect(c, lex::kind_gt());
+    expect(c, lex::kind_lparen());
+    expect(c, lex::kind_rparen());
+    let piece: str = buf_str(&c.out);
+    if to.kind != 10 { fail(c); }
+    tens::emit_to_f32(c, base, piece)
 }
 
 fn emit_field(c: &mut Cc, base: Ty) -> Ty {
@@ -252,7 +257,7 @@ fn emit_field(c: &mut Cc, base: Ty) -> Ty {
     if b.kind != 8 { fail(c); return ty_err(); }
     if base.is_ref == 1 { emit_str(&mut c.out, "->"); }
     else { emit_str(&mut c.out, "."); }
-    emit_tok(c, i);
+    lit::emit_tok(c, i);
     let ft: Ty = field_ty(&c.tab, b.sid as usize, fname);
     if ft.kind == 0 { fail(c); }
     c.rng_known = 0;
@@ -265,8 +270,8 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
     let callee_name: usize = c.last_fn;
     expect(c, lex::kind_lparen());
     emit_str(&mut c.out, "(");
-    c.cg_infer = 0;
     let fid: usize = lookup_fn(&c.tab, callee_name);
+    tens::begin_bind(c, fid);
     let mut argc: u8 = 0;
     let mut going: i32 = 1;
     while going == 1 && peek(c) != lex::kind_rparen() && peek(c) != lex::kind_eof() {
@@ -276,9 +281,9 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
             let off0: usize = read_u32(&c.tab.fn_poff, fid);
             if (argc as usize) < buf_byte(&c.tab.fn_arity, fid) as usize {
                 let pty0: Ty = get_ty(&c.tab.fn_ptys, off0 + argc as usize);
-                if pty0.kind == 9 && pty0.sid == 0 && pty0.is_ref == 1 {
+                if pty0.kind == 9 && pty0.cg != 0 && pty0.is_ref == 1 {
                     generic = 1;
-                    emit_str(&mut c.out, "(int*)(");
+                    arr::emit_cast_open(c, tab::arr_elem(pty0));
                 }
             }
         }
@@ -289,25 +294,15 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
             if (argc as usize) < buf_byte(&c.tab.fn_arity, fid) as usize {
                 let pty: Ty = get_ty(&c.tab.fn_ptys, off + argc as usize);
                 check(c, at, pty);
-                c.cg_infer = arr::infer_len(c.cg_infer, at, pty);
+                tens::bind_arg(c, fid, pty, at);
             }
         }
         argc = argc + 1;
         if eat(c, lex::kind_comma()) == false { going = 0; }
     }
     expect(c, lex::kind_rparen());
-    if fid < buf_len(&c.tab.fn_cg) {
-        let cg: usize = read_u32(&c.tab.fn_cg, fid);
-        if cg != 0 {
-            if c.cg_infer < 1 { fail(c); }
-            if argc > 0 { emit_str(&mut c.out, ", "); }
-            let mut n: i32 = c.cg_infer;
-            if n < 1 { n = 0; }
-            emit_usize(&mut c.out, n as usize);
-        }
-    }
+    tens::emit_binds(c, argc);
     emit_str(&mut c.out, ")");
-    c.cg_infer = 0;
     c.last_is_fn = 0;
     c.rng_known = 0;
     if is_builtin(&c.tab, callee_name) {
@@ -322,17 +317,19 @@ fn emit_array_lit(c: &mut Cc) -> Ty {
     expect(c, lex::kind_lbracket());
     emit_str(&mut c.out, "{");
     let mut n: i32 = 0;
+    let mut elem: u8 = 1;
     let mut going: i32 = 1;
     while going == 1 && peek(c) != lex::kind_rbracket() && peek(c) != lex::kind_eof() {
         if n > 0 { emit_str(&mut c.out, ", "); }
         let t: Ty = emit_expr(c);
-        if t.kind != 1 { fail(c); }
+        if n == 0 { elem = t.kind; }
+        if t.kind != elem || (elem != 1 && elem != 10 && elem != 11) { fail(c); }
         n = n + 1;
         if eat(c, lex::kind_comma()) == false { going = 0; }
     }
     expect(c, lex::kind_rbracket());
     emit_str(&mut c.out, "}");
-    let ty: Ty = arr::ty_i32_array(n);
+    let ty: Ty = arr::ty_array(n, elem);
     if ty.kind == 0 { fail(c); }
     ty
 }
@@ -346,54 +343,31 @@ fn emit_index(c: &mut Cc, base: Ty) -> Ty {
     let known: i32 = c.rng_known;
     let lo: i32 = c.rng_lo;
     let hi: i32 = c.rng_hi;
-    let idx_c: str = buf_str(&c.out);
+    let i0: str = buf_str(&c.out);
+    if inner.kind == 12 {
+        return emit_tensor_index(c, inner, base_c, i0, idx);
+    }
     expect(c, lex::kind_rbracket());
-    arr::finish_index(c, base, inner, base_c, idx_c, idx, known, lo, hi)
+    arr::finish_index(c, base, inner, base_c, i0, idx, known, lo, hi)
 }
 
-fn emit_str_lit(c: &mut Cc, i: usize) {
-    let start: usize = tok_start(c, i) + 1;
-    let n: usize = tok_len(c, i) - 2;
-    emit_str(&mut c.pre, "static unsigned char kstr_");
-    emit_usize(&mut c.pre, c.strn as usize);
-    emit_str(&mut c.pre, "[] = {");
-    emit_u64_le(&mut c.pre, n);
-    let mut k: usize = 0;
-    while k < n {
-        emit_usize(&mut c.pre, str_byte(c.src, start + k) as usize);
-        emit_str(&mut c.pre, ",");
-        k = k + 1;
+fn emit_tensor_index(c: &mut Cc, inner: Ty, base_c: str, i0: str, idx: Ty) -> Ty {
+    if idx.is_ref == 1 || (idx.kind != 1 && idx.kind != 3 && idx.kind != 4) { fail(c); }
+    let mut i1: str = "";
+    let mut i2: str = "";
+    let mut i3: str = "";
+    let mut n: usize = 1;
+    while eat(c, lex::kind_comma()) {
+        c.out = buf_new();
+        let t: Ty = emit_expr(c);
+        if t.is_ref == 1 || (t.kind != 1 && t.kind != 3 && t.kind != 4) { fail(c); }
+        if n == 1 { i1 = buf_str(&c.out); }
+        if n == 2 { i2 = buf_str(&c.out); }
+        if n == 3 { i3 = buf_str(&c.out); }
+        n = n + 1;
     }
-    emit_str(&mut c.pre, "0};");
-    emit_byte(&mut c.pre, 10);
-    emit_str(&mut c.out, "(void*)kstr_");
-    emit_usize(&mut c.out, c.strn as usize);
-    c.strn = c.strn + 1;
-}
-
-fn emit_u64_le(out: &mut Buf, n: usize) {
-    let mut v: usize = n;
-    let mut i: usize = 0;
-    while i < 8 {
-        emit_usize(out, v % 256);
-        emit_str(out, ",");
-        v = v / 256;
-        i = i + 1;
-    }
-}
-
-fn emit_qname(c: &mut Cc) -> usize {
-    let i: usize = c.i;
-    expect(c, lex::kind_ident());
-    let mut name: usize = intern_tok(c, i);
-    if eat(c, lex::kind_coloncolon()) {
-        let j: usize = c.i;
-        expect(c, lex::kind_ident());
-        name = tab::intern_join(&mut c.tab, name, intern_tok(c, j));
-    } else {
-        name = resolve_val(c, name);
-    }
-    name
+    expect(c, lex::kind_rbracket());
+    tens::finish_index(c, inner, base_c, i0, i1, i2, i3, n)
 }
 
 fn emit_primary(c: &mut Cc) -> Ty {
@@ -404,14 +378,19 @@ fn emit_primary(c: &mut Cc) -> Ty {
     }
     if peek(c) == lex::kind_int() {
         range::use_lit(c, c.i);
-        emit_tok(c, c.i);
+        lit::emit_tok(c, c.i);
         bump(c);
         return ty_i32();
+    }
+    if peek(c) == lex::kind_float() {
+        lit::emit_tok(c, c.i);
+        bump(c);
+        return tab::ty_f32();
     }
     if eat(c, lex::kind_true()) { emit_str(&mut c.out, "1"); return ty_bool(); }
     if eat(c, lex::kind_false()) { emit_str(&mut c.out, "0"); return ty_bool(); }
     if peek(c) == lex::kind_str() {
-        emit_str_lit(c, c.i);
+        lit::emit_str_lit(c, c.i);
         bump(c);
         return ty_str();
     }
@@ -431,7 +410,7 @@ fn emit_primary(c: &mut Cc) -> Ty {
 }
 
 fn emit_ident_primary(c: &mut Cc) -> Ty {
-    let name: usize = emit_qname(c);
+    let name: usize = lit::emit_qname(c);
     if c.no_struct == 0 && peek(c) == lex::kind_lbrace() {
         return emit_struct_lit(c, name);
     }
@@ -565,6 +544,9 @@ fn emit_block_assign(c: &mut Cc, id: i32) -> Ty {
             emit_str(&mut c.out, ") ");
             let _ = emit_block(c);
             tail = ty_unit();
+        } else if eat(c, lex::kind_for()) {
+            emit_for(c);
+            tail = ty_unit();
         } else {
             let save: Buf = c.out;
             c.out = buf_new();
@@ -663,6 +645,9 @@ fn emit_block(c: &mut Cc) -> Ty {
             let _ = emit_block(c);
             c.want_ret = saved_ret;
             tail = ty_unit();
+        } else if eat(c, lex::kind_for()) {
+            emit_for(c);
+            tail = ty_unit();
         } else {
             tail = emit_stmt_expr(c);
         }
@@ -700,6 +685,41 @@ fn emit_stmt_expr(c: &mut Cc) -> Ty {
     t
 }
 
+fn emit_for(c: &mut Cc) {
+    let i: usize = c.i;
+    expect(c, lex::kind_ident());
+    let name: usize = intern_tok(c, i);
+    expect(c, lex::kind_in());
+    let save: Buf = c.out;
+    c.out = buf_new();
+    c.no_struct = 1;
+    let start_ty: Ty = emit_expr(c);
+    let start_c: str = buf_str(&c.out);
+    expect(c, lex::kind_dotdot());
+    c.out = buf_new();
+    let end_ty: Ty = emit_expr(c);
+    let end_c: str = buf_str(&c.out);
+    c.no_struct = 0;
+    c.out = save;
+    emit_str(&mut c.out, "{ unsigned long ");
+    emit_cname(c, name);
+    emit_str(&mut c.out, " = ");
+    emit_str(&mut c.out, start_c);
+    emit_str(&mut c.out, "; while (");
+    emit_cname(c, name);
+    emit_str(&mut c.out, " < ");
+    emit_str(&mut c.out, end_c);
+    emit_str(&mut c.out, ") {");
+    emit_nl(&mut c.out);
+    add_local(&mut c.tab, name, tab::ty_usize());
+    let body_ty: Ty = emit_block(c);
+    emit_cname(c, name);
+    emit_str(&mut c.out, " = ");
+    emit_cname(c, name);
+    emit_str(&mut c.out, " + 1; } }");
+    emit_nl(&mut c.out);
+}
+
 fn emit_fn(c: &mut Cc) {
     range::clear_bounds(c);
     expect(c, lex::kind_fn());
@@ -710,8 +730,11 @@ fn emit_fn(c: &mut Cc) {
     let name: usize = qualify(c, raw);
     let fid: usize = lookup_fn(&c.tab, name);
     clear_locals(&mut c.tab);
-    let cg: usize = cx::parse_const_param(c);
-    c.tab.cg_cur = cg;
+    cx::skip_const_params(c);
+    if fid < buf_len(&c.tab.fn_cg_cnt) {
+        c.tab.cg_off = read_u32(&c.tab.fn_cg_off, fid);
+        c.tab.cg_cnt = buf_byte(&c.tab.fn_cg_cnt, fid) as usize;
+    }
     if fid < buf_len(&c.tab.fn_arity) {
         c.ret = get_ty(&c.tab.fn_ret, fid);
     }
@@ -734,13 +757,16 @@ fn emit_fn(c: &mut Cc) {
         k = k + 1;
         if eat(c, lex::kind_comma()) == false { going = 0; }
     }
-    if cg != 0 {
-        if k > 0 { emit_str(&mut c.out, ", "); }
+    let mut g: usize = 0;
+    while g < c.tab.cg_cnt {
+        if k > 0 || g > 0 { emit_str(&mut c.out, ", "); }
         emit_str(&mut c.out, "unsigned long ");
-        emit_cname(c, cg);
-        add_local(&mut c.tab, cg, tab::ty_usize());
+        let gn: usize = read_u32(&c.tab.cg_names, c.tab.cg_off + g);
+        emit_cname(c, gn);
+        add_local(&mut c.tab, gn, tab::ty_usize());
+        g = g + 1;
     }
-    if k == 0 && cg == 0 { emit_str(&mut c.out, "void"); }
+    if k == 0 && c.tab.cg_cnt == 0 { emit_str(&mut c.out, "void"); }
     expect(c, lex::kind_rparen());
     emit_str(&mut c.out, ") ");
     if eat(c, lex::kind_arrow()) { let _ = parse_type(c); }
@@ -749,28 +775,7 @@ fn emit_fn(c: &mut Cc) {
     c.want_ret = 1;
     let _ = emit_block(c);
     c.want_ret = 0;
-    c.tab.cg_cur = 0;
-}
-
-fn walk_emit(c: &mut Cc, path: str, module: str) {
-    let mods: Buf = cx::collect_mod_names(c, path);
-    let n: usize = buf_len(&mods) / 4;
-    let mut i: usize = 0;
-    while i < n {
-        let name_id: usize = read_u32(&mods, i);
-        if tab::already_loaded(&c.tab, name_id) == false {
-            tab::mark_loaded(&mut c.tab, name_id);
-            let name: str = cx::buf_name(c, name_id);
-            walk_emit(c, sibling_path(path, name), name);
-        }
-        i = i + 1;
-    }
-    load_tokens(c, path);
-    cx::set_prefix(c, module);
-    while peek(c) != lex::kind_eof() {
-        if peek(c) == lex::kind_fn() { emit_fn(c); }
-        else { bump(c); }
-    }
+    c.tab.cg_cnt = 0;
 }
 
 fn emit_main_wrapper(c: &mut Cc) {

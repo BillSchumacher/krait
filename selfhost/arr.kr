@@ -1,4 +1,4 @@
-// Fixed-length i32 arrays: [i32; N], literals, and indexing.
+// Fixed-length arrays: [T; N], literals, and indexing.
 mod cx;
 mod emit_ty;
 mod tab;
@@ -10,8 +10,12 @@ use tab::Ty;
 use util::emit_str;
 use util::emit_usize;
 
+fn elem_of(t: Ty) -> u8 {
+    tab::arr_elem(t)
+}
+
 fn infer_len(prev: i32, at: Ty, pty: Ty) -> i32 {
-    if pty.kind != 9 || pty.sid != 0 {
+    if pty.kind != 9 || pty.cg == 0 {
         return prev;
     }
     let got: Ty = tab::ty_deref(at);
@@ -23,33 +27,48 @@ fn infer_len(prev: i32, at: Ty, pty: Ty) -> i32 {
     prev
 }
 
-fn ty_i32_array(n: i32) -> Ty {
+fn ty_array(n: i32, elem: u8) -> Ty {
     if n < 1 || n > 255 {
         return tab::ty_err();
     }
-    Ty { kind: 9, is_ref: 0, is_mut: 0, sid: n as u8 }
+    Ty { kind: 9, is_ref: 0, is_mut: 0, sid: n as u8, elem: elem, cg: 0 }
+}
+
+fn emit_elem(c: &mut Cc, elem: u8) {
+    if elem == 10 { emit_str(&mut c.out, "float"); }
+    else if elem == 11 { emit_str(&mut c.out, "unsigned short"); }
+    else { emit_str(&mut c.out, "int"); }
 }
 
 fn emit_decl(c: &mut Cc, t: Ty, name: usize) {
     if t.kind == 9 && t.is_ref == 0 {
-        emit_str(&mut c.out, "int ");
+        emit_elem(c, elem_of(t));
+        emit_str(&mut c.out, " ");
         emit_cname(c, name);
         emit_str(&mut c.out, "[");
         emit_usize(&mut c.out, t.sid as usize);
         emit_str(&mut c.out, "]");
         return;
     }
-    if t.kind == 9 && t.is_ref == 1 && t.sid == 0 {
-        emit_str(&mut c.out, "int* ");
+    if t.kind == 9 && t.is_ref == 1 && t.cg != 0 {
+        emit_elem(c, elem_of(t));
+        emit_str(&mut c.out, "* ");
         emit_cname(c, name);
         return;
     }
     if t.kind == 9 && t.is_ref == 1 {
-        emit_str(&mut c.out, "int (*");
+        emit_elem(c, elem_of(t));
+        emit_str(&mut c.out, " (*");
         emit_cname(c, name);
         emit_str(&mut c.out, ")[");
         emit_usize(&mut c.out, t.sid as usize);
         emit_str(&mut c.out, "]");
+        return;
+    }
+    if t.kind == 12 && t.is_ref == 1 {
+        emit_elem(c, t.elem);
+        emit_str(&mut c.out, "* ");
+        emit_cname(c, name);
         return;
     }
     if t.kind == 9 && t.sid == 0 {
@@ -62,7 +81,7 @@ fn emit_decl(c: &mut Cc, t: Ty, name: usize) {
 
 fn finish_index(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str, idx: Ty, known: i32, lo: i32, hi: i32) -> Ty {
     c.out = buf_new();
-    if base.is_ref == 1 && inner.sid != 0 {
+    if base.is_ref == 1 && inner.sid != 0 && inner.cg == 0 {
         emit_str(&mut c.out, "(*");
         emit_str(&mut c.out, base_c);
         emit_str(&mut c.out, ")");
@@ -78,7 +97,7 @@ fn finish_index(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str, idx: T
     if idx.is_ref == 1 || (idx.kind != 1 && idx.kind != 3 && idx.kind != 4) {
         c.tab.err = 1;
     }
-    if known == 1 && lo == hi && inner.sid != 0 {
+    if known == 1 && lo == hi && inner.sid != 0 && inner.cg == 0 {
         let lim: i32 = inner.sid as i32;
         if lo < 0 || lo >= lim {
             c.tab.err = 1;
@@ -88,5 +107,17 @@ fn finish_index(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str, idx: T
     if inner.kind != 9 {
         return tab::ty_err();
     }
+    elem_ty(elem_of(inner))
+}
+
+fn elem_ty(elem: u8) -> Ty {
+    if elem == 10 { return tab::ty_f32(); }
+    if elem == 11 { return tab::ty_bf16(); }
     tab::ty_i32()
+}
+
+fn emit_cast_open(c: &mut Cc, elem: u8) {
+    emit_str(&mut c.out, "(");
+    emit_elem(c, elem);
+    emit_str(&mut c.out, "*)(");
 }

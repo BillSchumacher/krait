@@ -1,0 +1,78 @@
+// Token text, qualified names, and string literals for C emission.
+mod cx;
+mod lex;
+mod tab;
+mod util;
+use cx::Cc;
+use cx::eat;
+use cx::expect;
+use cx::intern_tok;
+use cx::qualify;
+use cx::tok_start;
+use cx::tok_len;
+use tab::lookup_local;
+use tab::is_builtin;
+use util::emit_str;
+use util::emit_byte;
+use util::emit_usize;
+
+fn emit_tok(c: &mut Cc, i: usize) {
+    let start: usize = tok_start(c, i);
+    let n: usize = tok_len(c, i);
+    let mut k: usize = 0;
+    while k < n {
+        emit_byte(&mut c.out, str_byte(c.src, start + k));
+        k = k + 1;
+    }
+}
+
+fn resolve_val(c: &mut Cc, raw: usize) -> usize {
+    if lookup_local(&c.tab, raw).kind != 0 { return raw; }
+    if is_builtin(&c.tab, raw) { return raw; }
+    qualify(c, raw)
+}
+
+fn emit_qname(c: &mut Cc) -> usize {
+    let i: usize = c.i;
+    expect(c, lex::kind_ident());
+    let mut name: usize = intern_tok(c, i);
+    if eat(c, lex::kind_coloncolon()) {
+        let j: usize = c.i;
+        expect(c, lex::kind_ident());
+        name = tab::intern_join(&mut c.tab, name, intern_tok(c, j));
+    } else {
+        name = resolve_val(c, name);
+    }
+    name
+}
+
+fn emit_str_lit(c: &mut Cc, i: usize) {
+    let start: usize = tok_start(c, i) + 1;
+    let n: usize = tok_len(c, i) - 2;
+    emit_str(&mut c.pre, "static unsigned char kstr_");
+    emit_usize(&mut c.pre, c.strn as usize);
+    emit_str(&mut c.pre, "[] = {");
+    emit_u64_le(&mut c.pre, n);
+    let mut k: usize = 0;
+    while k < n {
+        emit_usize(&mut c.pre, str_byte(c.src, start + k) as usize);
+        emit_str(&mut c.pre, ",");
+        k = k + 1;
+    }
+    emit_str(&mut c.pre, "0};");
+    emit_byte(&mut c.pre, 10);
+    emit_str(&mut c.out, "(void*)kstr_");
+    emit_usize(&mut c.out, c.strn as usize);
+    c.strn = c.strn + 1;
+}
+
+fn emit_u64_le(out: &mut Buf, n: usize) {
+    let mut v: usize = n;
+    let mut i: usize = 0;
+    while i < 8 {
+        emit_usize(out, v % 256);
+        emit_str(out, ",");
+        v = v / 256;
+        i = i + 1;
+    }
+}

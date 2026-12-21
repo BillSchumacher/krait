@@ -58,6 +58,11 @@ fn kind_lbracket() -> u8 { 48 }
 fn kind_rbracket() -> u8 { 49 }
 fn kind_pub() -> u8 { 50 }
 fn kind_const() -> u8 { 51 }
+fn kind_for() -> u8 { 52 }
+fn kind_in() -> u8 { 53 }
+fn kind_dotdot() -> u8 { 54 }
+fn kind_float() -> u8 { 55 }
+fn kind_hash() -> u8 { 56 }
 
 fn is_ident_start(b: u8) -> bool {
     (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
@@ -110,6 +115,8 @@ fn keyword_kind(src: str, start: usize, end: usize) -> u8 {
     if ident_is(src, start, end, "match") { return kind_match(); }
     if ident_is(src, start, end, "pub") { return kind_pub(); }
     if ident_is(src, start, end, "const") { return kind_const(); }
+    if ident_is(src, start, end, "for") { return kind_for(); }
+    if ident_is(src, start, end, "in") { return kind_in(); }
     kind_ident()
 }
 
@@ -163,6 +170,14 @@ fn lex_number(src: str, toks: &mut Tokens, start: usize) -> usize {
     while p < n && is_digit(str_byte(src, p)) {
         p = p + 1;
     }
+    if p + 1 < n && str_byte(src, p) == 46 && is_digit(str_byte(src, p + 1)) {
+        p = p + 1;
+        while p < n && is_digit(str_byte(src, p)) {
+            p = p + 1;
+        }
+        push_tok(toks, kind_float(), start, p - start);
+        return p;
+    }
     push_tok(toks, kind_int(), start, p - start);
     p
 }
@@ -206,6 +221,10 @@ fn lex_punct(src: str, toks: &mut Tokens, start: usize) -> usize {
         push_tok(toks, kind_coloncolon(), start, 2);
         return start + 2;
     }
+    if two(src, start, 46, 46) {
+        push_tok(toks, kind_dotdot(), start, 2);
+        return start + 2;
+    }
     let mut kind: u8 = kind_other();
     if b == 40 { kind = kind_lparen(); }
     if b == 41 { kind = kind_rparen(); }
@@ -227,6 +246,7 @@ fn lex_punct(src: str, toks: &mut Tokens, start: usize) -> usize {
     if b == 37 { kind = kind_percent(); }
     if b == 91 { kind = kind_lbracket(); }
     if b == 93 { kind = kind_rbracket(); }
+    if b == 35 { kind = kind_hash(); }
     push_tok(toks, kind, start, 1);
     start + 1
 }
