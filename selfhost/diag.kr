@@ -250,6 +250,22 @@ fn field_raw(b: &mut Buf, pad: usize, key: str, raw: str, comma: i32) {
     nl(b);
 }
 
+fn mark_now(c: &mut Cc, code: str, msg: str) {
+    if c.tab.diag_set != 0 {
+        c.tab.err = 1;
+        return;
+    }
+    c.tab.err = 1;
+    c.tab.diag_set = 1;
+    c.diag_tag = code;
+    c.diag_file = c.path;
+    c.diag_fn = c.cur_name;
+    place(c);
+    let mut m: Buf = buf_new();
+    emit_str(&mut m, msg);
+    c.tab.diag_msg = m;
+}
+
 fn mark_bounds(c: &mut Cc, tok: usize, msg: str) {
     if c.ovf_pend != 0 { return; }
     c.ovf_pend = 1;

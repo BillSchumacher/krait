@@ -27,6 +27,19 @@ use tab::add_alias;
 use tab::Ty;
 use util::sibling_path;
 use util::read_u32;
+use util::emit_str;
+
+fn need_mod(c: &mut Cc, path: str, name: str) -> i32 {
+    if file_ok(path) == 1 {
+        return 1;
+    }
+    let mut m: Buf = buf_new();
+    emit_str(&mut m, "cannot read module `");
+    emit_str(&mut m, name);
+    emit_str(&mut m, "`");
+    diag::mark_now(c, "K0002", buf_str(&m));
+    0
+}
 
 fn scan_structs(c: &mut Cc) {
     while peek(c) != lex::kind_eof() {
@@ -171,7 +184,9 @@ fn walk_collect(c: &mut Cc, path: str, module: str, structs_only: i32) {
             mark_loaded(&mut c.tab, name_id);
             let name: str = cx::buf_name(c, name_id);
             let child: str = sibling_path(path, name);
-            walk_collect(c, child, name, structs_only);
+            if need_mod(c, child, name) == 1 {
+                walk_collect(c, child, name, structs_only);
+            }
         }
         i = i + 1;
     }
@@ -195,7 +210,10 @@ fn walk_emit(c: &mut Cc, path: str, module: str) {
         if already_loaded(&c.tab, name_id) == false {
             mark_loaded(&mut c.tab, name_id);
             let name: str = cx::buf_name(c, name_id);
-            walk_emit(c, sibling_path(path, name), name);
+            let child: str = sibling_path(path, name);
+            if need_mod(c, child, name) == 1 {
+                walk_emit(c, child, name);
+            }
         }
         i = i + 1;
     }

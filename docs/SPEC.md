@@ -666,7 +666,8 @@ All phases use strict TDD (a failing test before production code), clean archite
   - `-o` links the emitted C with `clang`. `--static` passes `-static -fuse-ld=lld`. `--dynamic` keeps a shared libc. The emitted C declares the subset runtime ABI.
   - The driver compiles `selfhost/runtime.kr` and links `selfhost/rt_amd64.s` or `selfhost/rt_arm64.s`, so `--runtime` is an optional extra archive rather than a required `libkrait_runtime.a`.
   - `--target` accepts the host's Go-style aliases and triples, and any other value is forwarded to `clang`.
-  - A proved build drops an overflow, division, or bounds check whose bounds were discharged, and rejects the rest with `K0302`, `K0303`, or `K0301`. `--unproved` and `--debug` keep those checks as calls to `krait_panic_overflow` or `krait_panic_bounds`.
+  - A proved build drops an overflow, division, or bounds check whose bounds were discharged, and rejects the rest with `K0302`, `K0303`, or `K0301`. A name assigned in a loop loses its initializer bounds, so a loop increment is `K0302` unless the new bounds are proved. `--unproved` and `--debug` keep those checks as calls to `krait_panic_overflow` or `krait_panic_bounds`. An `--unproved` array index is an lvalue, so a store through that index compiles.
+  - A missing `mod name;` file is `K0002`. Two live named borrows of one place conflict with `K0402` when either is mutable, and an assignment to a borrowed place is `K0403`. Temporary borrows check those loans and do not create new ones.
   - `exec(path, args)` runs the linker; `args` is a `Buf` of NUL-separated arguments.
   - The host builds that compiler; the resulting binary compiles `selfhost/krait.kr` again, and the second-generation compiler compiles the same sources.
 - Arrays: the self-hosted compiler accepts `[i32; N]`, `[f32; N]`, `[bf16; N]`, array literals, indexing, and references to those arrays. A literal `N` is from 1 to 255.

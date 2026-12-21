@@ -98,7 +98,7 @@ krait build selfhost/krait.kr --unproved --static -o /tmp/kraitc
 
 The driver compiles the Krait runtime in `selfhost/runtime.kr` and links `selfhost/rt_amd64.s` or `selfhost/rt_arm64.s`, so `--runtime` is an optional extra archive rather than a required `libkrait_runtime.a`. `--target` accepts the same Go-style aliases and triples as the host, and any other value is passed through to `clang`. `--static` adds `-static -fuse-ld=lld`. `--dynamic` keeps a shared libc. `--emit-c` writes the C file used for the fixed-point compare.
 
-A proved `build` drops an overflow, division, or bounds check whose bounds were discharged, and rejects the rest with `K0302`, `K0303`, or `K0301`. `--unproved` and `--debug` keep those checks as calls to `krait_panic_overflow` or `krait_panic_bounds`. The older `<in.kr> <out.c>` form still compiles.
+A proved `build` drops an overflow, division, or bounds check whose bounds were discharged, and rejects the rest with `K0302`, `K0303`, or `K0301`. A loop assignment drops the initializer bounds of the written name, so an unproved increment is `K0302`. `--unproved` and `--debug` keep those checks as calls to `krait_panic_overflow` or `krait_panic_bounds`, and an unproved array index can be stored through. A missing module is `K0002`. Conflicting named borrows are `K0402`, and an assignment while borrowed is `K0403`. The older `<in.kr> <out.c>` form still compiles.
 
 From a release tarball:
 

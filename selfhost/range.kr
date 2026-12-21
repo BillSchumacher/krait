@@ -97,6 +97,76 @@ fn note_idx(c: &mut Cc) {
     buf_push(&mut c.idx_lt_set, c.rng_lt_set as u8);
 }
 
+fn drop_name(c: &mut Cc, name: usize) {
+    let n: usize = buf_len(&c.b_has);
+    let mut names: Buf = buf_new();
+    let mut los: Buf = buf_new();
+    let mut his: Buf = buf_new();
+    let mut has: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < n {
+        if read_u32(&c.b_name, i) != name {
+            push_u32(&mut names, read_u32(&c.b_name, i));
+            push_u32(&mut los, read_u32(&c.b_lo, i));
+            push_u32(&mut his, read_u32(&c.b_hi, i));
+            buf_push(&mut has, buf_byte(&c.b_has, i));
+        }
+        i = i + 1;
+    }
+    c.b_name = names;
+    c.b_lo = los;
+    c.b_hi = his;
+    c.b_has = has;
+}
+
+fn drop_loop_writes(c: &mut Cc) {
+    let saved: usize = c.i;
+    let mut depth: i32 = 0;
+    let mut going: i32 = 1;
+    while going == 1 && cx::peek(c) != lex::kind_eof() {
+        let k: u8 = cx::peek(c);
+        if k == lex::kind_lbrace() { depth = depth + 1; }
+        if k == lex::kind_rbrace() {
+            depth = depth - 1;
+            if depth == 0 { going = 0; }
+        }
+        if k == lex::kind_ident() {
+            let name: usize = cx::intern_tok(c, c.i);
+            cx::bump(c);
+            if assigned_after(c) == 1 { drop_name(c, name); }
+        } else {
+            cx::bump(c);
+        }
+    }
+    c.i = saved;
+}
+
+fn assigned_after(c: &mut Cc) -> i32 {
+    if cx::peek(c) == lex::kind_eq() { return 1; }
+    if cx::peek(c) == lex::kind_dot() {
+        cx::bump(c);
+        if cx::peek(c) == lex::kind_ident() { cx::bump(c); }
+        if cx::peek(c) == lex::kind_eq() { return 1; }
+        return 0;
+    }
+    if cx::peek(c) != lex::kind_lbracket() { return 0; }
+    let mut depth: i32 = 0;
+    while cx::peek(c) != lex::kind_eof() {
+        if cx::peek(c) == lex::kind_lbracket() { depth = depth + 1; }
+        if cx::peek(c) == lex::kind_rbracket() {
+            depth = depth - 1;
+            cx::bump(c);
+            if depth == 0 {
+                if cx::peek(c) == lex::kind_eq() { return 1; }
+                return 0;
+            }
+        } else {
+            cx::bump(c);
+        }
+    }
+    0
+}
+
 fn bound_len(c: &Cc) -> usize {
     buf_len(&c.b_has)
 }
@@ -150,6 +220,14 @@ fn set_hi(c: &mut Cc, name: usize, hi: i32) {
     push_u32(&mut c.b_lo, 0);
     push_u32(&mut c.b_hi, hi as usize);
     buf_push(&mut c.b_has, 2);
+}
+
+fn wrote(c: &mut Cc, name: usize) {
+    if name == 0 {
+        return;
+    }
+    drop_name(c, name);
+    note_let(c, name);
 }
 
 fn note_let(c: &mut Cc, name: usize) {

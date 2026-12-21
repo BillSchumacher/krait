@@ -1,0 +1,86 @@
+// Named borrows stay live for the rest of the function, matching the host checker.
+// Temporary borrows check those loans and do not create new ones.
+mod cx;
+mod diag;
+mod tab;
+mod util;
+use cx::Cc;
+use util::emit_str;
+use util::emit_usize;
+use util::push_u32;
+use util::read_u32;
+
+fn begin_fn(c: &mut Cc) {
+    c.br_place = buf_new();
+    c.br_mut = buf_new();
+    c.br_from = buf_new();
+    c.br_root = 0;
+    c.br_mutref = 0;
+    c.br_ref = 0;
+}
+
+fn note_local(c: &mut Cc, name: usize) {
+    c.br_root = name;
+}
+
+fn see_ref(c: &mut Cc, mutable: i32) {
+    c.br_ref = 1;
+    c.br_mutref = mutable;
+    if c.br_root == 0 {
+        return;
+    }
+    conflict(c, c.br_root, mutable);
+}
+
+fn bind_let(c: &mut Cc, name: usize, is_ref: i32) {
+    if is_ref == 0 || c.br_ref == 0 || c.br_root == 0 {
+        c.br_ref = 0;
+        return;
+    }
+    push_u32(&mut c.br_place, c.br_root);
+    buf_push(&mut c.br_mut, c.br_mutref as u8);
+    push_u32(&mut c.br_from, name);
+    c.br_ref = 0;
+}
+
+fn see_write(c: &mut Cc) {
+    if c.br_root == 0 {
+        return;
+    }
+    let n: usize = buf_len(&c.br_mut);
+    let mut i: usize = 0;
+    while i < n {
+        if read_u32(&c.br_place, i) == c.br_root {
+            let mut m: Buf = buf_new();
+            emit_str(&mut m, "cannot assign to `");
+            emit_str(&mut m, cx::buf_name(c, c.br_root));
+            emit_str(&mut m, "` while borrowed");
+            diag::mark_now(c, "K0403", buf_str(&m));
+            return;
+        }
+        i = i + 1;
+    }
+}
+
+fn conflict(c: &mut Cc, place: usize, mutable: i32) {
+    let n: usize = buf_len(&c.br_mut);
+    let mut i: usize = 0;
+    while i < n {
+        if read_u32(&c.br_place, i) == place {
+            let held: i32 = buf_byte(&c.br_mut, i) as i32;
+            if mutable == 1 || held == 1 {
+                let mut m: Buf = buf_new();
+                emit_str(&mut m, "conflicting borrow of `");
+                emit_str(&mut m, cx::buf_name(c, place));
+                emit_str(&mut m, "` (loan ");
+                emit_usize(&mut m, i);
+                emit_str(&mut m, " from `");
+                emit_str(&mut m, cx::buf_name(c, read_u32(&c.br_from, i)));
+                emit_str(&mut m, "` still live)");
+                diag::mark_now(c, "K0402", buf_str(&m));
+                return;
+            }
+        }
+        i = i + 1;
+    }
+}
