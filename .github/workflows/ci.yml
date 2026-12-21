@@ -36,3 +36,15 @@ jobs:
         run: |
           cargo run -p krait-cli -- build examples/dot_bf16.kr --crate-type cdylib -o /tmp/libkrait_dot_bf16.so
           KRAIT_CDYLIB=/tmp/libkrait_dot_bf16.so python3 python/tests/test_bf16_kernel.py
+
+  selfhost:
+    name: Self-host from the previous release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld gcc libc6-dev
+      - name: Bootstrap and package from the release binary
+        run: ./scripts/ci-bootstrap.sh

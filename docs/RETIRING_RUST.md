@@ -58,6 +58,8 @@ KRAIT_BIN=./krait ./scripts/selfcompile.sh
 
 `./scripts/verify-selfhost-bootstrap.sh` does the same after it finds or builds `krait`. `scripts/selfcompile.sh` passes `build`, `--static`, `--emit-c`, and `-o` to the self-hosted driver. The script does not invoke the linker itself, and it does not pass `--runtime`.
 
+CI's `selfhost` job does not install Rust. `scripts/ci-bootstrap.sh` downloads `krait-selfhost-0.1.2-linux-amd64.tar.gz` from the `v0.1.2` release, checks it against that release's `SHA256SUMS`, and runs bootstrap verification and `scripts/release.sh` with `KRAIT_SELFHOST_RELEASE=1`. Override the pin with `KRAIT_BOOTSTRAP_TAG` when a newer release should become the bootstrap compiler. The `test` job still builds `crates/`.
+
 ## Self-hosted driver
 
 `selfhost/krait.kr` is the stage-6 compiler. It accepts the host commands:
@@ -98,6 +100,6 @@ The self-hosted compiler in `selfhost/krait.kr` must match the Rust host on all 
 - [x] Proved vs `--unproved` builds preserve the host safety model
 - [x] Runtime ABI (`libkrait_runtime`) is either emitted by the self-hosted compiler or replaced by a Krait runtime
 - [x] Release archives and `SHA256SUMS` can be produced without invoking `crates/`
-- [ ] CI runs `scripts/verify-selfhost-bootstrap.sh` and `scripts/release.sh` using only the previous static `krait` binary
+- [x] CI runs `scripts/verify-selfhost-bootstrap.sh` and `scripts/release.sh` using only the previous static `krait` binary
 
 When every box is checked, delete `crates/`, keep `selfhost/`, and build future releases from the prior static `krait` binary.
