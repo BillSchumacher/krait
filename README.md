@@ -2,7 +2,7 @@
 
 Krait is a verified systems language with first-class machine-learning numerics. Source files use the `.kr` extension. The compiler CLI is `krait`.
 
-This repository implements **Phase 1**, **Phase 2**, and **Phase 3** of the [design specification](docs/SPEC.md): a Rust compiler with a decidable shape solver, SMT verification (Z3 and CVC5), an LLVM backend, SIMD/float-mode/FFI/mmap systems support, proved `cdylib` exports, reverse-mode autodiff, GPU kernel lowering to PTX and Metal, and release monomorphization. The pre-release goal is a self-compiling Krait compiler. Rust remains the bootstrap host. Stage 0 adds `str`, `enum`/`match`, and file IO so `selfhost/lexer.kr` can be compiled by the host `krait`. Stage 1 adds structs, growable `Buf` values, and `mod`/`use` so later compiler stages can be split across files.
+This repository implements **Phase 1**, **Phase 2**, and **Phase 3** of the [design specification](docs/SPEC.md): a Rust compiler with a decidable shape solver, SMT verification (Z3 and CVC5), an LLVM backend, SIMD/float-mode/FFI/mmap systems support, proved `cdylib` exports, reverse-mode autodiff, GPU kernel lowering to PTX and Metal, and release monomorphization. The pre-release goal is a self-compiling Krait compiler. Rust remains the bootstrap host. Stage 0 adds `str`, `enum`/`match`, and file IO so `selfhost/lexer.kr` can be compiled by the host `krait`. Stage 1 adds structs, growable `Buf` values, and `mod`/`use` so later compiler stages can be split across files. Stages 2–4 add a Krait parser, type checker, and C code generator for `examples/add.kr`. Stage 5 adds `arg_count`/`arg`. Stage 6 is `selfhost/krait.kr`, a compiler written in Krait that compiles itself.
 
 ## License
 
@@ -76,4 +76,8 @@ Unit tests use in-memory fakes for solver and backend ports. Integration tests r
 - `examples/tiny_transformer.kr` — tiny transformer-style trainer that prints `cpu_loss_decreased`
 - `selfhost/lexer.kr` — stage-0 lexer written in Krait, compiled by the Rust host
 - Stage 1 language support: `struct` fields and literals, `Buf` with `buf_new`/`buf_push`/`buf_len`/`buf_byte`, and file or inline modules with `mod`/`use`
-- `selfhost/parser.kr` — parser written in Krait that counts functions in `examples/add.kr`
+- `selfhost/parser.kr` — stage-2 parser written in Krait; prints function, parameter, let, if, and call counts for `examples/add.kr`
+- `selfhost/typeck.kr` — stage-3 type checker written in Krait
+- `selfhost/codegen.kr` — stage-4 C emitter written in Krait for `examples/add.kr`
+- `Buf` also supports `buf_str` so compiler stages can write generated source
+- `selfhost/krait.kr` — stage-6 compiler written in Krait; `krait build selfhost/krait.kr --unproved` produces a compiler that can compile `selfhost/krait.kr` again

@@ -1,0 +1,20 @@
+// Self-host compiler driver: kraitc <in.kr> <out.c>
+mod cc;
+mod cx;
+mod emit;
+use cx::cc_new;
+use cx::Cc;
+
+fn main() -> i32 {
+    if arg_count() < 3 {
+        return 1;
+    }
+    let path: str = arg(1);
+    let outp: str = arg(2);
+    let mut c: Cc = cc_new();
+    let err: i32 = cc::compile_path(&mut c, path);
+    if err != 0 {
+        return 1;
+    }
+    write_file(outp, emit::finish(&mut c))
+}

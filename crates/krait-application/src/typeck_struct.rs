@@ -32,16 +32,8 @@ pub fn collect_structs(program: &Program) -> HashMap<String, Vec<(String, Type)>
 pub fn rewrite_named(ty: Type, structs: &HashMap<String, Vec<(String, Type)>>) -> Type {
     match ty {
         Type::Enum(name) if name == "Buf" => Type::Buf,
-        Type::Enum(name) => {
-            if let Some(fields) = structs.get(&name) {
-                Type::Struct {
-                    name,
-                    fields: fields.clone(),
-                }
-            } else {
-                Type::Enum(name)
-            }
-        }
+        Type::Enum(name) => rewrite_named_struct(name, structs, false),
+        Type::Param(name) => rewrite_named_struct(name, structs, true),
         Type::Ref { mutable, inner } => Type::Ref {
             mutable,
             inner: Box::new(rewrite_named(*inner, structs)),
@@ -60,6 +52,23 @@ pub fn rewrite_named(ty: Type, structs: &HashMap<String, Vec<(String, Type)>>) -
             ret: Box::new(rewrite_named(*ret, structs)),
         },
         other => other,
+    }
+}
+
+fn rewrite_named_struct(
+    name: String,
+    structs: &HashMap<String, Vec<(String, Type)>>,
+    param: bool,
+) -> Type {
+    if let Some(fields) = structs.get(&name) {
+        Type::Struct {
+            name,
+            fields: fields.clone(),
+        }
+    } else if param {
+        Type::Param(name)
+    } else {
+        Type::Enum(name)
     }
 }
 
@@ -143,6 +152,46 @@ mod tests {
     use crate::parser::parse_source;
     use crate::typeck::typeck_program;
     use krait_domain::types::IntTy;
+
+    #[test]
+    fn module_prefixed_struct_keeps_fields() {
+        let src = r#"
+            mod toks {
+                struct Tokens { n: i32 }
+                fn make() -> Tokens { Tokens { n: 3 } }
+            }
+            use toks::Tokens;
+            use toks::make;
+            fn main() -> i32 {
+                let t: Tokens = make();
+                t.n
+            }
+        "#;
+        let parsed = parse_source("t.kr", src).unwrap();
+        let expanded = crate::modules::expand_modules("t.kr", parsed).unwrap();
+        let hir = typeck_program(&expanded).expect("typeck");
+        let main = hir.functions.iter().find(|f| f.name == "main").unwrap();
+        match &main.body.tail.as_ref().unwrap().ty {
+            Type::Int(IntTy::I32) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn nested_struct_field_assign_typecks() {
+        let src = r#"
+            struct Inner { err: i32 }
+            struct Outer { tab: Inner }
+            fn main() -> i32 {
+                let mut o: Outer = Outer { tab: Inner { err: 0 } };
+                o.tab.err = 1;
+                o.tab.err
+            }
+        "#;
+        let p = parse_source("t.kr", src).unwrap();
+        let hir = typeck_program(&p).expect("typeck");
+        assert_eq!(hir.functions[0].ret, Type::Int(IntTy::I32));
+    }
 
     #[test]
     fn collect_and_typeck_point_fields() {

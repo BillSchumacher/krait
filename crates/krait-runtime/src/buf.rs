@@ -36,6 +36,14 @@ pub extern "C" fn krait_buf_len(slot: *const *mut u8) -> u64 {
 }
 
 #[no_mangle]
+pub extern "C" fn krait_buf_str(slot: *const *mut u8) -> *mut u8 {
+    let bytes = unsafe { slot_buf(slot as *mut *mut u8) }
+        .map(|b| b.data.clone())
+        .unwrap_or_default();
+    crate::strings::pack_str(&bytes)
+}
+
+#[no_mangle]
 pub extern "C" fn krait_buf_byte(slot: *const *mut u8, index: u64) -> u8 {
     unsafe { slot_buf(slot as *mut *mut u8) }
         .and_then(|b| b.data.get(index as usize).copied())
@@ -56,6 +64,10 @@ mod tests {
         assert_eq!(krait_buf_byte(&slot, 0), 7);
         assert_eq!(krait_buf_byte(&slot, 1), 9);
         assert_eq!(krait_buf_byte(&slot, 4), 0);
+        let packed = krait_buf_str(&slot);
+        unsafe {
+            assert_eq!(crate::strings::str_bytes(packed), b"\x07\x09");
+        }
         unsafe {
             drop(Box::from_raw(ptr as *mut KraitBuf));
         }

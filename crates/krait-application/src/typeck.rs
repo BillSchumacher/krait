@@ -146,6 +146,9 @@ fn builtin_names() -> &'static [&'static str] {
         "buf_push",
         "buf_len",
         "buf_byte",
+        "buf_str",
+        "arg_count",
+        "arg",
     ]
 }
 
@@ -369,15 +372,7 @@ impl<'a> Typeck<'a> {
             }
             ExprKind::Ident(n) => self.check_ident(n, span),
             ExprKind::Unary { op, expr } => {
-                let e = self.check_expr(expr, expected);
-                HirExpr {
-                    kind: HirExprKind::Unary {
-                        op: *op,
-                        expr: Box::new(e.clone()),
-                    },
-                    ty: e.ty,
-                    span,
-                }
+                crate::typeck_selfhost::check_unary(self, *op, expr, expected, span)
             }
             ExprKind::Binary { op, lhs, rhs } => self.check_binary(*op, lhs, rhs, expected, span),
             ExprKind::Call { callee, args } => self.check_call(callee, args, span),
@@ -763,13 +758,7 @@ pub fn lower_type_simple(ty: &AstType, generics: &HashMap<String, Type>) -> Type
             if name == "Buf" {
                 return Type::Buf;
             }
-            if name.chars().next().map(|c| c.is_uppercase()).unwrap_or(false)
-                && name != "Tensor"
-                && name != "DeviceTensor"
-                && name != "Simd"
-                && name != "View"
-                && name != "ViewMut"
-            {
+            if is_named_adt(name) {
                 return Type::Enum(name.clone());
             }
             if let Some(t) = crate::typeck_phase3::lower_ml_named(name, args, generics) {
@@ -778,4 +767,14 @@ pub fn lower_type_simple(ty: &AstType, generics: &HashMap<String, Type>) -> Type
             Type::Param(name.clone())
         }
     }
+}
+
+fn is_named_adt(name: &str) -> bool {
+    let last = name.rsplit("::").next().unwrap_or(name);
+    last.chars().next().map(|c| c.is_uppercase()).unwrap_or(false)
+        && name != "Tensor"
+        && name != "DeviceTensor"
+        && name != "Simd"
+        && name != "View"
+        && name != "ViewMut"
 }

@@ -84,6 +84,15 @@ fn expr_has_host_io(expr: &HirExpr) -> bool {
     }
 }
 
+fn llc_bin() -> String {
+    for name in ["llc", "llc-18", "llc-17"] {
+        if Command::new(name).arg("--version").output().is_ok() {
+            return name.into();
+        }
+    }
+    "llc".into()
+}
+
 pub fn emit_ptx(program: &MirProgram) -> Result<String, String> {
     if !program.functions.iter().any(|f| f.gpu_kernel) {
         return Err("no gpu kernel".into());
@@ -93,7 +102,8 @@ pub fn emit_ptx(program: &MirProgram) -> Result<String, String> {
     let ll_path = dir.join("krait-gpu.ll");
     let ptx_path = dir.join("krait-gpu.ptx");
     std::fs::write(&ll_path, &ll).map_err(|e| e.to_string())?;
-    let out = Command::new("llc")
+    let llc = llc_bin();
+    let out = Command::new(&llc)
         .args([
             "-march=nvptx64",
             "-mcpu=sm_70",
@@ -135,6 +145,13 @@ pub fn train_on_gpu_path(src: &str) -> Result<GpuTrain, String> {
 mod tests {
     use super::*;
     use crate::pipeline::compile_to_mir;
+
+    #[test]
+    fn llc_bin_resolves_an_installed_compiler() {
+        let name = llc_bin();
+        assert!(name.starts_with("llc"), "{name}");
+        assert!(Command::new(&name).arg("--version").output().is_ok(), "{name}");
+    }
 
     #[test]
     fn metal_mentions_kernel() {

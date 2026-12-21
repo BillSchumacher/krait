@@ -1,4 +1,4 @@
-use krait_domain::ast::BinOp;
+use krait_domain::ast::{BinOp, UnOp};
 use krait_domain::hir::*;
 use krait_domain::mir::*;
 use krait_domain::types::{IntTy, Type};
@@ -333,9 +333,14 @@ pub(crate) fn lower_expr(b: &mut Builder, expr: &HirExpr) -> Operand {
             }
         }
         HirExprKind::Binary { .. } => lower_binary(b, expr),
-        HirExprKind::Unary { expr: inner, .. } => {
+        HirExprKind::Unary { op, expr: inner } => {
             let v = lower_expr(b, inner);
-            assign_temp(b, expr, Rvalue::UnaryNeg(v))
+            let rv = if *op == UnOp::Not {
+                Rvalue::UnaryNot(v)
+            } else {
+                Rvalue::UnaryNeg(v)
+            };
+            assign_temp(b, expr, rv)
         }
         HirExprKind::Convert { .. } | HirExprKind::SimdCast { .. } => lower_convert(b, expr),
         HirExprKind::Call { name, args } => lower_call(b, expr, name, args),
@@ -668,7 +673,13 @@ fn expr_text(e: &HirExpr) -> String {
         HirExprKind::Bool(b) => b.to_string(),
         HirExprKind::Local(n) => n.clone(),
         HirExprKind::Const(c) => c.display(),
-        HirExprKind::Unary { expr, .. } => format!("-{}", expr_text(expr)),
+        HirExprKind::Unary { op, expr } => {
+            if *op == krait_domain::ast::UnOp::Not {
+                format!("!{}", expr_text(expr))
+            } else {
+                format!("-{}", expr_text(expr))
+            }
+        }
         HirExprKind::Binary { op, lhs, rhs } => {
             format!("{} {} {}", expr_text(lhs), bin_sym(*op), expr_text(rhs))
         }

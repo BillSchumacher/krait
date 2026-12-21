@@ -34,6 +34,16 @@ fn typeck_tensor_shape_normalized() {
 }
 
 #[test]
+fn typeck_unary_not_is_bool() {
+    let src = r#"
+        fn f(b: bool) -> bool { !b }
+    "#;
+    let p = parse_source("t.kr", src).unwrap();
+    let hir = typeck_program(&p).expect("typeck");
+    assert_eq!(hir.functions[0].ret, Type::Bool);
+}
+
+#[test]
 fn typeck_str_and_enum_match() {
     let src = r#"
         enum Kind { Fn, Ident, Eof }
@@ -50,6 +60,18 @@ fn typeck_str_and_enum_match() {
     let hir = typeck_program(&p).expect("typeck");
     assert_eq!(hir.functions[0].params[0].ty, Type::Enum("Kind".into()));
     assert_eq!(hir.functions[1].ret, Type::Int(IntTy::Usize));
+}
+
+#[test]
+fn typeck_argv_builtins() {
+    let src = r#"
+        fn n() -> usize { arg_count() }
+        fn a() -> str { arg(0) }
+    "#;
+    let p = parse_source("t.kr", src).unwrap();
+    let hir = typeck_program(&p).expect("typeck");
+    assert_eq!(hir.functions[0].ret, Type::Int(IntTy::Usize));
+    assert_eq!(hir.functions[1].ret, Type::Str);
 }
 
 #[test]

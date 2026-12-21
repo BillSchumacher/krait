@@ -1,6 +1,7 @@
 use crate::mir_lower::{lower_expr, Builder};
 use krait_domain::hir::*;
 use krait_domain::mir::*;
+use krait_domain::types::Type;
 
 pub(crate) fn lower_struct_lit(b: &mut Builder, expr: &HirExpr) -> Operand {
     let HirExprKind::StructLit { fields, .. } = &expr.kind else {
@@ -31,6 +32,22 @@ pub(crate) fn lower_field_place(b: &mut Builder, expr: &HirExpr) -> Place {
 fn place_base(b: &mut Builder, base: &HirExpr) -> LocalId {
     match &base.kind {
         HirExprKind::Local(n) => *b.names.get(n).unwrap_or(&LocalId(0)),
+        HirExprKind::Field { .. } => {
+            let place = lower_field_place(b, base);
+            let t = b.temp(Type::Ref {
+                mutable: true,
+                inner: Box::new(base.ty.clone()),
+            });
+            b.emit(MirStmt::Assign {
+                dest: Place::Local(t),
+                rvalue: Rvalue::Ref {
+                    mutable: true,
+                    place,
+                },
+                span: base.span.clone(),
+            });
+            t
+        }
         _ => {
             let op = lower_expr(b, base);
             let t = b.temp(base.ty.clone());

@@ -1,0 +1,38 @@
+// Stage-6 lexer probe: count self-host subset tokens in examples/lex_sample.kr.
+mod lex;
+use lex::Tokens;
+use lex::kind_str;
+use lex::kind_struct;
+use lex::kind_mod;
+use lex::kind_use;
+use lex::kind_percent;
+use lex::tokenize;
+
+fn count_kind(toks: &Tokens, kind: u8) -> i32 {
+    let n: usize = buf_len(&toks.kinds);
+    let mut i: usize = 0;
+    let mut c: i32 = 0;
+    while i < n {
+        if buf_byte(&toks.kinds, i) == kind {
+            c = c + 1;
+        }
+        i = i + 1;
+    }
+    c
+}
+
+fn main() -> i32 {
+    let src: str = read_file("examples/lex_sample.kr");
+    let toks: Tokens = tokenize(src);
+    let strs: i32 = count_kind(&toks, kind_str());
+    let structs: i32 = count_kind(&toks, kind_struct());
+    let mods: i32 = count_kind(&toks, kind_mod());
+    let uses: i32 = count_kind(&toks, kind_use());
+    let percents: i32 = count_kind(&toks, kind_percent());
+    print_i32(strs);
+    print_i32(structs);
+    print_i32(mods);
+    print_i32(uses);
+    print_i32(percents);
+    if strs == 1 && structs == 1 && mods == 1 && uses == 1 && percents == 1 { 0 } else { 1 }
+}

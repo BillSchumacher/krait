@@ -1,0 +1,287 @@
+// Symbol tables for the Krait-in-Krait compiler.
+mod util;
+use util::read_u32;
+use util::push_u32;
+use util::bytes_eq;
+use util::lit_eq;
+
+struct Ty {
+    kind: u8,
+    is_ref: u8,
+    is_mut: u8,
+    sid: u8,
+}
+
+fn ty_err() -> Ty { Ty { kind: 0, is_ref: 0, is_mut: 0, sid: 0 } }
+fn ty_i32() -> Ty { Ty { kind: 1, is_ref: 0, is_mut: 0, sid: 0 } }
+fn ty_bool() -> Ty { Ty { kind: 2, is_ref: 0, is_mut: 0, sid: 0 } }
+fn ty_usize() -> Ty { Ty { kind: 3, is_ref: 0, is_mut: 0, sid: 0 } }
+fn ty_u8() -> Ty { Ty { kind: 4, is_ref: 0, is_mut: 0, sid: 0 } }
+fn ty_str() -> Ty { Ty { kind: 5, is_ref: 0, is_mut: 0, sid: 0 } }
+fn ty_buf() -> Ty { Ty { kind: 6, is_ref: 0, is_mut: 0, sid: 0 } }
+fn ty_unit() -> Ty { Ty { kind: 7, is_ref: 0, is_mut: 0, sid: 0 } }
+fn ty_struct(sid: u8) -> Ty { Ty { kind: 8, is_ref: 0, is_mut: 0, sid: sid } }
+
+fn ty_ref(t: Ty, is_mut: u8) -> Ty {
+    Ty { kind: t.kind, is_ref: 1, is_mut: is_mut, sid: t.sid }
+}
+
+fn ty_deref(t: Ty) -> Ty {
+    Ty { kind: t.kind, is_ref: 0, is_mut: 0, sid: t.sid }
+}
+
+fn ty_eq(a: Ty, b: Ty) -> bool {
+    a.kind == b.kind && a.is_ref == b.is_ref && a.sid == b.sid
+}
+
+fn ty_int(t: Ty) -> bool {
+    t.is_ref == 0 && (t.kind == 1 || t.kind == 3 || t.kind == 4)
+}
+
+fn ty_compat(a: Ty, b: Ty) -> bool {
+    if ty_eq(a, b) { return true; }
+    if ty_int(a) && ty_int(b) { return true; }
+    if a.is_ref == 1 && b.is_ref == 1 && a.kind == b.kind && a.sid == b.sid { return true; }
+    false
+}
+
+struct Tab {
+    names: Buf,
+    noff: Buf,
+    nlen: Buf,
+    fn_name: Buf,
+    fn_arity: Buf,
+    fn_ret: Buf,
+    fn_poff: Buf,
+    fn_ptys: Buf,
+    st_name: Buf,
+    st_foff: Buf,
+    st_fcnt: Buf,
+    st_fname: Buf,
+    st_ftys: Buf,
+    loc_name: Buf,
+    loc_tys: Buf,
+    al_from: Buf,
+    al_to: Buf,
+    loaded: Buf,
+    err: i32,
+}
+
+fn tab_new() -> Tab {
+    Tab {
+        names: buf_new(),
+        noff: buf_new(),
+        nlen: buf_new(),
+        fn_name: buf_new(),
+        fn_arity: buf_new(),
+        fn_ret: buf_new(),
+        fn_poff: buf_new(),
+        fn_ptys: buf_new(),
+        st_name: buf_new(),
+        st_foff: buf_new(),
+        st_fcnt: buf_new(),
+        st_fname: buf_new(),
+        st_ftys: buf_new(),
+        loc_name: buf_new(),
+        loc_tys: buf_new(),
+        al_from: buf_new(),
+        al_to: buf_new(),
+        loaded: buf_new(),
+        err: 0,
+    }
+}
+
+fn intern_bytes(t: &mut Tab, src: str, start: usize, n: usize) -> usize {
+    let count: usize = buf_len(&t.nlen) / 4;
+    let mut i: usize = 0;
+    while i < count {
+        let off: usize = read_u32(&t.noff, i);
+        let ln: usize = read_u32(&t.nlen, i);
+        if ln == n {
+            let mut same: i32 = 1;
+            let mut k: usize = 0;
+            while k < n {
+                if buf_byte(&t.names, off + k) != str_byte(src, start + k) { same = 0; }
+                k = k + 1;
+            }
+            if same == 1 { return i; }
+        }
+        i = i + 1;
+    }
+    let off: usize = buf_len(&t.names);
+    let mut k: usize = 0;
+    while k < n {
+        buf_push(&mut t.names, str_byte(src, start + k));
+        k = k + 1;
+    }
+    push_u32(&mut t.noff, off);
+    push_u32(&mut t.nlen, n);
+    count
+}
+
+fn intern_lit(t: &mut Tab, lit: str) -> usize {
+    intern_bytes(t, lit, 0, str_len(lit))
+}
+
+fn intern_join(t: &mut Tab, prefix: usize, name: usize) -> usize {
+    if prefix >= buf_len(&t.nlen) / 4 { return name; }
+    let mut b: Buf = buf_new();
+    let po: usize = read_u32(&t.noff, prefix);
+    let pn: usize = read_u32(&t.nlen, prefix);
+    let mut i: usize = 0;
+    while i < pn {
+        buf_push(&mut b, buf_byte(&t.names, po + i));
+        i = i + 1;
+    }
+    buf_push(&mut b, 58);
+    buf_push(&mut b, 58);
+    let no: usize = read_u32(&t.noff, name);
+    let nn: usize = read_u32(&t.nlen, name);
+    i = 0;
+    while i < nn {
+        buf_push(&mut b, buf_byte(&t.names, no + i));
+        i = i + 1;
+    }
+    let s: str = buf_str(&b);
+    intern_lit(t, s)
+}
+
+fn name_eq_lit(t: &Tab, id: usize, lit: str) -> bool {
+    let off: usize = read_u32(&t.noff, id);
+    let n: usize = read_u32(&t.nlen, id);
+    if n != str_len(lit) { return false; }
+    let mut k: usize = 0;
+    while k < n {
+        if buf_byte(&t.names, off + k) != str_byte(lit, k) { return false; }
+        k = k + 1;
+    }
+    true
+}
+
+fn push_ty(buf: &mut Buf, t: Ty) {
+    buf_push(buf, t.kind);
+    buf_push(buf, t.is_ref);
+    buf_push(buf, t.is_mut);
+    buf_push(buf, t.sid);
+}
+
+fn get_ty(buf: &Buf, i: usize) -> Ty {
+    Ty {
+        kind: buf_byte(buf, i * 4),
+        is_ref: buf_byte(buf, i * 4 + 1),
+        is_mut: buf_byte(buf, i * 4 + 2),
+        sid: buf_byte(buf, i * 4 + 3),
+    }
+}
+
+fn clear_locals(t: &mut Tab) {
+    t.loc_name = buf_new();
+    t.loc_tys = buf_new();
+}
+
+fn add_local(t: &mut Tab, name: usize, ty: Ty) {
+    push_u32(&mut t.loc_name, name);
+    push_ty(&mut t.loc_tys, ty);
+}
+
+fn lookup_local(t: &Tab, name: usize) -> Ty {
+    let n: usize = buf_len(&t.loc_tys) / 4;
+    let mut i: usize = 0;
+    while i < n {
+        if read_u32(&t.loc_name, i) == name { return get_ty(&t.loc_tys, i); }
+        i = i + 1;
+    }
+    ty_err()
+}
+
+fn add_alias(t: &mut Tab, from: usize, to: usize) {
+    push_u32(&mut t.al_from, from);
+    push_u32(&mut t.al_to, to);
+}
+
+fn lookup_alias(t: &Tab, name: usize) -> usize {
+    let n: usize = buf_len(&t.al_from) / 4;
+    let mut i: usize = 0;
+    while i < n {
+        if read_u32(&t.al_from, i) == name { return read_u32(&t.al_to, i); }
+        i = i + 1;
+    }
+    name
+}
+
+fn lookup_fn(t: &Tab, name: usize) -> usize {
+    let n: usize = buf_len(&t.fn_arity);
+    let mut i: usize = 0;
+    while i < n {
+        if read_u32(&t.fn_name, i) == name { return i; }
+        i = i + 1;
+    }
+    n
+}
+
+fn lookup_struct(t: &Tab, name: usize) -> usize {
+    let n: usize = buf_len(&t.st_fcnt);
+    let mut i: usize = 0;
+    while i < n {
+        if read_u32(&t.st_name, i) == name { return i; }
+        i = i + 1;
+    }
+    n
+}
+
+fn resolve_name(t: &Tab, name: usize, prefix: usize) -> usize {
+    let aliased: usize = lookup_alias(t, name);
+    if aliased != name { return aliased; }
+    if prefix < buf_len(&t.nlen) / 4 {
+        let joined_try: usize = name;
+        let _ = joined_try;
+    }
+    name
+}
+
+fn field_ty(t: &Tab, sid: usize, fname: usize) -> Ty {
+    if sid >= buf_len(&t.st_fcnt) { return ty_err(); }
+    let off: usize = read_u32(&t.st_foff, sid);
+    let n: usize = buf_byte(&t.st_fcnt, sid) as usize;
+    let mut i: usize = 0;
+    while i < n {
+        if read_u32(&t.st_fname, off + i) == fname { return get_ty(&t.st_ftys, off + i); }
+        i = i + 1;
+    }
+    ty_err()
+}
+
+fn already_loaded(t: &Tab, name: usize) -> bool {
+    let n: usize = buf_len(&t.loaded) / 4;
+    let mut i: usize = 0;
+    while i < n {
+        if read_u32(&t.loaded, i) == name { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn mark_loaded(t: &mut Tab, name: usize) {
+    push_u32(&mut t.loaded, name);
+}
+
+fn builtin_ret(t: &Tab, name: usize) -> Ty {
+    if name_eq_lit(t, name, "arg_count") { return ty_usize(); }
+    if name_eq_lit(t, name, "arg") { return ty_str(); }
+    if name_eq_lit(t, name, "str_len") { return ty_usize(); }
+    if name_eq_lit(t, name, "str_byte") { return ty_u8(); }
+    if name_eq_lit(t, name, "read_file") { return ty_str(); }
+    if name_eq_lit(t, name, "write_file") { return ty_i32(); }
+    if name_eq_lit(t, name, "print_i32") { return ty_unit(); }
+    if name_eq_lit(t, name, "print_str") { return ty_unit(); }
+    if name_eq_lit(t, name, "buf_new") { return ty_buf(); }
+    if name_eq_lit(t, name, "buf_push") { return ty_unit(); }
+    if name_eq_lit(t, name, "buf_len") { return ty_usize(); }
+    if name_eq_lit(t, name, "buf_byte") { return ty_u8(); }
+    if name_eq_lit(t, name, "buf_str") { return ty_str(); }
+    ty_err()
+}
+
+fn is_builtin(t: &Tab, name: usize) -> bool {
+    builtin_ret(t, name).kind != 0
+}

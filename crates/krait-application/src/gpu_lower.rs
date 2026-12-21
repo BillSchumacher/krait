@@ -155,6 +155,12 @@ fn emit_rvalue(
             }
             Ok((format!("%{t}"), ty))
         }
+        Rvalue::UnaryNot(op) => {
+            let (a, ty) = emit_operand(s, f, op, tmp)?;
+            let t = fresh(tmp);
+            s.push_str(&format!("  %{t} = xor {ty} {a}, true\n"));
+            Ok((format!("%{t}"), ty))
+        }
         Rvalue::Ref { place, .. } => {
             let ptr = place_ptr(s, f, place, tmp)?;
             Ok((ptr, "ptr".into()))
@@ -271,6 +277,7 @@ fn metal_rvalue(f: &MirFn, rv: &Rvalue) -> Result<String, String> {
             metal_operand(f, rhs)?
         )),
         Rvalue::UnaryNeg(op) => Ok(format!("(-{})", metal_operand(f, op)?)),
+        Rvalue::UnaryNot(op) => Ok(format!("(!{})", metal_operand(f, op)?)),
         Rvalue::Ref { place, .. } => metal_place(f, place),
         other => Err(format!("metal lowering does not support {other:?}")),
     }

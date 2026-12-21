@@ -5,7 +5,7 @@ use crate::llvm_phase2::{
     emit_fault, emit_float_switch, emit_simd_cast, emit_simd_dot, emit_simd_dot_i8,
     emit_simd_from_lanes, phase2_decls,
 };
-use crate::llvm_types::{bin_inst, call_ret_ty, fresh, llvm_ty, sanitize};
+use crate::llvm_types::{bin_inst, call_ret_ty, coerce_llvm_int, fresh, llvm_ty, sanitize};
 use krait_domain::ast::BinOp;
 use krait_domain::mir::*;
 use krait_domain::types::Type;
@@ -113,6 +113,8 @@ fn emit_module(program: &MirProgram, opts: &CodegenOptions) -> String {
     }
     if opts.crate_type == "cdylib" {
         ir.push_str(&emit_boundary_wrappers(program));
+    } else if program.functions.iter().any(|f| f.name == "main") {
+        ir.push_str(&crate::llvm_selfhost::emit_c_main());
     }
     ir.push_str(&crate::llvm_phase2::emit_callback_trampolines(program));
     if opts.opt == krait_ports::OptLevel::O3 {
@@ -157,7 +159,7 @@ fn emit_fn(program: &MirProgram, f: &MirFn, opts: &CodegenOptions) -> String {
     s.push_str(&format!(
         "define {} @{}({}) {{\n",
         ret,
-        sanitize(&f.name),
+        crate::llvm_selfhost::fn_sym(&f.name, &opts.crate_type),
         params.join(", ")
     ));
     s.push_str("entry:\n");
@@ -275,7 +277,8 @@ fn emit_check(s: &mut String, f: &MirFn, kind: &CheckKind, tmp: &mut u32) {
         }
         CheckKind::Overflow { op, lhs, rhs, ty } => {
             let (a, lty) = emit_operand(s, f, lhs, tmp);
-            let (b, _) = emit_operand(s, f, rhs, tmp);
+            let (b0, rty) = emit_operand(s, f, rhs, tmp);
+            let b = coerce_llvm_int(s, &b0, &rty, &lty, tmp);
             let intr = match op {
                 BinOp::Add => "sadd",
                 BinOp::Sub => "ssub",
@@ -337,7 +340,8 @@ fn emit_rvalue(
         Rvalue::Use(op) => emit_operand(s, f, op, tmp),
         Rvalue::Binary { op, lhs, rhs } => {
             let (a, ty) = emit_operand(s, f, lhs, tmp);
-            let (b, _) = emit_operand(s, f, rhs, tmp);
+            let (b0, rty) = emit_operand(s, f, rhs, tmp);
+            let b = coerce_llvm_int(s, &b0, &rty, &ty, tmp);
             let t = fresh(tmp);
             let inst = bin_inst(*op, &ty);
             let out_ty = if matches!(
@@ -363,6 +367,12 @@ fn emit_rvalue(
             } else {
                 s.push_str(&format!("  %{t} = sub {ty} 0, {a}\n"));
             }
+            (format!("%{t}"), ty)
+        }
+        Rvalue::UnaryNot(op) => {
+            let (a, ty) = emit_operand(s, f, op, tmp);
+            let t = fresh(tmp);
+            s.push_str(&format!("  %{t} = xor {ty} {a}, true\n"));
             (format!("%{t}"), ty)
         }
         Rvalue::Cast { src, to } => emit_cast(s, f, src, to, tmp),
@@ -476,7 +486,9 @@ fn emit_cast(
             (format!("%{t}"), "float".into())
         }
         (a, b) if a.starts_with('i') && b.starts_with('i') => {
-            s.push_str(&format!("  %{t} = sext {a} {v} to {b}\n"));
+            let unsigned = crate::llvm_types::int_is_unsigned(&operand_type(f, src));
+            let op = crate::llvm_types::int_cast_op(a, b, unsigned);
+            s.push_str(&format!("  %{t} = {op} {a} {v} to {b}\n"));
             (format!("%{t}"), b.into())
         }
         (a, "float") if a.starts_with('i') => {

@@ -53,6 +53,15 @@ pub fn builtin_sig(name: &str) -> Option<(Vec<Type>, Type)> {
             ],
             Type::Int(IntTy::U8),
         )),
+        "buf_str" => Some((
+            vec![Type::Ref {
+                mutable: false,
+                inner: Box::new(Type::Buf),
+            }],
+            Type::Str,
+        )),
+        "arg_count" => Some((vec![], Type::Int(IntTy::Usize))),
+        "arg" => Some((vec![Type::Int(IntTy::Usize)], Type::Str)),
         _ => None,
     }
 }
@@ -72,6 +81,35 @@ mod tests {
         assert_eq!(ret, Type::Unit);
         assert_eq!(builtin_sig("buf_len").unwrap().1, Type::Int(IntTy::Usize));
         assert_eq!(builtin_sig("buf_byte").unwrap().1, Type::Int(IntTy::U8));
+        assert_eq!(builtin_sig("buf_str").unwrap().1, Type::Str);
+        assert_eq!(builtin_sig("arg_count").unwrap().1, Type::Int(IntTy::Usize));
+        assert_eq!(builtin_sig("arg").unwrap().1, Type::Str);
+    }
+}
+
+pub fn check_unary(
+    ck: &mut Typeck<'_>,
+    op: krait_domain::ast::UnOp,
+    expr: &krait_domain::ast::Expr,
+    expected: Option<&Type>,
+    span: krait_domain::Span,
+) -> HirExpr {
+    let e = ck.check_expr_pub(expr, expected);
+    if op == krait_domain::ast::UnOp::Not && e.ty != Type::Bool && e.ty != Type::Error {
+        ck.err(&span, "unary `!` requires a bool");
+    }
+    let ty = if op == krait_domain::ast::UnOp::Not {
+        Type::Bool
+    } else {
+        e.ty.clone()
+    };
+    HirExpr {
+        kind: HirExprKind::Unary {
+            op,
+            expr: Box::new(e),
+        },
+        ty,
+        span,
     }
 }
 
