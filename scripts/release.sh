@@ -33,13 +33,22 @@ rust_target_for() {
 
 find_runtime() {
   local candidate
-  for candidate in \
-    "${KRAIT_RUNTIME_LIB:-}" \
-    "$ROOT/target/${RUST_TARGET}/release/libkrait_runtime.a" \
-    "$ROOT/target/${RUST_TARGET}/debug/libkrait_runtime.a" \
-    "$ROOT/target/release/libkrait_runtime.a" \
+  local -a candidates=()
+  if [[ -n "${KRAIT_RUNTIME_LIB:-}" ]]; then
+    candidates+=("${KRAIT_RUNTIME_LIB}")
+  fi
+  # A musl or cross runtime must not be linked into a host-target archive.
+  if [[ "$USE_FOREIGN_RUNTIME" == "1" ]]; then
+    candidates+=(
+      "$ROOT/target/${RUST_TARGET}/release/libkrait_runtime.a"
+      "$ROOT/target/${RUST_TARGET}/debug/libkrait_runtime.a"
+    )
+  fi
+  candidates+=(
+    "$ROOT/target/release/libkrait_runtime.a"
     "$ROOT/target/debug/libkrait_runtime.a"
-  do
+  )
+  for candidate in "${candidates[@]}"; do
     if [[ -n "$candidate" && -f "$candidate" ]]; then
       printf '%s\n' "$candidate"
       return 0
@@ -63,6 +72,10 @@ require_static() {
 mkdir -p "$DIST"
 
 RUST_TARGET="$(rust_target_for)"
+USE_FOREIGN_RUNTIME=0
+if [[ -z "${KRAIT_BIN:-}" && -n "$RUST_TARGET" ]] && rustup target list --installed | grep -qx "$RUST_TARGET"; then
+  USE_FOREIGN_RUNTIME=1
+fi
 
 if [[ -n "${KRAIT_BIN:-}" && -x "${KRAIT_BIN}" ]]; then
   HOST_BIN="$KRAIT_BIN"
@@ -80,7 +93,7 @@ else
   fi
 fi
 
-if [[ -z "${KRAIT_BIN:-}" && -n "$RUST_TARGET" ]] && rustup target list --installed | grep -qx "$RUST_TARGET"; then
+if [[ "$USE_FOREIGN_RUNTIME" == "1" ]]; then
   cargo build -p krait-runtime --target "$RUST_TARGET" --release
 fi
 if ! find_runtime >/dev/null; then
@@ -92,9 +105,10 @@ if [[ -z "${KRAIT_RUNTIME_LIB:-}" ]]; then
   KRAIT_RUNTIME_LIB="$(find_runtime || true)"
   export KRAIT_RUNTIME_LIB
 fi
+echo "runtime library: ${KRAIT_RUNTIME_LIB:-missing}"
 
 PACKAGE_TARGET="$TARGET"
-if [[ -z "${KRAIT_BIN:-}" ]]; then
+if [[ "$USE_FOREIGN_RUNTIME" == "1" ]]; then
   case "$RUST_TARGET" in
     x86_64-unknown-linux-musl) PACKAGE_TARGET="linux-amd64-musl" ;;
     aarch64-unknown-linux-musl) PACKAGE_TARGET="linux-arm64-musl" ;;

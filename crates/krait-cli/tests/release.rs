@@ -165,11 +165,15 @@ fn release_script_builds_archives_and_checksums() {
         .env("KRAIT_BIN", krait_bin())
         .output()
         .expect("scripts/release.sh");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
-        "release.sh failed: stdout={} stderr={}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        "release.sh failed: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        !stdout.contains("unknown-linux-musl"),
+        "a host krait must not link a musl runtime into the gnu archive: {stdout}"
     );
     assert!(dist.join("SHA256SUMS").exists());
 }
