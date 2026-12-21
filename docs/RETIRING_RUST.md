@@ -35,6 +35,8 @@ $ readelf -d ./krait-app
 - `dist/krait-selfhost-<version>-<target>.tar.gz` — standalone `krait-selfhost`, `LICENSE`, `README.md`
 - `dist/SHA256SUMS` — SHA-256 checksums for those archives
 
+The self-hosted compiler accepts `krait release --out dist --target linux-amd64 --selfhost`. It rebuilds `selfhost/krait.kr`, packs `krait-<version>-<target>.tar.gz` and, with `--selfhost`, `krait-selfhost-<version>-<target>.tar.gz`, and writes `SHA256SUMS` with `sha256sum` or `shasum`. Those archives contain the compiler, `LICENSE`, and `README.md`. The runtime is already linked into the binary, so this path does not ship `libkrait_runtime.a` and does not invoke `crates/`. `KRAIT_SELFHOST_RELEASE=1 KRAIT_BIN=./krait ./scripts/release.sh` uses that path. The Rust host `krait release` still packs `libkrait_runtime.a` for LLVM builds.
+
 `<target>` is the Go-style name (`linux-amd64`, `linux-arm64`, `darwin-arm64`).
 
 Push a tag that matches the workspace version, for example `v0.1.0`, to run `.github/workflows/release.yml`. That workflow builds `linux-amd64`, `linux-arm64`, and `darwin-arm64` archives and publishes them with `SHA256SUMS` on a GitHub Release named `v0.1.0`. GitHub generates the release notes from the commits since the previous tag. `workflow_dispatch` builds the same archives without creating a release unless the run is on a `v*` tag.
@@ -65,6 +67,7 @@ krait check <file.kr> [--json]
 krait build <file.kr> [--target T] [--static|--dynamic] [--unproved] [--runtime LIB] [--emit-c OUT.c] [-o BIN]
 krait test <file.kr> [--runtime LIB] [-o BIN]
 krait axioms <file.kr>
+krait release [--out DIR] [--target T] [--selfhost]
 ```
 
 - `check` prints `ok: <file>` or a host diagnostic, `K0201 <file>:<line>: <message>`, on stderr. `--json` prints the diagnostic object.
@@ -94,7 +97,7 @@ The self-hosted compiler in `selfhost/krait.kr` must match the Rust host on all 
 - [x] `krait check`, `krait build`, `krait test`, and `krait axioms` exist with host-compatible diagnostics
 - [x] Proved vs `--unproved` builds preserve the host safety model
 - [x] Runtime ABI (`libkrait_runtime`) is either emitted by the self-hosted compiler or replaced by a Krait runtime
-- [ ] Release archives and `SHA256SUMS` can be produced without invoking `crates/`
+- [x] Release archives and `SHA256SUMS` can be produced without invoking `crates/`
 - [ ] CI runs `scripts/verify-selfhost-bootstrap.sh` and `scripts/release.sh` using only the previous static `krait` binary
 
 When every box is checked, delete `crates/`, keep `selfhost/`, and build future releases from the prior static `krait` binary.
