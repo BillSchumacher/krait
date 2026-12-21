@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/krait-domain",
+    "crates/krait-ports",
+    "crates/krait-application",
+    "crates/krait-adapters",
+    "crates/krait-cli",
+    "crates/krait-runtime",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "LicenseRef-MITNC-1.0"
+description = "Krait verified systems language. License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5)."
+authors = ["Bill Schumacher"]
+repository = "https://github.com/BillSchumacher/krait"
+rust-version = "1.83"
+
+[workspace.dependencies]
+krait-domain = { path = "crates/krait-domain" }
+krait-ports = { path = "crates/krait-ports" }
+krait-application = { path = "crates/krait-application" }
+krait-adapters = { path = "crates/krait-adapters" }
+krait-runtime = { path = "crates/krait-runtime" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "1"
