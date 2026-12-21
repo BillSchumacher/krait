@@ -96,6 +96,12 @@ From a release tarball:
 KRAIT_BIN=./krait ./scripts/selfcompile.sh
 ```
 
+CI downloads the `v0.1.2` self-hosted binary and runs the same bootstrap, plus `scripts/release.sh`, without cargo:
+
+```bash
+./scripts/ci-bootstrap.sh
+```
+
 `scripts/selfcompile.sh` passes those flags to the driver. It does not invoke the linker itself. Stage 2 and stage 3 must emit the same C.
 
 ## Layout
