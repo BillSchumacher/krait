@@ -1,5 +1,6 @@
 // Self-host compiler driver.
 // krait <check|build|test|axioms> <file.kr> [options]
+// krait release [--out DIR] [--target T] [--selfhost] writes archives and SHA256SUMS.
 // krait build accepts --target, --static, --dynamic, --runtime, --emit-c, and -o.
 // The positional form `<in.kr> <out.c>` remains so earlier drivers keep working.
 // A proved build elides a discharged overflow or division check and rejects the rest.

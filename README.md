@@ -71,7 +71,7 @@ python3 python/tests/test_bf16_kernel.py
 - `krait test` builds a `.kr` file and runs it. `main` returns `0` on success.
 - `krait axioms` prints the axiom manifest.
 - `krait build --target linux-amd64 --static` emits a self-contained static Linux binary. Go-style aliases (`linux-amd64`, `linux-arm64`, `darwin-arm64`) and musl triples are accepted.
-- `krait release` writes versioned archives and `SHA256SUMS` under `dist/`. See [docs/RETIRING_RUST.md](docs/RETIRING_RUST.md).
+- `krait release` writes versioned archives and `SHA256SUMS` under `dist/`. The self-hosted compiler's `release` command does this without invoking `crates/`. See [docs/RETIRING_RUST.md](docs/RETIRING_RUST.md).
 - Push a `v*` tag that matches the workspace version. [`.github/workflows/release.yml`](.github/workflows/release.yml) builds `linux-amd64`, `linux-arm64`, and `darwin-arm64` and attaches them to a GitHub Release named with that tag. The notes are generated from the commits since the previous tag. The host archive includes `libkrait_runtime.a`.
 
 NaN is allowed unless you say otherwise. `#[forbid_nan]` demands a proof that the float operations in that function do not produce one.

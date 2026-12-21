@@ -4,6 +4,7 @@ mod cx;
 mod diag;
 mod emit;
 mod link;
+mod rel;
 mod util;
 use cx::cc_new;
 use cx::Cc;
@@ -34,6 +35,7 @@ fn run() -> i32 {
     if str_eq(a, "build") { return cmd_build(); }
     if str_eq(a, "test") { return cmd_test(); }
     if str_eq(a, "axioms") { return cmd_axioms(); }
+    if str_eq(a, "release") { return cmd_release(); }
     if is_legacy(a) { return legacy(); }
     eprint_tick("unknown command `", a);
     2
@@ -117,6 +119,66 @@ fn cmd_test() -> i32 {
     }
     eprint_status(status);
     1
+}
+
+fn cmd_release() -> i32 {
+    let mut out: str = "dist";
+    let mut target: str = "linux-amd64";
+    let mut selfhost: i32 = 0;
+    let mut i: usize = 2;
+    while i < arg_count() {
+        let a: str = arg(i);
+        if str_eq(a, "--selfhost") {
+            selfhost = 1;
+            i = i + 1;
+        } else if str_eq(a, "--out") {
+            i = i + 1;
+            if i >= arg_count() {
+                eprint_line("release failed: missing --out");
+                return 2;
+            }
+            out = arg(i);
+            i = i + 1;
+        } else if str_eq(a, "--target") {
+            i = i + 1;
+            if i >= arg_count() {
+                eprint_line("release failed: missing --target");
+                return 2;
+            }
+            target = arg(i);
+            i = i + 1;
+        } else {
+            eprint_tick("unknown release option `", a);
+            return 2;
+        }
+    }
+    if rel::ensure_dir(out) != 0 { return 1; }
+    let stage: str = rel::join2(out, ".stage-krait");
+    if rel::ensure_dir(stage) != 0 { return 1; }
+    let bin: str = rel::join2(stage, "krait");
+    if release_build(bin, target) != 0 { return 1; }
+    if selfhost == 1 {
+        if rel::copy_file(bin, rel::join2(stage, "krait-selfhost")) != 0 { return 1; }
+    }
+    if rel::copy_file("LICENSE", rel::join2(stage, "LICENSE")) != 0 { return 1; }
+    if rel::copy_file("README.md", rel::join2(stage, "README.md")) != 0 { return 1; }
+    rel::finish(out, target, stage, selfhost)
+}
+
+fn release_build(bin: str, target: str) -> i32 {
+    let mut c: Cc = cc_new();
+    c.proved = 0;
+    if cc::compile_path(&mut c, "selfhost/krait.kr") != 0 {
+        eprint_str(diag::build_line(&c));
+        return 1;
+    }
+    let cpath: str = with_dot_c(bin);
+    if write_file(cpath, emit::finish(&mut c)) != 0 { return 1; }
+    if link_user(cpath, bin, target, 1, "") != 0 {
+        eprint_line("release failed: link");
+        return 1;
+    }
+    0
 }
 
 fn cmd_axioms() -> i32 {

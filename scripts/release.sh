@@ -71,6 +71,22 @@ require_static() {
 
 mkdir -p "$DIST"
 
+# A self-hosted krait writes the archives and SHA256SUMS itself.
+# This path does not invoke cargo or crates/.
+if [[ -n "${KRAIT_BIN:-}" && -x "${KRAIT_BIN}" && "${KRAIT_SELFHOST_RELEASE:-}" == "1" ]]; then
+  echo "selfhost release ${VERSION} for ${TARGET}"
+  "$KRAIT_BIN" release --out "$DIST" --target "$TARGET" --selfhost
+  echo "verifying SHA256SUMS"
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "$DIST" && sha256sum -c SHA256SUMS)
+  else
+    (cd "$DIST" && shasum -a 256 -c SHA256SUMS)
+  fi
+  echo "release artifacts in $DIST"
+  ls -l "$DIST"
+  exit 0
+fi
+
 RUST_TARGET="$(rust_target_for)"
 USE_FOREIGN_RUNTIME=0
 if [[ -z "${KRAIT_BIN:-}" && -n "$RUST_TARGET" ]] && rustup target list --installed | grep -qx "$RUST_TARGET"; then
