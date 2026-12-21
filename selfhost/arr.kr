@@ -114,7 +114,7 @@ fn emit_decl(c: &mut Cc, t: Ty, name: usize) {
         emit_cname(c, name);
         return;
     }
-    if t.kind == 9 && t.is_ref == 1 && t.cg != 0 {
+    if t.kind == 9 && t.is_ref == 1 && (t.cg != 0 || tab::slice_ty(t)) {
         emit_elem(c, elem_of(t));
         emit_str(&mut c.out, "* ");
         emit_cname(c, name);
@@ -234,6 +234,12 @@ fn emit_arg(c: &mut Cc, pty: Ty, at: Ty, piece: str) {
     }
     if pty.kind == 9 && pty.is_ref == 0 && pty.cg != 0 {
         emit_cg_arg(c, at, piece);
+        return;
+    }
+    if tab::slice_ty(pty) && pty.is_ref == 1 {
+        emit_cast_open(c, tab::arr_elem(pty));
+        emit_str(&mut c.out, piece);
+        emit_str(&mut c.out, ")");
         return;
     }
     emit_val(c, pty, piece);

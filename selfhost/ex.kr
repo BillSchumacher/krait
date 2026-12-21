@@ -58,16 +58,14 @@ fn cmp_ty(c: &mut Cc, a: Ty, b: Ty) {
 }
 fn fit(c: &mut Cc, want: Ty, got: Ty) {
     if tab::floaty(want) && got.kind == 10 && c.flt == 1 { return; }
+    if tab::slice_arg(want, got) { return; }
     check(c, want, got);
 }
 fn emit_or(c: &mut Cc) -> Ty {
     let mut t: Ty = emit_and(c);
     while eat(c, lex::kind_oror()) {
-        check(c, t, ty_bool());
-        emit_str(&mut c.out, " || ");
-        t = emit_and(c);
-        check(c, t, ty_bool());
-        t = ty_bool();
+        check(c, t, ty_bool()); emit_str(&mut c.out, " || ");
+        t = emit_and(c); check(c, t, ty_bool()); t = ty_bool();
     }
     if t.kind == 2 { c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0; }
     t
@@ -75,11 +73,8 @@ fn emit_or(c: &mut Cc) -> Ty {
 fn emit_and(c: &mut Cc) -> Ty {
     let mut t: Ty = emit_cmp(c);
     while eat(c, lex::kind_ampamp()) {
-        check(c, t, ty_bool());
-        emit_str(&mut c.out, " && ");
-        t = emit_cmp(c);
-        check(c, t, ty_bool());
-        t = ty_bool();
+        check(c, t, ty_bool()); emit_str(&mut c.out, " && ");
+        t = emit_cmp(c); check(c, t, ty_bool()); t = ty_bool();
     }
     if t.kind == 2 { c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0; }
     t
@@ -99,6 +94,25 @@ fn emit_cmp(c: &mut Cc) -> Ty {
     }
     if t.kind == 2 { c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0; }
     t
+}
+fn emit_forall(c: &mut Cc) -> Ty {
+    let mut going: i32 = 1;
+    while going == 1 && peek(c) != lex::kind_eof() {
+        expect(c, lex::kind_ident());
+        expect(c, lex::kind_in());
+        skip_forall_bound(c);
+        expect(c, lex::kind_dotdot());
+        skip_forall_bound(c);
+        if eat(c, lex::kind_comma()) == false { going = 0; }
+    }
+    expect(c, lex::kind_lbrace());
+    let t: Ty = emit_expr(c);
+    expect(c, lex::kind_rbrace());
+    check(c, t, ty_bool());
+    ty_bool()
+}
+fn skip_forall_bound(c: &mut Cc) {
+    let save: Buf = c.out; c.out = buf_new(); let _ = emit_expr(c); c.out = save;
 }
 fn emit_add(c: &mut Cc) -> Ty {
     let prefix: Buf = c.out;
@@ -175,19 +189,8 @@ fn emit_cast(c: &mut Cc) -> Ty {
     t
 }
 fn emit_unary(c: &mut Cc) -> Ty {
-    if eat(c, lex::kind_bang()) {
-        emit_str(&mut c.out, "!");
-        let t: Ty = emit_unary(c);
-        check(c, t, ty_bool());
-        c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
-        return ty_bool();
-    }
-    if eat(c, lex::kind_minus()) {
-        emit_str(&mut c.out, "-");
-        let t: Ty = emit_unary(c);
-        c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
-        return t;
-    }
+    if eat(c, lex::kind_bang()) { emit_str(&mut c.out, "!"); let t: Ty = emit_unary(c); check(c, t, ty_bool()); c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0; return ty_bool(); }
+    if eat(c, lex::kind_minus()) { emit_str(&mut c.out, "-"); let t: Ty = emit_unary(c); c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0; return t; }
     if eat(c, lex::kind_amp()) {
         let mut m: u8 = 0;
         if eat(c, lex::kind_mut()) { m = 1; }
@@ -386,31 +389,13 @@ fn emit_primary(c: &mut Cc) -> Ty {
     c.rng_known = 0;
     c.rng_lt_set = 0;
     c.rng_hi_set = 0;
-    if peek(c) == lex::kind_ident() {
-        return emit_ident_primary(c);
-    }
-    if peek(c) == lex::kind_int() {
-        range::use_lit(c, c.i);
-        lit::emit_tok(c, c.i);
-        bump(c);
-        return ty_i32();
-    }
-    if peek(c) == lex::kind_float() {
-        lit::emit_tok(c, c.i);
-        bump(c);
-        c.flt = 1;
-        return tab::ty_f32();
-    }
-    if peek(c) == lex::kind_match() {
-        return emit_match(c);
-    }
+    if peek(c) == lex::kind_ident() { return emit_ident_primary(c); }
+    if peek(c) == lex::kind_int() { range::use_lit(c, c.i); lit::emit_tok(c, c.i); bump(c); return ty_i32(); }
+    if peek(c) == lex::kind_float() { lit::emit_tok(c, c.i); bump(c); c.flt = 1; return tab::ty_f32(); }
+    if peek(c) == lex::kind_match() { return emit_match(c); }
     if eat(c, lex::kind_true()) { emit_str(&mut c.out, "1"); return ty_bool(); }
     if eat(c, lex::kind_false()) { emit_str(&mut c.out, "0"); return ty_bool(); }
-    if peek(c) == lex::kind_str() {
-        lit::emit_str_lit(c, c.i);
-        bump(c);
-        return ty_str();
-    }
+    if peek(c) == lex::kind_str() { lit::emit_str_lit(c, c.i); bump(c); return ty_str(); }
     if eat(c, lex::kind_lparen()) {
         emit_str(&mut c.out, "(");
         let t: Ty = emit_expr(c);
@@ -427,6 +412,7 @@ fn emit_primary(c: &mut Cc) -> Ty {
 }
 fn emit_ident_primary(c: &mut Cc) -> Ty {
     let name: usize = lit::emit_qname(c);
+    if tab::name_eq_lit(&c.tab, name, "forall") { return emit_forall(c); }
     if c.no_struct == 0 && peek(c) == lex::kind_lbrace() {
         return emit_struct_lit(c, name);
     }
