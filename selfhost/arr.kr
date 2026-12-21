@@ -10,6 +10,19 @@ use tab::Ty;
 use util::emit_str;
 use util::emit_usize;
 
+fn infer_len(prev: i32, at: Ty, pty: Ty) -> i32 {
+    if pty.kind != 9 || pty.sid != 0 {
+        return prev;
+    }
+    let got: Ty = tab::ty_deref(at);
+    if got.kind != 9 || got.sid == 0 {
+        return 0 - 1;
+    }
+    if prev == 0 { return got.sid as i32; }
+    if prev != got.sid as i32 { return 0 - 1; }
+    prev
+}
+
 fn ty_i32_array(n: i32) -> Ty {
     if n < 1 || n > 255 {
         return tab::ty_err();
@@ -26,6 +39,11 @@ fn emit_decl(c: &mut Cc, t: Ty, name: usize) {
         emit_str(&mut c.out, "]");
         return;
     }
+    if t.kind == 9 && t.is_ref == 1 && t.sid == 0 {
+        emit_str(&mut c.out, "int* ");
+        emit_cname(c, name);
+        return;
+    }
     if t.kind == 9 && t.is_ref == 1 {
         emit_str(&mut c.out, "int (*");
         emit_cname(c, name);
@@ -34,6 +52,9 @@ fn emit_decl(c: &mut Cc, t: Ty, name: usize) {
         emit_str(&mut c.out, "]");
         return;
     }
+    if t.kind == 9 && t.sid == 0 {
+        c.tab.err = 1;
+    }
     emit_ty(c, t);
     emit_str(&mut c.out, " ");
     emit_cname(c, name);
@@ -41,7 +62,7 @@ fn emit_decl(c: &mut Cc, t: Ty, name: usize) {
 
 fn finish_index(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str, idx: Ty, known: i32, lo: i32, hi: i32) -> Ty {
     c.out = buf_new();
-    if base.is_ref == 1 {
+    if base.is_ref == 1 && inner.sid != 0 {
         emit_str(&mut c.out, "(*");
         emit_str(&mut c.out, base_c);
         emit_str(&mut c.out, ")");
@@ -57,7 +78,7 @@ fn finish_index(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str, idx: T
     if idx.is_ref == 1 || (idx.kind != 1 && idx.kind != 3 && idx.kind != 4) {
         c.tab.err = 1;
     }
-    if known == 1 && lo == hi {
+    if known == 1 && lo == hi && inner.sid != 0 {
         let lim: i32 = inner.sid as i32;
         if lo < 0 || lo >= lim {
             c.tab.err = 1;

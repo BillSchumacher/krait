@@ -121,6 +121,9 @@ fn scan_fn(c: &mut Cc) {
     expect(c, lex::kind_ident());
     let name: usize = qualify_def(c, intern_tok(c, i));
     push_u32(&mut c.tab.fn_name, name);
+    let cg: usize = cx::parse_const_param(c);
+    push_u32(&mut c.tab.fn_cg, cg);
+    c.tab.cg_cur = cg;
     expect(c, lex::kind_lparen());
     let poff: usize = buf_len(&c.tab.fn_ptys) / 4;
     push_u32(&mut c.tab.fn_poff, poff);
@@ -150,6 +153,7 @@ fn scan_fn(c: &mut Cc) {
         skip_braces(c);
     }
     skip_braces(c);
+    c.tab.cg_cur = 0;
 }
 
 fn walk_collect(c: &mut Cc, path: str, module: str, structs_only: i32) {

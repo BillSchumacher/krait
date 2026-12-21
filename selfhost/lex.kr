@@ -57,6 +57,7 @@ fn kind_match() -> u8 { 47 }
 fn kind_lbracket() -> u8 { 48 }
 fn kind_rbracket() -> u8 { 49 }
 fn kind_pub() -> u8 { 50 }
+fn kind_const() -> u8 { 51 }
 
 fn is_ident_start(b: u8) -> bool {
     (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
@@ -108,6 +109,7 @@ fn keyword_kind(src: str, start: usize, end: usize) -> u8 {
     if ident_is(src, start, end, "enum") { return kind_enum(); }
     if ident_is(src, start, end, "match") { return kind_match(); }
     if ident_is(src, start, end, "pub") { return kind_pub(); }
+    if ident_is(src, start, end, "const") { return kind_const(); }
     kind_ident()
 }
 
