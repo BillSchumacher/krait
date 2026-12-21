@@ -39,11 +39,35 @@ fn emit_qname(c: &mut Cc) -> usize {
     if eat(c, lex::kind_coloncolon()) {
         let j: usize = c.i;
         expect(c, lex::kind_ident());
-        name = tab::intern_join(&mut c.tab, name, intern_tok(c, j));
+        let right: usize = intern_tok(c, j);
+        name = resolve_path(c, name, right);
     } else {
         name = resolve_val(c, name);
     }
     name
+}
+
+fn path_known(c: &Cc, name: usize) -> bool {
+    if tab::lookup_fn(&c.tab, name) < buf_len(&c.tab.fn_arity) { return true; }
+    if tab::lookup_struct(&c.tab, name) < buf_len(&c.tab.st_fcnt) { return true; }
+    if tab::lookup_enum(&c.tab, name) < buf_len(&c.tab.en_vcnt) { return true; }
+    tab::enum_tag(&c.tab, name) >= 0
+}
+
+fn resolve_path(c: &mut Cc, left: usize, right: usize) -> usize {
+    let joined: usize = tab::intern_join(&mut c.tab, left, right);
+    if path_known(c, joined) { return joined; }
+    let aliased: usize = tab::lookup_alias(&c.tab, left);
+    if aliased != left {
+        let via: usize = tab::intern_join(&mut c.tab, aliased, right);
+        if path_known(c, via) { return via; }
+    }
+    if c.prefix < 999999 {
+        let pref: usize = tab::intern_join(&mut c.tab, c.prefix, left);
+        let via: usize = tab::intern_join(&mut c.tab, pref, right);
+        if path_known(c, via) { return via; }
+    }
+    joined
 }
 
 fn emit_str_lit(c: &mut Cc, i: usize) {

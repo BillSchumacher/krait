@@ -421,13 +421,27 @@ fn collect_mod_names(c: &mut Cc, path: str) -> Buf {
         if eat(c, lex::kind_mod()) {
             let i: usize = c.i;
             expect(c, lex::kind_ident());
-            util::push_u32(&mut names, intern_tok(c, i));
-            let _ = eat(c, lex::kind_semi());
+            if peek(c) == lex::kind_lbrace() {
+                skip_braces(c);
+            } else {
+                util::push_u32(&mut names, intern_tok(c, i));
+                let _ = eat(c, lex::kind_semi());
+            }
         } else {
             bump(c);
         }
     }
     names
+}
+
+fn push_prefix(c: &mut Cc, name: usize) -> usize {
+    let old: usize = c.prefix;
+    if old < 999999 {
+        c.prefix = tab::intern_join(&mut c.tab, old, name);
+    } else {
+        c.prefix = name;
+    }
+    old
 }
 
 fn set_prefix(c: &mut Cc, module: str) {

@@ -93,7 +93,7 @@ krait release [--out DIR] [--target T] [--selfhost]
 - `--static` adds `-static -fuse-ld=lld`. `--dynamic` leaves the link shared. When `-o` is set and neither flag is given, the link is static.
 - `--target` accepts the same Go-style aliases and musl, GNU, and Darwin triples as the host table above. Any other value is forwarded to `clang` unchanged.
 - A proved build drops an overflow, division, or bounds check whose bounds were discharged, and rejects the rest with `K0302`, `K0303`, or `K0301`. A name assigned in a loop loses its initializer bounds, so `step = step + 1` is `K0302` unless the new bounds are proved. `--unproved` and `--debug` keep those checks as calls to `krait_panic_overflow` or `krait_panic_bounds`. An `--unproved` array index is an lvalue, so `w[0] = ...` compiles.
-- A missing `mod name;` file is `K0002`. Two live named borrows of one place conflict with `K0402` when either is mutable, and an assignment to a borrowed place is `K0403`. Temporary borrows check those loans and do not create new ones.
+- A missing `mod name;` file is `K0002`. Inline `mod name { ... }` modules are accepted, including a struct, enum, or function declared in the module. Two live named borrows of one place conflict with `K0402` when either is mutable, and an assignment to a borrowed place is `K0403`. Temporary borrows check those loans and do not create new ones.
 - `exec(path, args)` is the runtime call that runs `clang`. `args` is a `Buf` of NUL-separated arguments.
 - The positional form `<in.kr> <out.c>` still writes C, so earlier invocations keep working.
 
