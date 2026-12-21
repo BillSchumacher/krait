@@ -5,6 +5,7 @@ pub mod fake;
 pub mod fs;
 pub mod llvm;
 pub mod llvm_driver;
+pub mod llvm_link;
 pub mod llvm_fp8;
 pub mod llvm_phase2;
 pub mod llvm_phase3;

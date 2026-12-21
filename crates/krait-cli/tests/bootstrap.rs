@@ -1,0 +1,38 @@
+use std::path::PathBuf;
+use std::process::Command;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+#[test]
+fn verify_selfhost_bootstrap_script_reaches_stage3_fixed_point() {
+    let script = repo_root().join("scripts/verify-selfhost-bootstrap.sh");
+    assert!(
+        script.exists(),
+        "scripts/verify-selfhost-bootstrap.sh must exist"
+    );
+    let output = Command::new("bash")
+        .arg(&script)
+        .current_dir(repo_root())
+        .env("KRAIT_BIN", env!("CARGO_BIN_EXE_krait"))
+        .env_remove("KRAIT_RUNTIME_LIB")
+        .output()
+        .expect("run bootstrap verification");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "bootstrap verification failed: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("stage2") && stdout.contains("stage3"),
+        "expected stage2/stage3 fixed-point report: {stdout}"
+    );
+    assert!(
+        stdout.to_lowercase().contains("fixed-point")
+            || stdout.to_lowercase().contains("fixed point")
+            || stdout.contains("equivalent"),
+        "expected fixed-point equivalence message: {stdout}"
+    );
+}

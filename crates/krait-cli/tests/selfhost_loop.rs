@@ -5,6 +5,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
+mod common;
+use common::runtime_lib;
+
 fn dummy(output: PathBuf) -> BuildOptions {
     let cache = output
         .file_name()
@@ -20,37 +23,8 @@ fn dummy(output: PathBuf) -> BuildOptions {
         output,
         cache_dir: PathBuf::from(format!("/tmp/krait-selfhost-loop-cache-{cache}")),
         crate_type: "bin".into(),
+        link: krait_domain::LinkMode::Default,
     }
-}
-
-fn runtime_lib() -> PathBuf {
-    let mut roots = vec![
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug"),
-        PathBuf::from("target/debug"),
-    ];
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            roots.push(dir.to_path_buf());
-            roots.push(dir.join(".."));
-        }
-    }
-    for root in roots {
-        let direct = root.join("libkrait_runtime.a");
-        if direct.exists() {
-            return direct;
-        }
-        let deps = root.join("deps");
-        if let Ok(entries) = std::fs::read_dir(&deps) {
-            for e in entries.flatten() {
-                let name = e.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with("libkrait_runtime") && name.ends_with(".a") {
-                    return e.path();
-                }
-            }
-        }
-    }
-    panic!("libkrait_runtime.a not found");
 }
 
 fn compile_generated_c(c_path: &str, bin_path: &str) {
@@ -115,7 +89,10 @@ fn krait_compiler_written_in_krait_compiles_itself() {
         .status()
         .expect("stage2 kraitc compiles add.kr");
     assert!(status.success(), "{status}");
-    compile_generated_c("/tmp/krait-selfhost-loop-add.c", "/tmp/krait-selfhost-loop-add");
+    compile_generated_c(
+        "/tmp/krait-selfhost-loop-add.c",
+        "/tmp/krait-selfhost-loop-add",
+    );
     let run = Command::new("/tmp/krait-selfhost-loop-add")
         .status()
         .expect("run add");

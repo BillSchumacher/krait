@@ -17,6 +17,7 @@ fn dummy_build(target: TargetTriple, output: PathBuf, cache: PathBuf) -> BuildOp
         output,
         cache_dir: cache,
         crate_type: "bin".into(),
+        link: krait_domain::LinkMode::Default,
     }
 }
 
@@ -63,6 +64,7 @@ fn simd_cast_llvm_is_vector_not_scalar_loop() {
             cache_dir: PathBuf::from("/tmp/krait-simd-cache"),
             output: PathBuf::from("/tmp/krait-simd.ll"),
             crate_type: "bin".into(),
+            link: krait_domain::LinkMode::Default,
         };
         let ir = backend.emit_ir(&fe.mir, &opts).unwrap();
         assert!(
@@ -129,6 +131,7 @@ fn simd_dot_and_i8_dot_lower() {
                 cache_dir: PathBuf::from("/tmp/krait-dot"),
                 output: PathBuf::from("/tmp/krait-dot.ll"),
                 crate_type: "bin".into(),
+                link: krait_domain::LinkMode::Default,
             },
         )
         .unwrap();
@@ -151,6 +154,7 @@ fn simd_dot_and_i8_dot_lower() {
                 cache_dir: PathBuf::from("/tmp/krait-dot-a64"),
                 output: PathBuf::from("/tmp/krait-dot-a64.ll"),
                 crate_type: "bin".into(),
+                link: krait_domain::LinkMode::Default,
             },
         )
         .unwrap();
@@ -181,6 +185,7 @@ fn float_mode_switch_saves_mxcsr_or_fpcr() {
                 cache_dir: PathBuf::from("/tmp/krait-fm"),
                 output: PathBuf::from("/tmp/krait-fm.ll"),
                 crate_type: "bin".into(),
+                link: krait_domain::LinkMode::Default,
             },
         )
         .unwrap();
@@ -210,6 +215,7 @@ fn float_mode_toward_zero_sets_rounding() {
                 cache_dir: PathBuf::from("/tmp/krait-rz"),
                 output: PathBuf::from("/tmp/krait-rz.ll"),
                 crate_type: "bin".into(),
+                link: krait_domain::LinkMode::Default,
             },
         )
         .unwrap();
@@ -257,6 +263,7 @@ fn relaxed_atomic_lowers_to_monotonic() {
                 cache_dir: PathBuf::from("/tmp/krait-atom"),
                 output: PathBuf::from("/tmp/krait-atom.ll"),
                 crate_type: "bin".into(),
+                link: krait_domain::LinkMode::Default,
             },
         )
         .unwrap();
@@ -288,6 +295,7 @@ fn acqrel_fetch_add_lowers_to_atomicrmw() {
                 cache_dir: PathBuf::from("/tmp/krait-rmw"),
                 output: PathBuf::from("/tmp/krait-rmw.ll"),
                 crate_type: "bin".into(),
+                link: krait_domain::LinkMode::Default,
             },
         )
         .unwrap();
@@ -336,6 +344,7 @@ fn proved_cdylib_keeps_proofs_and_writes_so() {
             output: out.clone(),
             cache_dir: PathBuf::from("/tmp/krait-cdylib-cache"),
             crate_type: "cdylib".into(),
+            link: krait_domain::LinkMode::Default,
         },
     );
     assert!(report.ok, "{:?}", report.diagnostics);
@@ -381,6 +390,7 @@ fn callback_trampoline_is_emitted_for_callback_attr() {
                 cache_dir: PathBuf::from("/tmp/krait-cb"),
                 output: PathBuf::from("/tmp/krait-cb.ll"),
                 crate_type: "bin".into(),
+                link: krait_domain::LinkMode::Default,
             },
         )
         .unwrap();
@@ -418,6 +428,7 @@ fn python_calls_proved_bf16_cdylib() {
                 output: so.clone(),
                 cache_dir: PathBuf::from("/tmp/krait-cdylib-cache"),
                 crate_type: "cdylib".into(),
+                link: krait_domain::LinkMode::Default,
             },
         );
         assert!(report.ok, "{:?}", report.diagnostics);

@@ -1,0 +1,75 @@
+# Retiring the Rust bootstrap
+
+Krait is licensed under MITNC-1.0 (`LicenseRef-MITNC-1.0`). The license is **source-available (not OSI-approved open source)**.
+
+This document describes the Go-style static release model, the bootstrap chain, and the parity checklist that must pass before `crates/` (the Rust host compiler) can be deleted.
+
+## Go-style static cross-compilation
+
+`krait build --target <target>` accepts Go-style aliases and LLVM triples:
+
+| Alias | Triple | Artifact |
+|---|---|---|
+| `linux-amd64`, `linux-x86_64` | `x86_64-unknown-linux-gnu` | static Linux executable when a CRT or `lld` is available |
+| `linux-amd64` + musl triple | `x86_64-unknown-linux-musl` | static musl executable |
+| `linux-arm64`, `linux-aarch64` | `aarch64-unknown-linux-gnu` | aarch64 object, or static executable when a cross linker and matching runtime exist |
+| musl ARM64 | `aarch64-unknown-linux-musl` | aarch64 musl object or executable |
+| `darwin-arm64`, `macos-arm64` | `aarch64-apple-darwin` | Mach-O object on non-Darwin hosts |
+
+`--static` forces a static link. Standalone Linux executables default to static linking when a static libc/CRT or `lld` static link path is available. If that path is missing, the linker falls back to a dynamic executable and prints a diagnostic. `--dynamic` keeps a conventional shared-libc link. `cdylib` builds stay shared libraries.
+
+A successful static Linux link produces a binary with **zero dynamic shared-library dependencies**:
+
+```text
+$ ldd ./krait-app
+        not a dynamic executable
+$ readelf -d ./krait-app
+        There is no dynamic section in this file.
+```
+
+## Release artifacts
+
+`krait release` and `scripts/release.sh` write:
+
+- `dist/krait-<version>-<target>.tar.gz` — standalone `krait`, `LICENSE`, `README.md`
+- `dist/krait-selfhost-<version>-<target>.tar.gz` — standalone `krait-selfhost`, `LICENSE`, `README.md`
+- `dist/SHA256SUMS` — SHA-256 checksums for those archives
+
+`<target>` is the Go-style name (`linux-amd64`, `linux-arm64`, `darwin-arm64`).
+
+Copy `docs/workflows/release.yml` to `.github/workflows/release.yml` to publish those archives from tagged GitHub Actions runs. The template lives under `docs/` so a token without `workflow` scope can still land the rest of the release tooling.
+
+## Bootstrap chain
+
+1. **Stage 0.** The Rust host `krait` compiles `selfhost/krait.kr` to `stage1`.
+2. **Stage 1.** `stage1` compiles `selfhost/krait.kr` to C, which is linked into `stage2`.
+3. **Stage 2.** `stage2` compiles `selfhost/krait.kr` to C, which is linked into `stage3`.
+4. **Fixed point.** `stage2` and `stage3` must emit identical C for `selfhost/krait.kr`.
+5. **Smoke.** `stage3` compiles and runs `examples/add.kr` and rejects `examples/type_error.kr`.
+
+Run the chain with:
+
+```bash
+./scripts/verify-selfhost-bootstrap.sh
+```
+
+Until the checklist below is complete, every release is still produced by the Rust host. After parity, the previous release's static `krait` binary becomes the only bootstrap compiler, and `crates/` can be removed.
+
+## Parity checklist before deleting `crates/`
+
+The self-hosted compiler in `selfhost/krait.kr` must match the Rust host on all of the following:
+
+- [ ] Lex, parse, module load, type check, and C/LLVM emission for the documented language surface
+- [ ] `examples/add.kr` compiles and returns 0
+- [ ] `examples/type_error.kr` is rejected
+- [ ] Three-stage bootstrap reaches a stage2/stage3 fixed point
+- [ ] `--target` and `--static` are accepted and passed through to the backend or linker
+- [ ] Go-style aliases and musl/gnu/darwin triples resolve to the same matrix as the host
+- [ ] Static Linux executables have no `NEEDED` entries
+- [ ] `krait check`, `krait build`, `krait test`, and `krait axioms` exist with host-compatible diagnostics
+- [ ] Proved vs `--unproved` builds preserve the host safety model
+- [ ] Runtime ABI (`libkrait_runtime`) is either emitted by the self-hosted compiler or replaced by a Krait runtime
+- [ ] Release archives and `SHA256SUMS` can be produced without invoking `crates/`
+- [ ] CI runs `scripts/verify-selfhost-bootstrap.sh` and `scripts/release.sh` using only the previous static `krait` binary
+
+When every box is checked, delete `crates/`, keep `selfhost/`, and build future releases from the prior static `krait` binary.

@@ -1,6 +1,7 @@
 /target/
 **/*.rs.bk
 .krait-cache/
+/dist/
 __pycache__/
 *.pyc
 *.o

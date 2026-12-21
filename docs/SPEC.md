@@ -3,6 +3,7 @@
 **Status:** v1.0 blueprint, decisions locked by Bill on Dec 20, 2026. Ready for Phase 1 implementation.
 **Phase 1 amendments (Bill, Dec 21, 2026):** MITNC means MIT No Claude (canonical MITNC-1.0, `LicenseRef-MITNC-1.0`). ARM64 Linux (`aarch64-unknown-linux-gnu`) is a first-class Phase 1 native target alongside x86-64 Linux and ARM64 macOS. The license is source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5).
 **Pre-release amendment:** Krait must be self-compiling before release. The Rust compiler remains the bootstrap host. Release requires a Krait compiler written in Krait that can compile itself.
+**Release amendment (Bill, Dec 21, 2026):** `krait build --target` accepts Go-style aliases and emits static Linux executables with zero shared-library dependencies when a static CRT or `lld` path is available. Release archives are `dist/krait-<version>-<target>.tar.gz` plus `SHA256SUMS`. The Rust `crates/` bootstrap is retired only after the self-hosted compiler meets the checklist in `docs/RETIRING_RUST.md`.
 **Name:** Krait (final).
 **License:** MITNC (MIT No Claude), canonical text MITNC-1.0 (`LicenseRef-MITNC-1.0`). Source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5).
 **Repository:** public, `BillSchumacher/krait` (https://github.com/BillSchumacher/krait).
@@ -34,7 +35,7 @@ Krait changes what Rattle leaves out or limits for ML work:
 - true relaxed atomics
 - targets beyond x86-64 Linux
 
-The Rattle findings behind this list are in `/workspace/rattle-research.md`.
+The Rattle findings behind this list come from the public Rattle repository, the third-party ML audit, and the sources in [docs/RELATED_WORK.md](RELATED_WORK.md) and Appendix B.
 
 ### 1.1 Design principles
 
@@ -86,7 +87,7 @@ The Rattle findings behind this list are in `/workspace/rattle-research.md`.
 | Targets | x86-64 Linux only | Phase 1: x86-64 Linux (`x86_64-unknown-linux-gnu`), aarch64 Linux (`aarch64-unknown-linux-gnu`), and aarch64 macOS (`aarch64-apple-darwin`). Later: x86-64 macOS (best effort); GPU via CUDA PTX and Metal |
 | License / status | Apache-2.0, unmaintained research preview | MITNC-1.0 (`LicenseRef-MITNC-1.0`, MIT No Claude), source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5), public repo `BillSchumacher/krait` |
 
-Sources for the Rattle column: the anthropics/rattle repo at commit 3237c1496 (README, GUIDE, FFI README, heap README, semantics README), plus the research brief.
+Sources for the Rattle column: the anthropics/rattle repo at commit 3237c1496 (README, GUIDE, FFI README, heap README, semantics README, and `rattle/RELATED_WORK.md`). Research that Rattle cited, and research Rattle omitted that Krait uses, is listed in [docs/RELATED_WORK.md](RELATED_WORK.md).
 
 ---
 
@@ -519,6 +520,14 @@ MIR semantics define:
 | x86-64 Linux (`x86_64-unknown-linux-gnu`) | Phase 1 | LLVM O0/O1 | LLVM O3 | AVX2 baseline; AVX-512, AVX-VNNI, AVX-512-BF16, AMX optional via target features |
 | aarch64 Linux (`aarch64-unknown-linux-gnu`) | Phase 1 | LLVM O0/O1 | LLVM O3 | NEON, dotprod, I8MM, BF16, SVE2 |
 | aarch64 macOS (`aarch64-apple-darwin`) | Phase 1 | LLVM O0/O1 | LLVM O3 | NEON, BF16 where available |
+| x86-64 Linux musl (`x86_64-unknown-linux-musl`) | Release | LLVM O0/O1 | LLVM O3, static | AVX2 baseline |
+| aarch64 Linux musl (`aarch64-unknown-linux-musl`) | Release | LLVM O0/O1 | LLVM O3, static | NEON |
+
+**Go-style static cross-compilation**
+- `krait build --target` accepts `linux-amd64` / `linux-x86_64`, `linux-arm64` / `linux-aarch64`, and `darwin-arm64` / `macos-arm64` in addition to the LLVM triples above.
+- `--static` requests a static link. Standalone Linux executables default to static linking when a static libc/CRT or `lld` static path is available, and otherwise fall back with a diagnostic.
+- A successful static Linux link has no `NEEDED` dynamic entries (`ldd` reports `not a dynamic executable`).
+- Release packaging writes `dist/krait-<version>-<go-target>.tar.gz` containing the standalone compiler, `LICENSE`, and `README.md`, plus `dist/SHA256SUMS`. See `docs/RETIRING_RUST.md`.
 | x86-64 macOS | Later (best effort) | LLVM O0/O1 | LLVM O3 | AVX2 |
 | NVIDIA GPU | Phase 3 | n/a | MIR → NVVM/PTX (via LLVM NVPTX) or CUDA C emission | Tensor cores through vendor libraries first |
 | Apple GPU | Phase 3 | n/a | MIR → Metal Shading Language or AIR | MPS for library kernels |
@@ -613,6 +622,8 @@ All phases use strict TDD (a failing test before production code), clean archite
 - Stage 5: `arg_count` and `arg` expose process arguments. The host wraps Krait `main` so the runtime can read `argv`.
 - Stage 6: `selfhost/krait.kr` is a compiler written in Krait. It loads modules, checks the self-host subset, and emits C that links `libkrait_runtime`. The host builds that compiler; the resulting binary compiles `selfhost/krait.kr` again, and the second-generation compiler compiles the same sources.
 - Exit criteria: a Krait compiler written in Krait compiles itself, and that compiler can compile the same sources. Release does not ship until this loop works.
+- Bootstrap verification: `scripts/verify-selfhost-bootstrap.sh` runs stage0 (Rust host) → stage1 → stage2 → stage3, checks that stage2 and stage3 emit identical C for `selfhost/krait.kr`, then runs stage3 on `examples/add.kr` and `examples/type_error.kr`.
+- Rust retirement: `crates/` stays until `selfhost/krait.kr` meets the parity checklist in `docs/RETIRING_RUST.md`. After that, the previous static `krait` release binary is the bootstrap compiler.
 
 **Phase 3: autodiff, GPU and release optimization**
 - MIR-level reverse-mode autodiff: a tape or graph built from MIR ops, with shape and definedness proofs for backward ops.
@@ -654,8 +665,10 @@ Bill locked these decisions on Dec 20, 2026. They are final for v1.
 
 ## Appendix B. Sources
 
+- Related work and full citations: [docs/RELATED_WORK.md](RELATED_WORK.md)
 - Rattle repository: https://github.com/anthropics/rattle (commit 3237c1496)
-- Rattle research brief: `/workspace/rattle-research.md`
+- Rattle related work: https://github.com/anthropics/rattle/blob/main/rattle/RELATED_WORK.md
+- Rattle notices: https://github.com/anthropics/rattle/blob/main/NOTICE
 - Third-party ML audit of Rattle: https://macintog.github.io/rattle-ml-audit/
 - Community ML library in Rattle: https://github.com/ZW471/ml-with-rattle
 - Krait repository: https://github.com/BillSchumacher/krait

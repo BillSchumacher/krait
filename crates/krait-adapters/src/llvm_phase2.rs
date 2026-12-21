@@ -21,10 +21,12 @@ pub fn phase2_decls(target: TargetTriple) -> String {
 
 pub fn target_feature_note(target: TargetTriple) -> String {
     match target {
-        TargetTriple::X86_64Linux => {
+        TargetTriple::X86_64Linux | TargetTriple::X86_64LinuxMusl => {
             "; krait target features: avx2 baseline; optional avx512 avxvnni avx512bf16\nattributes #0 = { \"target-features\"=\"+avx,+avx2\" }\n".into()
         }
-        TargetTriple::Aarch64Linux | TargetTriple::Aarch64Macos => {
+        TargetTriple::Aarch64Linux
+        | TargetTriple::Aarch64LinuxMusl
+        | TargetTriple::Aarch64Macos => {
             "; krait target features: neon baseline; optional dotprod i8mm sve2\nattributes #0 = { \"target-features\"=\"+neon,+dotprod\" }\n".into()
         }
     }
