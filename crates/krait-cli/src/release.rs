@@ -1,4 +1,4 @@
-use krait_adapters::{LlvmBackend, Z3Solver};
+use krait_adapters::{find_runtime_lib, LlvmBackend, Z3Solver};
 use krait_application::{
     build_source, package_release, release_link_mode, BuildOptions, ReleaseOptions,
 };
@@ -64,12 +64,19 @@ fn run_release(
     if selfhost {
         selfhost_bin = Some(build_selfhost(&root, target, out_dir)?);
     }
+    let runtime_lib = env::var("KRAIT_RUNTIME_LIB")
+        .ok()
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| find_runtime_lib().map(PathBuf::from))
+        .ok_or("libkrait_runtime.a not found; build it with `cargo build -p krait-runtime`")?;
     let report = package_release(&ReleaseOptions {
         version: env!("CARGO_PKG_VERSION").into(),
         target: target.go_name().into(),
         out_dir: out_dir.to_path_buf(),
         krait_bin,
         selfhost_bin,
+        runtime_lib: Some(runtime_lib),
         license: root.join("LICENSE"),
         readme: root.join("README.md"),
     })?;

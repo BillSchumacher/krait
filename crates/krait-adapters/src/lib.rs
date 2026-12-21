@@ -19,5 +19,6 @@ pub use cache::ObjectCache;
 pub use fake::{FakeBackend, FakeSolver};
 pub use fs::OsFileSystem;
 pub use llvm::LlvmBackend;
+pub use llvm_link::find_runtime_lib;
 pub use smt::{Cvc5Solver, Z3Solver};
 pub use tier2::{Tier2Checker, Tier2Stub};
