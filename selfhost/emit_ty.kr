@@ -42,6 +42,7 @@ fn emit_ty(c: &mut Cc, t: Ty) {
         else if t.kind == 4 { emit_str(&mut c.out, "unsigned char*"); }
         else if t.kind == 3 { emit_str(&mut c.out, "unsigned long*"); }
         else if t.kind == 10 { emit_str(&mut c.out, "float*"); }
+        else if t.kind == 14 { emit_str(&mut c.out, "double*"); }
         else if t.kind == 11 { emit_str(&mut c.out, "unsigned short*"); }
         else { emit_str(&mut c.out, "int*"); }
         return;
@@ -52,6 +53,7 @@ fn emit_ty(c: &mut Cc, t: Ty) {
     else if t.kind == 7 { emit_str(&mut c.out, "void"); }
     else if t.kind == 8 { emit_sname(c, t.sid); }
     else if t.kind == 10 { emit_str(&mut c.out, "float"); }
+    else if t.kind == 14 { emit_str(&mut c.out, "double"); }
     else if t.kind == 11 { emit_str(&mut c.out, "unsigned short"); }
     else { emit_str(&mut c.out, "int"); }
 }

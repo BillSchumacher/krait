@@ -45,6 +45,8 @@ fn scan_structs(c: &mut Cc) {
     while peek(c) != lex::kind_eof() {
         if eat(c, lex::kind_struct()) {
             scan_struct(c);
+        } else if eat(c, lex::kind_enum()) {
+            scan_enum(c);
         } else {
             bump(c);
         }
@@ -78,6 +80,30 @@ fn scan_struct(c: &mut Cc) {
     buf_push(&mut c.tab.st_fcnt, fcnt);
 }
 
+fn scan_enum(c: &mut Cc) {
+    let i: usize = c.i;
+    expect(c, lex::kind_ident());
+    let name: usize = qualify_def(c, intern_tok(c, i));
+    push_u32(&mut c.tab.en_name, name);
+    let voff: usize = buf_len(&c.tab.en_vname) / 4;
+    push_u32(&mut c.tab.en_voff, voff);
+    expect(c, lex::kind_lbrace());
+    let mut vcnt: u8 = 0;
+    let mut going: i32 = 1;
+    while going == 1 && peek(c) != lex::kind_rbrace() && peek(c) != lex::kind_eof() {
+        let vi: usize = c.i;
+        expect(c, lex::kind_ident());
+        let variant: usize = intern_tok(c, vi);
+        push_u32(&mut c.tab.en_vname, intern_join(&mut c.tab, name, variant));
+        vcnt = vcnt + 1;
+        if eat(c, lex::kind_comma()) == false {
+            going = 0;
+        }
+    }
+    expect(c, lex::kind_rbrace());
+    buf_push(&mut c.tab.en_vcnt, vcnt);
+}
+
 fn qualify_def(c: &mut Cc, name: usize) -> usize {
     if c.prefix < 999999 {
         intern_join(&mut c.tab, c.prefix, name)
@@ -102,6 +128,8 @@ fn scan_items(c: &mut Cc) {
             scan_use(c);
         } else if eat(c, lex::kind_fn()) {
             scan_fn(c);
+        } else if eat(c, lex::kind_extern()) {
+            scan_extern(c);
         } else if peek(c) == lex::kind_struct() {
             bump(c);
             skip_struct(c);
@@ -170,8 +198,33 @@ fn scan_fn(c: &mut Cc) {
     if eat(c, lex::kind_ensures()) {
         skip_braces(c);
     }
-    skip_braces(c);
+    if peek(c) == lex::kind_lbrace() {
+        skip_braces(c);
+    }
     c.tab.cg_cnt = 0;
+}
+
+fn scan_extern(c: &mut Cc) {
+    if peek(c) == lex::kind_str() {
+        bump(c);
+    }
+    expect(c, lex::kind_lbrace());
+    while peek(c) != lex::kind_rbrace() && peek(c) != lex::kind_eof() {
+        if eat(c, lex::kind_fn()) {
+            scan_fn(c);
+        } else {
+            bump(c);
+        }
+    }
+    expect(c, lex::kind_rbrace());
+}
+
+fn skip_extern(c: &mut Cc) {
+    bump(c);
+    if peek(c) == lex::kind_str() {
+        bump(c);
+    }
+    skip_braces(c);
 }
 
 fn walk_collect(c: &mut Cc, path: str, module: str, structs_only: i32) {
@@ -220,7 +273,8 @@ fn walk_emit(c: &mut Cc, path: str, module: str) {
     load_tokens(c, path);
     cx::set_prefix(c, module);
     while peek(c) != lex::kind_eof() {
-        if peek(c) == lex::kind_fn() { emit::emit_fn(c); }
+        if peek(c) == lex::kind_extern() { skip_extern(c); }
+        else if peek(c) == lex::kind_fn() { emit::emit_fn(c); }
         else { bump(c); }
     }
 }
