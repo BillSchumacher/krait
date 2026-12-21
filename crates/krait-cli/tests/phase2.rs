@@ -404,35 +404,31 @@ fn callback_trampoline_is_emitted_for_callback_attr() {
 
 #[test]
 fn python_calls_proved_bf16_cdylib() {
-    let so = PathBuf::from("/tmp/libkrait_dot_bf16.so");
-    let elf_ok = fs::read(&so)
-        .ok()
-        .map(|b| b.starts_with(b"\x7fELF"))
-        .unwrap_or(false);
-    if !so.exists() || !elf_ok {
-        let src = fs::read_to_string(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/dot_bf16.kr"),
-        )
-        .unwrap();
-        let report = build_source(
-            "examples/dot_bf16.kr",
-            &src,
-            &Z3Solver,
-            &LlvmBackend,
-            &BuildOptions {
-                target: TargetTriple::host(),
-                proved: true,
-                release: false,
-                emit_llvm: false,
-                incremental: false,
-                output: so.clone(),
-                cache_dir: PathBuf::from("/tmp/krait-cdylib-cache"),
-                crate_type: "cdylib".into(),
-                link: krait_domain::LinkMode::Default,
-            },
-        );
-        assert!(report.ok, "{:?}", report.diagnostics);
-    }
+    // Own path: proved_cdylib_keeps_proofs_and_writes_so rewrites the shared
+    // /tmp/libkrait_dot_bf16.so, and a concurrent load sees a truncated object.
+    let so = PathBuf::from("/tmp/krait-phase2-python-bf16.so");
+    let src = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/dot_bf16.kr"),
+    )
+    .unwrap();
+    let report = build_source(
+        "examples/dot_bf16.kr",
+        &src,
+        &Z3Solver,
+        &LlvmBackend,
+        &BuildOptions {
+            target: TargetTriple::host(),
+            proved: true,
+            release: false,
+            emit_llvm: false,
+            incremental: false,
+            output: so.clone(),
+            cache_dir: PathBuf::from("/tmp/krait-phase2-python-bf16-cache"),
+            crate_type: "cdylib".into(),
+            link: krait_domain::LinkMode::Default,
+        },
+    );
+    assert!(report.ok, "{:?}", report.diagnostics);
     let py = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../python/tests/test_bf16_kernel.py");
     let status = Command::new("python3")
         .arg(&py)

@@ -129,26 +129,69 @@ fn emit_linear(c: &mut Cc, sid: usize, rank: usize, i0: str, i1: str, i2: str, i
 }
 
 fn emit_to_f32(c: &mut Cc, base: Ty, piece: str) -> Ty {
+    emit_to(c, base, tab::ty_f32(), piece)
+}
+
+fn emit_to(c: &mut Cc, base: Ty, to: Ty, piece: str) -> Ty {
     let b: Ty = tab::ty_deref(base);
     c.out = buf_new();
-    if b.is_ref == 0 && b.kind == 11 {
-        emit_str(&mut c.out, "krait_bf16_to_f32(");
+    c.rng_known = 0;
+    c.rng_hi_set = 0;
+    c.rng_lt_set = 0;
+    if to.kind != 10 && to.kind != 14 {
+        c.tab.err = 1;
+        return tab::ty_err();
+    }
+    if tab::floaty(b) == false {
+        c.tab.err = 1;
+        return tab::ty_err();
+    }
+    if to.kind == 14 { emit_str(&mut c.out, "((double)"); }
+    emit_as_f32(c, b, piece);
+    if to.kind == 14 { emit_str(&mut c.out, ")"); }
+    to
+}
+
+fn emit_as_f32(c: &mut Cc, b: Ty, piece: str) {
+    if b.kind == 10 {
+        emit_str(&mut c.out, piece);
+        return;
+    }
+    if b.kind == 14 {
+        emit_str(&mut c.out, "((float)(");
+        emit_str(&mut c.out, piece);
+        emit_str(&mut c.out, "))");
+        return;
+    }
+    emit_str(&mut c.out, from_bits(b.kind));
+    emit_str(&mut c.out, "(");
+    emit_str(&mut c.out, piece);
+    emit_str(&mut c.out, ")");
+}
+
+fn emit_init(c: &mut Cc, ty: Ty, init: Ty, piece: str) {
+    if tab::reduced(ty) && init.kind == 10 {
+        emit_str(&mut c.out, to_bits(ty.kind));
+        emit_str(&mut c.out, "(");
         emit_str(&mut c.out, piece);
         emit_str(&mut c.out, ")");
-        c.rng_known = 0;
-        c.rng_hi_set = 0;
-        c.rng_lt_set = 0;
-        return tab::ty_f32();
+        return;
     }
-    if b.is_ref == 0 && b.kind == 10 {
-        emit_str(&mut c.out, piece);
-        c.rng_known = 0;
-        c.rng_hi_set = 0;
-        c.rng_lt_set = 0;
-        return tab::ty_f32();
-    }
-    c.tab.err = 1;
-    tab::ty_err()
+    emit_str(&mut c.out, piece);
+}
+
+fn from_bits(kind: u8) -> str {
+    if kind == 22 { return "krait_f16_to_f32"; }
+    if kind == 23 { return "krait_fp8e4_to_f32"; }
+    if kind == 24 { return "krait_fp8e5_to_f32"; }
+    "krait_bf16_to_f32"
+}
+
+fn to_bits(kind: u8) -> str {
+    if kind == 22 { return "krait_f32_to_f16"; }
+    if kind == 23 { return "krait_f32_to_fp8e4"; }
+    if kind == 24 { return "krait_f32_to_fp8e5"; }
+    "krait_f32_to_bf16"
 }
 
 fn bind_len(c: &mut Cc, slot: u8, n: i32) {
