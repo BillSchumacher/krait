@@ -191,8 +191,11 @@ fn emit_unary(c: &mut Cc) -> Ty {
     if eat(c, lex::kind_amp()) {
         let mut m: u8 = 0;
         if eat(c, lex::kind_mut()) { m = 1; }
-        emit_str(&mut c.out, "&");
+        let save_amp: Buf = c.out; c.out = buf_new();
         let t: Ty = emit_unary(c);
+        let piece_amp: str = buf_str(&c.out); c.out = save_amp;
+        emit_str(&mut c.out, "&");
+        emit_str(&mut c.out, piece_amp);
         arr::emit_dot_e(c, t);
         borrow::see_ref(c, m as i32);
         c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
