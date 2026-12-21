@@ -1,6 +1,5 @@
 // C type names, struct definitions, and prototypes for the self-host emitter.
 mod cx;
-mod rt;
 mod tab;
 mod util;
 use cx::Cc;
@@ -41,10 +40,74 @@ fn emit_cname(c: &mut Cc, id: usize) {
     emit_str(&mut c.out, s);
 }
 
+fn emit_decl(c: &mut Cc, s: str) {
+    emit_str(&mut c.pre, s);
+    emit_nl(&mut c.pre);
+}
+
 fn emit_preamble(c: &mut Cc) {
-    rt::emit_runtime(c);
+    emit_decl(c, "unsigned long krait_str_len(void*);");
+    emit_decl(c, "unsigned char krait_str_byte(void*, unsigned long);");
+    emit_decl(c, "void* krait_read_file(void*);");
+    emit_decl(c, "int krait_write_file(void*, void*);");
+    emit_decl(c, "void krait_print_i32(int);");
+    emit_decl(c, "void krait_print_str(void*);");
+    emit_decl(c, "void krait_eprint_str(void*);");
+    emit_decl(c, "int krait_file_ok(void*);");
+    emit_decl(c, "void* krait_buf_new(void);");
+    emit_decl(c, "void krait_buf_push(void**, unsigned char);");
+    emit_decl(c, "unsigned long krait_buf_len(void**);");
+    emit_decl(c, "unsigned char krait_buf_byte(void**, unsigned long);");
+    emit_decl(c, "void* krait_buf_str(void**);");
+    emit_decl(c, "unsigned long krait_arg_count(void);");
+    emit_decl(c, "void* krait_arg(unsigned long);");
+    emit_decl(c, "int krait_exec(void*, void**);");
+    emit_decl(c, "void krait_args_init(int, void*);");
+    emit_decl(c, "unsigned long krait_anchor(void);");
+    emit_decl(c, "unsigned char krait_mem_load_u8(unsigned long);");
+    emit_decl(c, "void krait_mem_store_u8(unsigned long, unsigned char);");
+    emit_decl(c, "unsigned long krait_mem_load_usize(unsigned long);");
+    emit_decl(c, "void krait_mem_store_usize(unsigned long, unsigned long);");
+    emit_decl(c, "unsigned long krait_sys_mmap(unsigned long);");
+    emit_decl(c, "int krait_sys_read(unsigned long, unsigned long, unsigned long);");
+    emit_decl(c, "int krait_sys_write(unsigned long, unsigned long, unsigned long);");
+    emit_decl(c, "int krait_sys_open(unsigned long, unsigned long, unsigned long);");
+    emit_decl(c, "int krait_sys_close(unsigned long);");
+    emit_decl(c, "int krait_sys_spawn(unsigned long, unsigned long);");
     emit_structs(c);
     emit_protos(c);
+}
+
+fn is_export(c: &Cc, name: usize) -> i32 {
+    if tab::name_eq_lit(&c.tab, name, "str_len") { return 1; }
+    if tab::name_eq_lit(&c.tab, name, "str_byte") { return 1; }
+    if tab::name_eq_lit(&c.tab, name, "read_file") { return 1; }
+    if tab::name_eq_lit(&c.tab, name, "write_file") { return 1; }
+    if tab::name_eq_lit(&c.tab, name, "print_i32") { return 1; }
+    if tab::name_eq_lit(&c.tab, name, "print_str") { return 1; }
+    if tab::name_eq_lit(&c.tab, name, "eprint_str") { return 1; }
+    if tab::name_eq_lit(&c.tab, name, "file_ok") { return 1; }
+    if tab::name_eq_lit(&c.tab, name, "buf_new") { return 1; }
+    if tab::name_eq_lit(&c.tab, name, "buf_push") { return 1; }
+    if tab::name_eq_lit(&c.tab, name, "buf_len") { return 1; }
+    if tab::name_eq_lit(&c.tab, name, "buf_byte") { return 1; }
+    if tab::name_eq_lit(&c.tab, name, "buf_str") { return 1; }
+    if tab::name_eq_lit(&c.tab, name, "arg_count") { return 1; }
+    if tab::name_eq_lit(&c.tab, name, "arg") { return 1; }
+    if tab::name_eq_lit(&c.tab, name, "exec") { return 1; }
+    if tab::name_eq_lit(&c.tab, name, "args_init") { return 1; }
+    0
+}
+
+fn emit_export_name(c: &mut Cc, name: usize) {
+    if tab::name_eq_lit(&c.tab, name, "main") {
+        emit_str(&mut c.out, "krait_user_main");
+        return;
+    }
+    if c.abi == 1 && is_export(c, name) == 1 {
+        emit_str(&mut c.out, "krait_");
+    }
+    emit_cname(c, name);
 }
 
 fn emit_structs(c: &mut Cc) {
@@ -114,8 +177,7 @@ fn emit_protos(c: &mut Cc) {
         emit_ty(c, get_ty(&c.tab.fn_ret, i));
         emit_str(&mut c.out, " ");
         let nid: usize = read_u32(&c.tab.fn_name, i);
-        if tab::name_eq_lit(&c.tab, nid, "main") { emit_str(&mut c.out, "krait_user_main"); }
-        else { emit_cname(c, nid); }
+        emit_export_name(c, nid);
         emit_str(&mut c.out, "(");
         emit_proto_params(c, i);
         emit_str(&mut c.out, ");");

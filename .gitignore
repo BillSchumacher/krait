@@ -7,6 +7,8 @@ __pycache__/
 *.o
 *.ll
 *.s
+!selfhost/rt_amd64.s
+!selfhost/rt_arm64.s
 *.axioms.json
 .DS_Store
 Cargo.lock.bak

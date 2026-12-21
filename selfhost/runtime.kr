@@ -1,0 +1,350 @@
+// Subset runtime. Strings, buffers, files, args, and exec are Krait.
+// Syscalls and raw memory live in selfhost/rt_amd64.s and selfhost/rt_arm64.s.
+// Exported names are prefixed with krait_ when this file is compiled.
+
+fn copy_bytes(dst: usize, src: usize, n: usize) {
+    let mut i: usize = 0;
+    while i < n {
+        mem_store_u8(dst + i, mem_load_u8(src + i));
+        i = i + 1;
+    }
+}
+
+fn alloc(n: usize) -> usize {
+    let mut need: usize = n;
+    if need == 0 { need = 8; }
+    let r: usize = need % 8;
+    if r != 0 { need = need + 8 - r; }
+    let a: usize = anchor();
+    let mut cur: usize = mem_load_usize(a);
+    let end: usize = mem_load_usize(a + 8);
+    if cur == 0 || cur + need > end {
+        let mut chunk: usize = need;
+        if chunk < 65536 { chunk = 65536; }
+        let p: usize = sys_mmap(chunk);
+        if p == 0 { return 0; }
+        cur = p;
+        mem_store_usize(a + 8, p + chunk);
+    }
+    mem_store_usize(a, cur + need);
+    cur
+}
+
+fn cstr(s: str) -> usize {
+    let p: usize = as_addr(s);
+    if p == 0 { return 0; }
+    p + 8
+}
+
+fn pack(src: usize, n: usize) -> str {
+    let p: usize = alloc(n + 9);
+    if p == 0 { return str_from_addr(0); }
+    mem_store_usize(p, n);
+    if n != 0 { copy_bytes(p + 8, src, n); }
+    mem_store_u8(p + 8 + n, 0);
+    str_from_addr(p)
+}
+
+fn str_len(s: str) -> usize {
+    let p: usize = as_addr(s);
+    if p == 0 { return 0; }
+    mem_load_usize(p)
+}
+
+fn str_byte(s: str, i: usize) -> u8 {
+    let p: usize = as_addr(s);
+    if p == 0 { return 0; }
+    let n: usize = mem_load_usize(p);
+    if i >= n { return 0; }
+    mem_load_u8(p + 8 + i)
+}
+
+fn write_bytes(fd: usize, p: usize, n: usize) {
+    let mut off: usize = 0;
+    while off < n {
+        let w: i32 = sys_write(fd, p + off, n - off);
+        if w <= 0 { return; }
+        off = off + (w as usize);
+    }
+}
+
+fn write_str(fd: usize, s: str) {
+    let n: usize = str_len(s);
+    if n == 0 { return; }
+    write_bytes(fd, cstr(s), n);
+}
+
+fn print_str(s: str) {
+    write_str(1, s);
+}
+
+fn eprint_str(s: str) {
+    write_str(2, s);
+}
+
+fn print_min() {
+    let p: usize = alloc(12);
+    mem_store_u8(p, 45);
+    mem_store_u8(p + 1, 50);
+    mem_store_u8(p + 2, 49);
+    mem_store_u8(p + 3, 52);
+    mem_store_u8(p + 4, 55);
+    mem_store_u8(p + 5, 52);
+    mem_store_u8(p + 6, 56);
+    mem_store_u8(p + 7, 51);
+    mem_store_u8(p + 8, 54);
+    mem_store_u8(p + 9, 52);
+    mem_store_u8(p + 10, 56);
+    mem_store_u8(p + 11, 10);
+    write_bytes(1, p, 12);
+}
+
+fn print_i32(n: i32) {
+    if n == (0 - 2147483647) - 1 {
+        print_min();
+        return;
+    }
+    let mut neg: i32 = 0;
+    let mut v: i32 = n;
+    if n < 0 {
+        neg = 1;
+        v = 0 - n;
+    }
+    let buf: usize = alloc(16);
+    let mut i: usize = 16;
+    if v == 0 {
+        i = i - 1;
+        mem_store_u8(buf + i, 48);
+    }
+    while v > 0 {
+        let d: i32 = v % 10;
+        i = i - 1;
+        mem_store_u8(buf + i, (d + 48) as u8);
+        v = v / 10;
+    }
+    if neg == 1 {
+        i = i - 1;
+        mem_store_u8(buf + i, 45);
+    }
+    write_bytes(1, buf + i, 16 - i);
+    let nl: usize = alloc(1);
+    mem_store_u8(nl, 10);
+    write_bytes(1, nl, 1);
+}
+
+fn read_file(path: str) -> str {
+    let p: usize = cstr(path);
+    if p == 0 { return pack(0, 0); }
+    let fd: i32 = sys_open(p, 0, 0);
+    if fd < 0 { return pack(0, 0); }
+    let mut cap: usize = 0;
+    let mut len: usize = 0;
+    let mut data: usize = 0;
+    let tmp: usize = alloc(1024);
+    let mut got: i32 = sys_read(fd as usize, tmp, 1024);
+    while got > 0 {
+        let need: usize = len + (got as usize);
+        if need > cap {
+            let fresh: usize = alloc(need);
+            if data != 0 { copy_bytes(fresh, data, len); }
+            data = fresh;
+            cap = need;
+        }
+        copy_bytes(data + len, tmp, got as usize);
+        len = need;
+        got = sys_read(fd as usize, tmp, 1024);
+    }
+    sys_close(fd as usize);
+    if got < 0 { return pack(0, 0); }
+    pack(data, len)
+}
+
+fn write_file(path: str, contents: str) -> i32 {
+    let p: usize = cstr(path);
+    if p == 0 { return 1; }
+    let fd: i32 = sys_open(p, 577, 420);
+    if fd < 0 { return 1; }
+    let n: usize = str_len(contents);
+    let mut off: usize = 0;
+    let mut bad: i32 = 0;
+    while off < n {
+        let w: i32 = sys_write(fd as usize, cstr(contents) + off, n - off);
+        if w <= 0 {
+            bad = 1;
+            off = n;
+        } else {
+            off = off + (w as usize);
+        }
+    }
+    sys_close(fd as usize);
+    bad
+}
+
+fn file_ok(path: str) -> i32 {
+    let p: usize = cstr(path);
+    if p == 0 { return 0; }
+    let fd: i32 = sys_open(p, 0, 0);
+    if fd < 0 { return 0; }
+    sys_close(fd as usize);
+    1
+}
+
+fn grow_buf(obj: usize) -> i32 {
+    let cap: usize = mem_load_usize(obj + 16);
+    let mut ncap: usize = 8;
+    if cap != 0 { ncap = cap * 2; }
+    let fresh: usize = alloc(ncap);
+    if fresh == 0 { return 1; }
+    let old: usize = mem_load_usize(obj);
+    let len: usize = mem_load_usize(obj + 8);
+    if old != 0 { copy_bytes(fresh, old, len); }
+    mem_store_usize(obj, fresh);
+    mem_store_usize(obj + 16, ncap);
+    0
+}
+
+fn buf_new() -> Buf {
+    let obj: usize = alloc(24);
+    mem_store_usize(obj, 0);
+    mem_store_usize(obj + 8, 0);
+    mem_store_usize(obj + 16, 0);
+    buf_from_addr(obj)
+}
+
+fn buf_push(b: &mut Buf, byte: u8) {
+    let obj: usize = mem_load_usize(as_addr(b));
+    if obj == 0 { return; }
+    let len: usize = mem_load_usize(obj + 8);
+    let cap: usize = mem_load_usize(obj + 16);
+    if len == cap {
+        if grow_buf(obj) != 0 { return; }
+    }
+    let data: usize = mem_load_usize(obj);
+    mem_store_u8(data + len, byte);
+    mem_store_usize(obj + 8, len + 1);
+}
+
+fn buf_len(b: &Buf) -> usize {
+    let obj: usize = mem_load_usize(as_addr(b));
+    if obj == 0 { return 0; }
+    mem_load_usize(obj + 8)
+}
+
+fn buf_byte(b: &Buf, i: usize) -> u8 {
+    let obj: usize = mem_load_usize(as_addr(b));
+    if obj == 0 { return 0; }
+    let n: usize = mem_load_usize(obj + 8);
+    if i >= n { return 0; }
+    let data: usize = mem_load_usize(obj);
+    mem_load_u8(data + i)
+}
+
+fn buf_str(b: &Buf) -> str {
+    let obj: usize = mem_load_usize(as_addr(b));
+    if obj == 0 { return pack(0, 0); }
+    let n: usize = mem_load_usize(obj + 8);
+    if n == 0 { return pack(0, 0); }
+    pack(mem_load_usize(obj), n)
+}
+
+fn args_init(argc: i32, argv: str) {
+    let a: usize = anchor();
+    mem_store_usize(a + 16, argc as usize);
+    mem_store_usize(a + 24, as_addr(argv));
+}
+
+fn arg_count() -> usize {
+    mem_load_usize(anchor() + 16)
+}
+
+fn arg(i: usize) -> str {
+    if i >= arg_count() { return pack(0, 0); }
+    let argv: usize = mem_load_usize(anchor() + 24);
+    if argv == 0 { return pack(0, 0); }
+    let s: usize = mem_load_usize(argv + i * 8);
+    if s == 0 { return pack(0, 0); }
+    let mut n: usize = 0;
+    while mem_load_u8(s + n) != 0 {
+        n = n + 1;
+    }
+    pack(s, n)
+}
+
+fn path_bad(path: str) -> i32 {
+    let p: usize = as_addr(path);
+    if p == 0 { return 1; }
+    let n: usize = mem_load_usize(p);
+    if n == 0 { return 1; }
+    let mut i: usize = 0;
+    while i < n {
+        if mem_load_u8(p + 8 + i) == 0 { return 1; }
+        i = i + 1;
+    }
+    0
+}
+
+fn seg_count(data: usize, n: usize) -> usize {
+    if data == 0 || n == 0 { return 0; }
+    let mut i: usize = 0;
+    let mut count: usize = 0;
+    let mut start: usize = 0;
+    while i < n {
+        if mem_load_u8(data + i) == 0 {
+            if i > start { count = count + 1; }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    if n > start { count = count + 1; }
+    count
+}
+
+fn store_seg(src: usize, len: usize, arr: usize, ai: usize) {
+    let s: usize = alloc(len + 1);
+    copy_bytes(s, src, len);
+    mem_store_u8(s + len, 0);
+    mem_store_usize(arr + ai * 8, s);
+}
+
+fn fill_argv(data: usize, n: usize, arr: usize) {
+    if data == 0 || n == 0 {
+        mem_store_usize(arr + 8, 0);
+        return;
+    }
+    let mut i: usize = 0;
+    let mut start: usize = 0;
+    let mut ai: usize = 1;
+    while i < n {
+        if mem_load_u8(data + i) == 0 {
+            if i > start {
+                store_seg(data + start, i - start, arr, ai);
+                ai = ai + 1;
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    if n > start {
+        store_seg(data + start, n - start, arr, ai);
+        ai = ai + 1;
+    }
+    mem_store_usize(arr + ai * 8, 0);
+}
+
+fn exec(path: str, args: &Buf) -> i32 {
+    if path_bad(path) != 0 { return 127; }
+    let pc: usize = cstr(path);
+    let obj: usize = mem_load_usize(as_addr(args));
+    let mut data: usize = 0;
+    let mut n: usize = 0;
+    if obj != 0 {
+        data = mem_load_usize(obj);
+        n = mem_load_usize(obj + 8);
+    }
+    let segs: usize = seg_count(data, n);
+    let arr: usize = alloc((segs + 2) * 8);
+    if arr == 0 { return 127; }
+    mem_store_usize(arr, pc);
+    fill_argv(data, n, arr);
+    sys_spawn(pc, arr)
+}

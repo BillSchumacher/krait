@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Compile the Krait compiler with a Krait binary. Each stage emits the
-# runtime ABI into its C, so the link does not need a runtime archive.
+# Compile the Krait compiler with a Krait binary. Each stage links
+# selfhost/runtime.kr and the Linux assembly runtime, not an archive.
 # This script does not invoke cargo or the linker.
 # License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available (not OSI-approved open source).
 set -euo pipefail

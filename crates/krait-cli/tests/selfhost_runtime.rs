@@ -57,13 +57,24 @@ fn selfhost_links_without_the_rust_runtime_archive() {
     );
     let c = std::fs::read_to_string("/tmp/krait-runtime-add.c").expect("add.c");
     for sym in [
-        "static unsigned long krait_str_len",
-        "static void *krait_buf_new",
-        "static int krait_exec",
-        "static void krait_args_init",
+        "unsigned long krait_str_len(void*);",
+        "void* krait_buf_new(void);",
+        "int krait_exec(void*, void**);",
+        "void krait_args_init(int, void*);",
+        "int krait_sys_spawn(unsigned long, unsigned long);",
     ] {
         assert!(c.contains(sym), "missing {sym}");
     }
+    assert!(
+        !c.contains("static unsigned long krait_str_len"),
+        "user C must declare the runtime, not define it"
+    );
+    let runtime_src = std::fs::read_to_string(repo_root().join("selfhost/runtime.kr")).unwrap();
+    assert!(runtime_src.contains("fn str_len"));
+    assert!(runtime_src.contains("fn exec"));
+    let asm = std::fs::read_to_string(repo_root().join("selfhost/rt_amd64.s")).unwrap();
+    assert!(asm.contains("krait_sys_spawn"));
+    assert!(asm.contains("execvpe"));
     let linked = capture(
         &driver,
         &[

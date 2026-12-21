@@ -105,7 +105,7 @@ fn cmd_test() -> i32 {
         eprint_line("test build failed");
         return 1;
     }
-    if link::link_c(cpath, bin, job.target, job.static_link, job.runtime) != 0 {
+    if link_user(cpath, bin, job.target, job.static_link, job.runtime) != 0 {
         eprint_line("test build failed");
         return 1;
     }
@@ -144,7 +144,7 @@ fn emit_and_link(c: &mut Cc, job: &Job) -> i32 {
         if write_file(cpath, emit::finish(c)) != 0 { return 2; }
     }
     if str_len(bin) == 0 { return 0; }
-    if link::link_c(cpath, bin, job.target, job.static_link, job.runtime) != 0 {
+    if link_user(cpath, bin, job.target, job.static_link, job.runtime) != 0 {
         return 2;
     }
     1
@@ -199,7 +199,7 @@ fn legacy() -> i32 {
     if cc::compile_path(&mut c, path) != 0 { return 1; }
     if write_file(outp, emit::finish(&mut c)) != 0 { return 1; }
     if str_len(binp) == 0 { return 0; }
-    link::link_c(outp, binp, target, static_link, runtime)
+    link_user(outp, binp, target, static_link, runtime)
 }
 
 fn parse_from(from: usize) -> Job {
@@ -301,6 +301,36 @@ fn with_dot_c(bin: str) -> str {
     emit_str(&mut b, bin);
     emit_str(&mut b, ".c");
     buf_str(&b)
+}
+
+fn with_rt(path: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, path);
+    emit_str(&mut b, ".rt.c");
+    buf_str(&b)
+}
+
+fn emit_krait_runtime(dest: str) -> i32 {
+    let mut c: Cc = cc_new();
+    c.proved = 0;
+    c.abi = 1;
+    if cc::compile_path(&mut c, "selfhost/runtime.kr") != 0 {
+        eprint_str(diag::build_line(&c));
+        return 1;
+    }
+    if write_file(dest, emit::finish(&mut c)) != 0 { return 1; }
+    0
+}
+
+fn link_user(cpath: str, bin: str, target: str, static_link: i32, archive: str) -> i32 {
+    let mut rtc: str = "";
+    let mut rts: str = "";
+    if str_len(archive) == 0 {
+        rtc = with_rt(cpath);
+        rts = link::runtime_asm(target);
+        if emit_krait_runtime(rtc) != 0 { return 1; }
+    }
+    link::link_c(cpath, bin, target, static_link, archive, rtc, rts)
 }
 
 fn print_pref(pref: str, path: str) {

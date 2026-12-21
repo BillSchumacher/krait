@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Resolve a Krait compiler, then self-compile. The self-hosted stages emit
-# the runtime ABI, so this script does not look up libkrait_runtime.a.
+# Resolve a Krait compiler, then self-compile. The self-hosted stages link
+# the Krait runtime, so this script does not look up libkrait_runtime.a.
 # Cargo is only used when the compiler is not already available.
 # License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available (not OSI-approved open source).
 set -euo pipefail

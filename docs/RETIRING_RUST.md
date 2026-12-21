@@ -71,7 +71,7 @@ krait axioms <file.kr>
 - `build` links when `-o` is set and prints `built <path>`. A type error is `K0201: <message>`. `--emit-c` writes the C used to compare bootstrap stages.
 - `test` builds, runs, and prints `test ok: <file>` when `main` returns 0.
 - `axioms` prints the JSON manifest. This C backend records no proof axioms yet, so the list is empty for the self-host subset.
-- The self-hosted C backend emits the subset runtime ABI (`krait_str_len`, `krait_buf_new`, `krait_exec`, and the other self-host builtins), so a link does not need `libkrait_runtime.a`. `--runtime` still appends an extra archive when one is given. The link also passes `-lpthread`, `-ldl` (except Apple targets), and `-lm`.
+- The self-hosted driver compiles `selfhost/runtime.kr` and links `selfhost/rt_amd64.s` or `selfhost/rt_arm64.s`. That runtime provides `krait_str_len`, `krait_buf_new`, `krait_exec`, and the other self-host builtins, so a link does not need `libkrait_runtime.a`. `--runtime` still appends an extra archive when one is given, and then the Krait runtime is left out of the link. The link also passes `-lpthread`, `-ldl` (except Apple targets), and `-lm`.
 - `--static` adds `-static -fuse-ld=lld`. `--dynamic` leaves the link shared. When `-o` is set and neither flag is given, the link is static.
 - `--target` accepts the same Go-style aliases and musl, GNU, and Darwin triples as the host table above. Any other value is forwarded to `clang` unchanged.
 - A proved build drops an overflow or division check whose bounds were discharged, and rejects the rest with `K0302` or `K0303`. `--unproved` and `--debug` keep those checks as calls to `krait_panic_overflow`.
