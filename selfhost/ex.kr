@@ -200,6 +200,7 @@ fn emit_unary(c: &mut Cc) -> Ty {
     }
     emit_postfix(c)
 }
+
 fn emit_postfix(c: &mut Cc) -> Ty {
     let mut t: Ty = emit_primary(c);
     let mut going: i32 = 1;
@@ -283,7 +284,7 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
         let arg_piece: str = buf_str(&c.out);
         c.out = arg_save;
         c.want = saved_want;
-        arr::emit_val(c, pty, arg_piece);
+        arr::emit_arg(c, pty, at, arg_piece);
         if generic == 1 { emit_str(&mut c.out, ")"); }
         if fid < buf_len(&c.tab.fn_arity) {
             let off: usize = read_u32(&c.tab.fn_poff, fid);
@@ -315,13 +316,13 @@ fn emit_array_lit(c: &mut Cc) -> Ty {
     let mut going: i32 = 1;
     while going == 1 && peek(c) != lex::kind_rbracket() && peek(c) != lex::kind_eof() {
         if n > 0 { emit_str(&mut c.out, ", "); }
-        let save: Buf = c.out;
-        c.out = buf_new();
+        let saved_want: Ty = c.want; c.want = arr::elem_want(c, elem);
+        let save: Buf = c.out; c.out = buf_new();
         let t: Ty = emit_expr(c);
-        let piece: str = buf_str(&c.out);
-        c.out = save;
-        if n == 0 && elem == 0 { elem = t.kind; }
-        if arr::elem_fits(elem, t, c.flt) == 0 { fail(c); }
+        let piece: str = buf_str(&c.out); c.out = save;
+        c.want = saved_want;
+        elem = arr::pick_elem(c, elem, n, t);
+        if arr::elem_fits(c, elem, t, c.flt) == 0 { fail(c); }
         arr::emit_elem_val(c, elem, t, piece);
         n = n + 1;
         if eat(c, lex::kind_comma()) == false { going = 0; }
@@ -333,14 +334,10 @@ fn emit_array_lit(c: &mut Cc) -> Ty {
     ty
 }
 fn emit_store(c: &mut Cc, want: Ty) -> Ty {
-    let save: Buf = c.out;
-    c.out = buf_new();
-    let saved_want: Ty = c.want;
-    c.want = want;
-    let got: Ty = emit_expr(c);
-    c.want = saved_want;
-    let piece: str = buf_str(&c.out);
-    c.out = save;
+    let save: Buf = c.out; c.out = buf_new();
+    let saved_want: Ty = c.want; c.want = want;
+    let got: Ty = emit_expr(c); c.want = saved_want;
+    let piece: str = buf_str(&c.out); c.out = save;
     tens::emit_init(c, want, got, piece);
     got
 }
@@ -461,32 +458,37 @@ fn emit_fn_cname(c: &mut Cc, name: usize) {
 }
 fn emit_struct_lit(c: &mut Cc, name: usize) -> Ty {
     let mut sid: usize = lookup_struct(&c.tab, name);
-    if sid >= buf_len(&c.tab.st_fcnt) {
-        sid = lookup_struct(&c.tab, qualify(c, name));
-    }
+    if sid >= buf_len(&c.tab.st_fcnt) { sid = lookup_struct(&c.tab, qualify(c, name)); }
     if sid >= buf_len(&c.tab.st_fcnt) { fail(c); }
-    emit_str(&mut c.out, "(");
-    emit_sname(c, sid as u8);
-    emit_str(&mut c.out, "){");
+    emit_str(&mut c.out, "("); emit_sname(c, sid as u8); emit_str(&mut c.out, "){");
     expect(c, lex::kind_lbrace());
     let mut first: i32 = 1;
     let mut going: i32 = 1;
     while going == 1 && peek(c) != lex::kind_rbrace() && peek(c) != lex::kind_eof() {
         if first == 0 { emit_str(&mut c.out, ", "); }
         first = 0;
+        let fi: usize = c.i;
         expect(c, lex::kind_ident());
         expect(c, lex::kind_colon());
-        let _ = emit_expr(c);
+        emit_sfield(c, sid as u8, intern_tok(c, fi));
         if eat(c, lex::kind_comma()) == false { going = 0; }
     }
     expect(c, lex::kind_rbrace());
     emit_str(&mut c.out, "}");
     tab::ty_struct(sid as u8)
 }
+fn emit_sfield(c: &mut Cc, sid: u8, fname: usize) {
+    let ft: Ty = field_ty(&c.tab, sid as usize, fname);
+    let save: Buf = c.out; c.out = buf_new();
+    let saved: Ty = c.want; c.want = ft;
+    let got: Ty = emit_expr(c); c.want = saved;
+    let piece: str = buf_str(&c.out); c.out = save;
+    fit(c, ft, got);
+    tens::emit_init(c, ft, got, piece);
+}
 fn emit_expr(c: &mut Cc) -> Ty { emit_or(c) }
 fn emit_if_tmp(c: &mut Cc, t: Ty) {
-    if t.kind == 0 || t.kind == 7 { emit_str(&mut c.out, "int"); }
-    else { emit_ty(c, t); }
+    if t.kind == 0 || t.kind == 7 { emit_str(&mut c.out, "int"); } else { emit_ty(c, t); }
 }
 fn emit_if(c: &mut Cc) -> Ty {
     expect(c, lex::kind_if());
@@ -748,7 +750,6 @@ fn emit_for(c: &mut Cc) {
     emit_str(&mut c.out, " + 1; } }");
     emit_nl(&mut c.out);
 }
-
 fn emit_match(c: &mut Cc) -> Ty {
     expect(c, lex::kind_match());
     let save: Buf = c.out;

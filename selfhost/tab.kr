@@ -158,6 +158,7 @@ struct Tab {
     en_voff: Buf,
     en_vcnt: Buf,
     en_vname: Buf,
+    nest_tys: Buf,
 }
 
 fn tab_new() -> Tab {
@@ -201,7 +202,36 @@ fn tab_new() -> Tab {
         en_voff: buf_new(),
         en_vcnt: buf_new(),
         en_vname: buf_new(),
+        nest_tys: buf_new(),
     }
+}
+
+fn intern_nest(t: &mut Tab, inner: Ty) -> u8 {
+    let n: usize = buf_len(&t.nest_tys) / 6;
+    let mut i: usize = 0;
+    while i < n {
+        if ty_eq(get_ty(&t.nest_tys, i), inner) { return (32 + i) as u8; }
+        i = i + 1;
+    }
+    if n >= 200 { t.err = 1; return 0; }
+    push_ty(&mut t.nest_tys, inner);
+    (32 + n) as u8
+}
+
+fn nest_ty(t: &Tab, elem: u8) -> Ty {
+    if elem < 32 { return ty_err(); }
+    let i: usize = (elem - 32) as usize;
+    if i >= buf_len(&t.nest_tys) / 6 { return ty_err(); }
+    get_ty(&t.nest_tys, i)
+}
+
+fn arr_inner(t: &Tab, arr: Ty) -> Ty {
+    if arr.elem >= 32 { return nest_ty(t, arr.elem); }
+    ty_elem(arr_elem(arr))
+}
+
+fn nested_arr(t: Ty) -> bool {
+    t.kind == 9 && t.elem >= 32
 }
 
 fn intern_bytes(t: &mut Tab, src: str, start: usize, n: usize) -> usize {
