@@ -2,6 +2,7 @@
 
 use crate::buf::buf_bytes;
 use crate::strings::str_bytes;
+use std::os::raw::c_char;
 
 /// `exec(path, args)` for the self-host driver.
 ///
@@ -33,7 +34,7 @@ fn spawn(program: &str, args: &[String]) -> i32 {
         };
         owned.push(text);
     }
-    let mut argv: Vec<*mut i8> = owned.iter().map(|s| s.as_ptr() as *mut i8).collect();
+    let mut argv: Vec<*mut c_char> = owned.iter().map(|s| s.as_ptr() as *mut c_char).collect();
     argv.push(std::ptr::null_mut());
     let mut pid = 0i32;
     let rc = posix_spawnp(
@@ -59,14 +60,14 @@ fn spawn(program: &str, args: &[String]) -> i32 {
 }
 
 unsafe extern "C" {
-    safe static environ: *mut *mut i8;
+    safe static environ: *mut *mut c_char;
     safe fn posix_spawnp(
         pid: *mut i32,
-        path: *const i8,
+        path: *const c_char,
         file_actions: *const u8,
         attrp: *const u8,
-        argv: *const *mut i8,
-        envp: *mut *mut i8,
+        argv: *const *mut c_char,
+        envp: *mut *mut c_char,
     ) -> i32;
     safe fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
 }

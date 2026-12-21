@@ -1,8 +1,22 @@
 # Krait
 
-Krait is a verified systems language with first-class machine-learning numerics. Source files use the `.kr` extension. The compiler CLI is `krait`.
+Krait is a verified systems language with machine-learning numerics built in. You write `.kr`. The compiler proves the shapes, the borrows, and the bounds, then hands you a binary.
 
-This repository implements **Phase 1**, **Phase 2**, and **Phase 3** of the [design specification](docs/SPEC.md): a Rust compiler with a decidable shape solver, SMT verification (Z3 and CVC5), an LLVM backend, SIMD/float-mode/FFI/mmap systems support, proved `cdylib` exports, reverse-mode autodiff, GPU kernel lowering to PTX and Metal, and release monomorphization. The pre-release goal is a self-compiling Krait compiler. Rust remains the bootstrap host. Stage 0 adds `str`, `enum`/`match`, and file IO so `selfhost/lexer.kr` can be compiled by the host `krait`. Stage 1 adds structs, growable `Buf` values, and `mod`/`use` so later compiler stages can be split across files. Stages 2–4 add a Krait parser, type checker, and C code generator for `examples/add.kr`. Stage 5 adds `arg_count`/`arg`. Stage 6 is `selfhost/krait.kr`, a compiler written in Krait that compiles itself and links the emitted C.
+The Rust compiler in this repository already covers [Phases 1–3](docs/SPEC.md): a decidable shape solver, SMT proofs through Z3 and CVC5, an LLVM backend, SIMD and float modes, `mmap`, proved `cdylib` exports, reverse-mode autodiff, GPU lowering to PTX and Metal, and release monomorphization. The Krait compiler in [`selfhost/krait.kr`](selfhost/krait.kr) now compiles itself and links the C it emits. Rust stays the bootstrap host until that compiler matches it. The checklist is [docs/RETIRING_RUST.md](docs/RETIRING_RUST.md).
+
+```kr
+fn add(a: i32, b: i32) -> i32
+    requires { a >= 0 && a <= 1000 && b >= 0 && b <= 1000 }
+    ensures { true }
+{
+    a + b
+}
+```
+
+```bash
+krait build examples/add.kr --target linux-amd64 --static -o /tmp/add
+/tmp/add
+```
 
 ## License
 
@@ -12,28 +26,30 @@ This license is **source-available (not OSI-approved open source, as the Anthrop
 
 See [LICENSE](LICENSE). Programs written in Krait are not restricted by this license.
 
-## Research and acknowledgments
+## Where the ideas come from
 
-Krait keeps the verification goals of Anthropic's Rattle research preview and cites the papers Rattle published in its README and [`rattle/RELATED_WORK.md`](https://github.com/anthropics/rattle/blob/main/rattle/RELATED_WORK.md), including Rust MIR, Polonius, RustBelt, Iris, Swift generics, CompCert, IEEE 754, and FIPS 180-4. It also cites the SMT, Hoare/Dijkstra verification, LLVM, ML-numeric, `mmap`, autodiff, C11 atomics, GPU ISA, and Go target-name sources that Rattle omitted and that this repository uses. The full list is in [docs/RELATED_WORK.md](docs/RELATED_WORK.md).
+Krait keeps the verification goals of Anthropic's Rattle research preview and cites the papers Rattle published, including Rust MIR, Polonius, RustBelt, Iris, Swift generics, CompCert, IEEE 754, and FIPS 180-4. It also cites the SMT, Hoare/Dijkstra, LLVM, numeric-format, `mmap`, autodiff, C11 atomics, GPU ISA, and Go target-name sources that Rattle left out and that this repository uses. The list is [docs/RELATED_WORK.md](docs/RELATED_WORK.md).
 
-## Phase 1 targets
+## Targets
 
-| Triple | Role |
-|---|---|
-| `x86_64-unknown-linux-gnu` | Native x86-64 Linux |
-| `aarch64-unknown-linux-gnu` | Native ARM64 Linux |
-| `aarch64-apple-darwin` | Native ARM64 macOS |
+| Name | Triple | What you get |
+|---|---|---|
+| `linux-amd64` | `x86_64-unknown-linux-gnu` | Native x86-64 Linux |
+| `linux-arm64` | `aarch64-unknown-linux-gnu` | Native ARM64 Linux |
+| `darwin-arm64` | `aarch64-apple-darwin` | Native ARM64 macOS |
+| `linux-amd64-musl` | `x86_64-unknown-linux-musl` | Static musl x86-64 |
+| `linux-arm64-musl` | `aarch64-unknown-linux-musl` | Static musl ARM64 |
 
 ## Build
 
-Requires Rust 1.83+, LLVM/Clang 18, Z3, and optionally CVC5.
+Rust 1.83+, LLVM/Clang 18, Z3, and optionally CVC5.
 
 ```bash
 cargo build --workspace
 cargo test --workspace
 ```
 
-## CLI
+## Commands
 
 ```bash
 krait check examples/at.kr
@@ -44,8 +60,6 @@ krait build examples/add.kr --target aarch64-unknown-linux-gnu --emit-llvm
 krait build examples/add.kr --target aarch64-apple-darwin --emit-llvm
 krait build examples/add.kr --target linux-amd64 --static -o /tmp/add
 krait release --out dist --target linux-amd64 --selfhost
-krait build selfhost/krait.kr --unproved --static -o /tmp/kraitc
-/tmp/kraitc --target linux-amd64 --static --runtime target/debug/libkrait_runtime.a -o /tmp/add examples/add.kr /tmp/add.c
 krait test examples/add.kr
 krait axioms examples/matmul_bf16.kr
 krait build examples/dot_bf16.kr --crate-type cdylib -o /tmp/libkrait_dot_bf16.so
@@ -53,45 +67,60 @@ python3 python/tests/test_bf16_kernel.py
 ```
 
 - `krait check` type-checks, borrow-checks, and discharges proof obligations.
-- `krait build` emits a native binary. Proved builds elide verified bounds and overflow checks. `--unproved` and debug builds keep checked panics so safe code stays memory-safe.
-- `krait test` builds and runs a `.kr` file whose `main` returns `0` on success.
+- `krait build` emits a native binary. Proved builds drop bounds and overflow checks that were discharged. `--unproved` and debug builds keep the checked panics, so safe code stays memory-safe.
+- `krait test` builds a `.kr` file and runs it. `main` returns `0` on success.
 - `krait axioms` prints the axiom manifest.
 - `krait build --target linux-amd64 --static` emits a self-contained static Linux binary. Go-style aliases (`linux-amd64`, `linux-arm64`, `darwin-arm64`) and musl triples are accepted.
 - `krait release` writes versioned archives and `SHA256SUMS` under `dist/`. See [docs/RETIRING_RUST.md](docs/RETIRING_RUST.md).
-- Push a `v*` tag that matches the workspace version to publish those archives. `.github/workflows/release.yml` builds `linux-amd64`, `linux-arm64`, and `darwin-arm64` and attaches them to a GitHub Release named with that tag. The release notes are generated from the commits since the previous tag. The host archive includes `libkrait_runtime.a`. Extract it and self-compile with `KRAIT_BIN=./krait KRAIT_RUNTIME_LIB=./libkrait_runtime.a ./scripts/selfcompile.sh`.
-- The self-hosted driver is `selfhost/krait.kr [--target T] [--static|--dynamic] [--unproved] [--runtime LIB] [-o BIN] <in.kr> <out.c>`. It always writes `<out.c>`. `-o` links that file with `clang` and `--runtime` (`libkrait_runtime.a`). `--target` accepts the same Go-style aliases and triples as the host, and any other value is passed through to `clang`. `--static` adds `-static -fuse-ld=lld`. `--dynamic` keeps a shared libc. `--unproved` is accepted and does not change this C backend. `scripts/selfcompile.sh` passes those flags; it does not invoke the linker itself.
+- Push a `v*` tag that matches the workspace version. [`.github/workflows/release.yml`](.github/workflows/release.yml) builds `linux-amd64`, `linux-arm64`, and `darwin-arm64` and attaches them to a GitHub Release named with that tag. The notes are generated from the commits since the previous tag. The host archive includes `libkrait_runtime.a`.
 
-NaN is allowed by default. Mark a function with `#[forbid_nan]` to require a proof that float operations do not produce NaN.
+NaN is allowed unless you say otherwise. `#[forbid_nan]` demands a proof that the float operations in that function do not produce one.
 
-## Workspace layout
+## The compiler, written in Krait
 
-Clean Architecture, dependencies pointing inward:
+Build the stage-6 compiler, then let it compile and link a program:
 
-- `krait-domain` — syntax, types, HIR, MIR semantics
-- `krait-ports` — `SolverPort`, `BackendPort`, filesystem and Tier 2 proof-checker traits
-- `krait-application` — lexer, parser, type checker, borrow/linearity, VC generation, check/build/test/axioms
-- `krait-adapters` — Z3/CVC5 SMT, LLVM backend, incremental cache, Tier 2 stub
-- `krait-runtime` — allocator, mmap/SIGBUS, float-state, atomics, NUMA/shm, FFI trampolines, and `exec` for the self-hosted driver
-- `selfhost/` — the Krait compiler sources, including `krait.kr` and `link.kr`
-- `scripts/selfcompile.sh` — three-stage bootstrap using a `krait` binary and `libkrait_runtime.a`
-- `krait-cli` — `krait` binary
-- `python/krait_runtime` — thin ctypes wrapper over the proved C ABI
+```bash
+krait build selfhost/krait.kr --unproved --static -o /tmp/kraitc
+/tmp/kraitc --target linux-amd64 --static --runtime target/debug/libkrait_runtime.a -o /tmp/add examples/add.kr /tmp/add.c
+```
 
-Unit tests use in-memory fakes for solver and backend ports. Integration tests run real LLVM and Z3.
+The driver is `selfhost/krait.kr [--target T] [--static|--dynamic] [--unproved] [--runtime LIB] [-o BIN] <in.kr> <out.c>`. It always writes `<out.c>`. `-o` links that file with `clang`. `--runtime` is `libkrait_runtime.a`. `--target` accepts the same Go-style aliases and triples as the host, and any other value is passed through to `clang`. `--static` adds `-static -fuse-ld=lld`. `--dynamic` keeps a shared libc. `--unproved` is accepted and does not change this C backend.
 
-## Examples
+From a release tarball:
 
-- `examples/at.kr` — bounds-check-free accessor with `requires { i < N }`
+```bash
+KRAIT_BIN=./krait KRAIT_RUNTIME_LIB=./libkrait_runtime.a ./scripts/selfcompile.sh
+```
+
+`scripts/selfcompile.sh` passes those flags to the driver. It does not invoke the linker itself. Stage 2 and stage 3 must emit the same C.
+
+## Layout
+
+Dependencies point inward.
+
+- `krait-domain` — syntax, types, HIR, MIR
+- `krait-ports` — solver, backend, filesystem, and Tier 2 traits
+- `krait-application` — lexer, parser, types, borrow and linearity, verification conditions, check/build/test/axioms
+- `krait-adapters` — Z3, CVC5, LLVM, the incremental cache, and the Tier 2 stub
+- `krait-runtime` — allocator, mmap and SIGBUS, float state, atomics, NUMA and shared memory, FFI trampolines, and `exec` for the self-hosted driver
+- `krait-cli` — the `krait` binary
+- `selfhost/` — the Krait compiler, including `krait.kr` and `link.kr`
+- `scripts/selfcompile.sh` — the three-stage bootstrap from a `krait` binary and `libkrait_runtime.a`
+- `python/krait_runtime` — a thin ctypes wrapper over the proved C ABI
+
+Unit tests use in-memory fakes. Integration tests run real LLVM and Z3.
+
+## In the tree
+
+- `examples/at.kr` — a bounds-check-free accessor, `requires { i < N }`
 - `examples/matmul_bf16.kr` — verified `bf16` matmul with const-generic shapes
-- `examples/forbid_nan_scale.kr` — `#[forbid_nan]` numeric function
-- `examples/failing_bounds.kr` — missing bounds proof, JSON counterexample
-- `examples/dot_bf16.kr` — proved `bf16` dot kernel exported as a stable C ABI `cdylib`
-- `examples/gpu_dot.kr` — `#[gpu_kernel]` dot product with a cuBLAS vendor contract
-- `examples/tiny_transformer.kr` — tiny transformer-style trainer that prints `cpu_loss_decreased`
-- `selfhost/lexer.kr` — stage-0 lexer written in Krait, compiled by the Rust host
-- Stage 1 language support: `struct` fields and literals, `Buf` with `buf_new`/`buf_push`/`buf_len`/`buf_byte`, and file or inline modules with `mod`/`use`
-- `selfhost/parser.kr` — stage-2 parser written in Krait; prints function, parameter, let, if, and call counts for `examples/add.kr`
-- `selfhost/typeck.kr` — stage-3 type checker written in Krait
-- `selfhost/codegen.kr` — stage-4 C emitter written in Krait for `examples/add.kr`
-- `Buf` also supports `buf_str` so compiler stages can write generated source
-- `selfhost/krait.kr` — stage-6 compiler written in Krait. `krait build selfhost/krait.kr --unproved --static -o /tmp/kraitc` produces a compiler that can compile `selfhost/krait.kr` again. With `-o` and `--runtime`, that compiler links the C it writes. `selfhost/link.kr` turns `--target` and `--static` into the `clang` arguments.
+- `examples/forbid_nan_scale.kr` — a `#[forbid_nan]` numeric function
+- `examples/failing_bounds.kr` — a missing bounds proof, returned as a JSON counterexample
+- `examples/dot_bf16.kr` — a proved `bf16` dot kernel exported as a stable C ABI `cdylib`
+- `examples/gpu_dot.kr` — a `#[gpu_kernel]` dot product with a cuBLAS contract
+- `examples/tiny_transformer.kr` — a tiny transformer-style trainer that prints `cpu_loss_decreased`
+- `selfhost/lexer.kr` — the stage-0 lexer, compiled by the Rust host
+- Stage 1: `struct` fields and literals, `Buf` (`buf_new`, `buf_push`, `buf_len`, `buf_byte`, `buf_str`), and `mod` / `use`
+- `selfhost/parser.kr`, `selfhost/typeck.kr`, `selfhost/codegen.kr` — parser, type checker, and C emitter for `examples/add.kr`
+- `selfhost/krait.kr` — the stage-6 compiler. `selfhost/link.kr` turns `--target` and `--static` into the `clang` arguments
