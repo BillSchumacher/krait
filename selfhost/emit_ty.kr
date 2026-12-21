@@ -93,7 +93,7 @@ fn emit_ty(c: &mut Cc, t: Ty) {
         emit_str(&mut c.out, "*");
         return;
     }
-    if t.is_ref == 1 && t.kind == 9 && t.cg != 0 {
+    if t.is_ref == 1 && t.kind == 9 && (t.cg != 0 || tab::slice_ty(t)) {
         emit_arr_elem(c, t);
         emit_str(&mut c.out, "*");
         return;

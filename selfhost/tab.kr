@@ -102,6 +102,18 @@ fn ty_compat(a: Ty, b: Ty) -> bool {
     false
 }
 
+fn slice_ty(t: Ty) -> bool {
+    t.kind == 9 && t.sid == 0 && t.cg == 0
+}
+
+fn slice_arg(want: Ty, got: Ty) -> bool {
+    if want.is_ref == 0 || got.is_ref == 0 { return false; }
+    if slice_ty(want) == false { return false; }
+    if got.kind != 9 { return false; }
+    if want.is_mut == 1 && got.is_mut == 0 { return false; }
+    arr_elem(want) == arr_elem(got)
+}
+
 fn arr_elem(t: Ty) -> u8 {
     if t.elem == 0 { return 1; }
     t.elem

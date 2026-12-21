@@ -296,22 +296,16 @@ fn parse_array_body(c: &mut Cc) -> Ty {
         expect(c, lex::kind_ident());
         elem = named_elem(c, intern_tok(c, i));
     }
+    if eat(c, lex::kind_rbracket()) {
+        return Ty { kind: 9, is_ref: 0, is_mut: 0, sid: 0, elem: elem, cg: 0 };
+    }
     expect(c, lex::kind_semi());
-    if peek(c) == lex::kind_ident() {
-        let id: usize = intern_tok(c, c.i);
-        bump(c);
-        expect(c, lex::kind_rbracket());
-        let slot: u8 = tab::cg_slot(&c.tab, id);
-        if slot == 0 {
-            c.tab.err = 1;
-            return ty_err();
-        }
+    let n: i32 = parse_const(c);
+    let slot: u8 = c.cg_infer as u8;
+    expect(c, lex::kind_rbracket());
+    if slot != 0 {
         return Ty { kind: 9, is_ref: 0, is_mut: 0, sid: 0, elem: elem, cg: slot };
     }
-    let ntok: usize = c.i;
-    expect(c, lex::kind_int());
-    let n: i32 = array_len(c, ntok);
-    expect(c, lex::kind_rbracket());
     if n < 1 || n > 255 {
         c.tab.err = 1;
         return ty_err();
@@ -346,19 +340,92 @@ fn parse_tensor(c: &mut Cc) -> Ty {
 }
 
 fn push_dim(c: &mut Cc) {
+    let n: i32 = parse_const(c);
+    if c.cg_infer != 0 {
+        let name: usize = cg_name(c, c.cg_infer as u8);
+        if name == 0 { c.tab.err = 1; }
+        buf_push(&mut c.tab.ts_flag, 1);
+        util::push_u32(&mut c.tab.ts_dim, name);
+        return;
+    }
+    if n < 1 { c.tab.err = 1; }
+    buf_push(&mut c.tab.ts_flag, 0);
+    util::push_u32(&mut c.tab.ts_dim, n as usize);
+}
+
+fn cg_name(c: &Cc, slot: u8) -> usize {
+    if slot == 0 || (slot as usize) > c.tab.cg_cnt { return 0; }
+    read_u32(&c.tab.cg_names, c.tab.cg_off + (slot as usize) - 1)
+}
+
+fn parse_const(c: &mut Cc) -> i32 {
+    c.cg_infer = 0;
+    parse_cadd(c)
+}
+
+fn parse_cadd(c: &mut Cc) -> i32 {
+    let mut v: i32 = parse_cmul(c);
+    let mut slot: i32 = c.cg_infer;
+    while peek(c) == lex::kind_plus() || peek(c) == lex::kind_minus() {
+        let add: i32 = if eat(c, lex::kind_plus()) { 1 } else { let _ = eat(c, lex::kind_minus()); 0 };
+        let r: i32 = parse_cmul(c);
+        if c.cg_infer != 0 { slot = c.cg_infer; }
+        if slot == 0 {
+            if add == 1 { v = v + r; } else { v = v - r; }
+        }
+    }
+    c.cg_infer = slot;
+    v
+}
+
+fn parse_cmul(c: &mut Cc) -> i32 {
+    let mut v: i32 = parse_catom(c);
+    let mut slot: i32 = c.cg_infer;
+    while peek(c) == lex::kind_star() || peek(c) == lex::kind_slash() || peek(c) == lex::kind_percent() {
+        let op: u8 = peek(c);
+        bump(c);
+        let r: i32 = parse_catom(c);
+        if c.cg_infer != 0 { slot = c.cg_infer; }
+        if slot == 0 {
+            if op == lex::kind_star() { v = v * r; }
+            else if r == 0 { c.tab.err = 1; v = 0; }
+            else if op == lex::kind_slash() { v = v / r; }
+            else { v = v % r; }
+        }
+    }
+    c.cg_infer = slot;
+    v
+}
+
+fn parse_catom(c: &mut Cc) -> i32 {
     if peek(c) == lex::kind_int() {
         let n: i32 = array_len(c, c.i);
         bump(c);
-        buf_push(&mut c.tab.ts_flag, 0);
-        util::push_u32(&mut c.tab.ts_dim, n as usize);
-        return;
+        c.cg_infer = 0;
+        return n;
+    }
+    if eat(c, lex::kind_lparen()) {
+        let n: i32 = parse_cadd(c);
+        expect(c, lex::kind_rparen());
+        return n;
     }
     let i: usize = c.i;
     expect(c, lex::kind_ident());
     let name: usize = intern_tok(c, i);
-    if tab::cg_slot(&c.tab, name) == 0 { c.tab.err = 1; }
-    buf_push(&mut c.tab.ts_flag, 1);
-    util::push_u32(&mut c.tab.ts_dim, name);
+    if eat(c, lex::kind_lparen()) {
+        let a: i32 = parse_cadd(c);
+        let aslot: i32 = c.cg_infer;
+        expect(c, lex::kind_comma());
+        let b: i32 = parse_cadd(c);
+        if aslot != 0 { c.cg_infer = aslot; }
+        expect(c, lex::kind_rparen());
+        if c.cg_infer != 0 { return 0; }
+        return a + b;
+    }
+    let slot: u8 = tab::cg_slot(&c.tab, name);
+    if slot == 0 { c.tab.err = 1; }
+    c.cg_infer = slot as i32;
+    0
 }
 
 fn parse_const_params(c: &mut Cc) -> usize {
