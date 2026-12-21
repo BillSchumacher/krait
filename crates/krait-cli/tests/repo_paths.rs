@@ -84,4 +84,8 @@ fn ci_installs_qemu_user_instead_of_virtual_static_package() {
         ci.contains("x86_64-unknown-linux-musl"),
         "CI should add the musl Rust target used by static musl tests"
     );
+    assert!(
+        ci.contains("python3-numpy"),
+        "CI should install python3-numpy for the release kernel baseline"
+    );
 }

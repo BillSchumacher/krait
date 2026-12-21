@@ -15,7 +15,7 @@ jobs:
       - name: Install LLVM, Z3, CVC5, musl, and ARM64 cross tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang llvm lld z3 cvc5 gcc-aarch64-linux-gnu musl-tools qemu-user
+          sudo apt-get install -y clang llvm lld z3 cvc5 gcc-aarch64-linux-gnu musl-tools qemu-user python3-numpy
       - name: Build compiler and runtime static library
         run: cargo build -p krait-cli -p krait-runtime
       - name: Unit and integration tests
