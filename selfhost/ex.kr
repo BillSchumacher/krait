@@ -623,11 +623,7 @@ fn emit_let(c: &mut Cc) {
         c.tab.diag_at_set = 0;
     }
     let ty: Ty = if annot.kind != 0 { annot } else { init };
-    arr::emit_decl(c, ty, name);
-    emit_str(&mut c.out, " = ");
-    tens::emit_init(c, ty, init, piece);
-    emit_str(&mut c.out, ";");
-    emit_nl(&mut c.out);
+    tens::emit_bind(c, ty, name, init, piece);
     add_local(&mut c.tab, name, ty);
 }
 fn emit_block(c: &mut Cc) -> Ty {

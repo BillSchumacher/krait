@@ -395,7 +395,9 @@ fn emit_proto_params(c: &mut Cc, i: usize) {
     let mut k: usize = 0;
     while k < arity {
         if k > 0 { emit_str(&mut c.out, ", "); }
-        emit_ty(c, get_ty(&c.tab.fn_ptys, off + k));
+        let pty: Ty = get_ty(&c.tab.fn_ptys, off + k);
+        if pty.kind == 7 && pty.is_ref == 0 { emit_str(&mut c.out, "int"); }
+        else { emit_ty(c, pty); }
         k = k + 1;
     }
     let cg: usize = buf_byte(&c.tab.fn_cg_cnt, i) as usize;
@@ -408,12 +410,32 @@ fn emit_proto_params(c: &mut Cc, i: usize) {
     if arity == 0 && cg == 0 { emit_str(&mut c.out, "void"); }
 }
 
+fn main_returns_unit(c: &mut Cc) -> bool {
+    let n: usize = buf_len(&c.tab.fn_arity);
+    let mut i: usize = 0;
+    while i < n {
+        let nid: usize = read_u32(&c.tab.fn_name, i);
+        if tab::name_eq_lit(&c.tab, nid, "main") {
+            let ret: Ty = get_ty(&c.tab.fn_ret, i);
+            return ret.kind == 7;
+        }
+        i = i + 1;
+    }
+    false
+}
+
 fn emit_main_wrapper(c: &mut Cc) {
     emit_str(&mut c.out, "int main(int argc, char** argv) {");
     emit_nl(&mut c.out);
     emit_str(&mut c.out, "  krait_args_init(argc, argv);");
     emit_nl(&mut c.out);
-    emit_str(&mut c.out, "  return krait_user_main();");
+    if main_returns_unit(c) {
+        emit_str(&mut c.out, "  krait_user_main();");
+        emit_nl(&mut c.out);
+        emit_str(&mut c.out, "  return 0;");
+    } else {
+        emit_str(&mut c.out, "  return krait_user_main();");
+    }
     emit_nl(&mut c.out);
     emit_str(&mut c.out, "}");
     emit_nl(&mut c.out);

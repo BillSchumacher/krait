@@ -12,6 +12,7 @@ use tab::ty_usize;
 use tab::ty_u8;
 use tab::ty_str;
 use tab::ty_buf;
+use tab::ty_unit;
 use tab::ty_struct;
 use tab::ty_enum;
 use tab::ty_ref;
@@ -174,6 +175,14 @@ fn parse_type(c: &mut Cc) -> Ty {
             t = ty_ref(t, is_mut);
         }
         return t;
+    }
+    if eat(c, lex::kind_lparen()) {
+        expect(c, lex::kind_rparen());
+        let mut u: Ty = ty_unit();
+        if is_ref == 1 {
+            u = ty_ref(u, is_mut);
+        }
+        return u;
     }
     let i: usize = c.i;
     expect(c, lex::kind_ident());

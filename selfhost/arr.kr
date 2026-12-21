@@ -98,6 +98,11 @@ fn emit_bits(c: &mut Cc, kind: u8, piece: str) {
 }
 
 fn emit_decl(c: &mut Cc, t: Ty, name: usize) {
+    if t.kind == 7 && t.is_ref == 0 {
+        emit_str(&mut c.out, "int ");
+        emit_cname(c, name);
+        return;
+    }
     if t.kind == 9 && t.is_ref == 0 {
         emit_ty::need_arr(c, t);
         emit_ty(c, t);
@@ -214,6 +219,12 @@ fn by_val(t: Ty) -> bool {
 }
 
 fn emit_arg(c: &mut Cc, pty: Ty, at: Ty, piece: str) {
+    if pty.kind == 7 && pty.is_ref == 0 {
+        emit_str(&mut c.out, "((");
+        emit_str(&mut c.out, piece);
+        emit_str(&mut c.out, "), 0)");
+        return;
+    }
     if pty.kind == 9 && pty.is_ref == 0 && pty.cg != 0 {
         emit_cg_arg(c, at, piece);
         return;
