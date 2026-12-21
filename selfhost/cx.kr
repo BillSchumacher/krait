@@ -72,6 +72,8 @@ struct Cc {
     ovf_fn: str,
     ovf_tag: str,
     cg_infer: i32,
+    cg_slots: Buf,
+    blk_expr: i32,
     cg_bind: Buf,
     cg_stack: Buf,
     br_place: Buf,
@@ -304,7 +306,9 @@ fn parse_array_body(c: &mut Cc) -> Ty {
     let slot: u8 = c.cg_infer as u8;
     expect(c, lex::kind_rbracket());
     if slot != 0 {
-        return Ty { kind: 9, is_ref: 0, is_mut: 0, sid: 0, elem: elem, cg: slot };
+        let mut sid: u8 = 0;
+        if buf_len(&c.cg_slots) > 1 { sid = slots_mask(c); }
+        return Ty { kind: 9, is_ref: 0, is_mut: 0, sid: sid, elem: elem, cg: slot };
     }
     if n < 1 || n > 255 {
         c.tab.err = 1;
@@ -341,6 +345,11 @@ fn parse_tensor(c: &mut Cc) -> Ty {
 
 fn push_dim(c: &mut Cc) {
     let n: i32 = parse_const(c);
+    if buf_len(&c.cg_slots) > 1 {
+        buf_push(&mut c.tab.ts_flag, 2);
+        util::push_u32(&mut c.tab.ts_dim, slots_mask(c) as usize);
+        return;
+    }
     if c.cg_infer != 0 {
         let name: usize = cg_name(c, c.cg_infer as u8);
         if name == 0 { c.tab.err = 1; }
@@ -358,8 +367,40 @@ fn cg_name(c: &Cc, slot: u8) -> usize {
     read_u32(&c.tab.cg_names, c.tab.cg_off + (slot as usize) - 1)
 }
 
+fn cg_bit(slot: u8) -> i32 {
+    if slot == 1 { return 1; }
+    if slot == 2 { return 2; }
+    if slot == 3 { return 4; }
+    if slot == 4 { return 8; }
+    if slot == 5 { return 16; }
+    if slot == 6 { return 32; }
+    if slot == 7 { return 64; }
+    128
+}
+
+fn note_cg(c: &mut Cc, slot: u8) {
+    let n: usize = buf_len(&c.cg_slots);
+    let mut i: usize = 0;
+    while i < n {
+        if buf_byte(&c.cg_slots, i) == slot { return; }
+        i = i + 1;
+    }
+    buf_push(&mut c.cg_slots, slot);
+}
+
+fn slots_mask(c: &Cc) -> u8 {
+    let mut m: i32 = 0;
+    let mut i: usize = 0;
+    while i < buf_len(&c.cg_slots) {
+        m = m + cg_bit(buf_byte(&c.cg_slots, i));
+        i = i + 1;
+    }
+    m as u8
+}
+
 fn parse_const(c: &mut Cc) -> i32 {
     c.cg_infer = 0;
+    c.cg_slots = buf_new();
     parse_cadd(c)
 }
 
@@ -424,6 +465,7 @@ fn parse_catom(c: &mut Cc) -> i32 {
     }
     let slot: u8 = tab::cg_slot(&c.tab, name);
     if slot == 0 { c.tab.err = 1; }
+    else { note_cg(c, slot); }
     c.cg_infer = slot as i32;
     0
 }
@@ -585,6 +627,8 @@ fn cc_new() -> Cc {
         ovf_fn: "",
         ovf_tag: "",
         cg_infer: 0,
+        cg_slots: buf_new(),
+        blk_expr: 0,
         cg_bind: buf_new(),
         cg_stack: buf_new(),
         br_place: buf_new(),
