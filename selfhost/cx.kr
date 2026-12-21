@@ -234,6 +234,9 @@ fn named_elem(c: &mut Cc, id: usize) -> u8 {
     if name_eq_lit(&c.tab, id, "str") {
         return tab::intern_nest(&mut c.tab, ty_str());
     }
+    if name_eq_lit(&c.tab, id, "Buf") {
+        return tab::intern_nest(&mut c.tab, ty_buf());
+    }
     let mut q: usize = id;
     if c.prefix < 999999 { q = intern_join(&mut c.tab, c.prefix, id); }
     let sid: usize = lookup_struct(&c.tab, q);
