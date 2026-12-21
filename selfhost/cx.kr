@@ -218,7 +218,24 @@ fn parse_type(c: &mut Cc) -> Ty {
     t
 }
 
-fn array_elem(c: &mut Cc, id: usize) -> u8 {
+fn named_elem(c: &mut Cc, id: usize) -> u8 {
+    let scalar: u8 = scalar_elem(c, id);
+    if scalar != 0 { return scalar; }
+    if name_eq_lit(&c.tab, id, "str") {
+        return tab::intern_nest(&mut c.tab, ty_str());
+    }
+    let mut q: usize = id;
+    if c.prefix < 999999 { q = intern_join(&mut c.tab, c.prefix, id); }
+    let sid: usize = lookup_struct(&c.tab, q);
+    if sid >= buf_len(&c.tab.st_fcnt) { sid = lookup_struct(&c.tab, id); }
+    if sid < buf_len(&c.tab.st_fcnt) {
+        return tab::intern_nest(&mut c.tab, ty_struct(sid as u8));
+    }
+    c.tab.err = 1;
+    0
+}
+
+fn scalar_elem(c: &Cc, id: usize) -> u8 {
     if name_eq_lit(&c.tab, id, "i32") { return 1; }
     if name_eq_lit(&c.tab, id, "bool") { return 2; }
     if name_eq_lit(&c.tab, id, "usize") { return 3; }
@@ -236,8 +253,13 @@ fn array_elem(c: &mut Cc, id: usize) -> u8 {
     if name_eq_lit(&c.tab, id, "f16") { return 22; }
     if name_eq_lit(&c.tab, id, "fp8_e4m3") { return 23; }
     if name_eq_lit(&c.tab, id, "fp8_e5m2") { return 24; }
-    c.tab.err = 1;
     0
+}
+
+fn array_elem(c: &mut Cc, id: usize) -> u8 {
+    let elem: u8 = scalar_elem(c, id);
+    if elem == 0 { c.tab.err = 1; }
+    elem
 }
 
 fn parse_array_body(c: &mut Cc) -> Ty {
@@ -249,7 +271,7 @@ fn parse_array_body(c: &mut Cc) -> Ty {
     } else {
         let i: usize = c.i;
         expect(c, lex::kind_ident());
-        elem = array_elem(c, intern_tok(c, i));
+        elem = named_elem(c, intern_tok(c, i));
     }
     expect(c, lex::kind_semi());
     if peek(c) == lex::kind_ident() {
