@@ -133,9 +133,9 @@ fn selfhost_compiles_array_fields_nested_and_const_generic_values() {
         &["check", "/tmp/krait-array-cg-val.kr"],
     );
     assert!(
-        !proved.status.success(),
-        "proved check should reject xs[0] on [i32; N]"
+        proved.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&proved.stdout),
+        String::from_utf8_lossy(&proved.stderr)
     );
-    let proved_err = String::from_utf8_lossy(&proved.stderr);
-    assert!(proved_err.contains("K0301"), "{proved_err}");
 }

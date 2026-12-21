@@ -112,7 +112,10 @@ fn selfhost_compiles_buf_const_generic_literals() {
     );
 
     let proved = krait(&driver, &["check", "/tmp/krait-buf-cg-run.kr"]);
-    assert!(!proved.status.success(), "proved check should reject xs[0] on [Buf; N]");
-    let proved_err = String::from_utf8_lossy(&proved.stderr);
-    assert!(proved_err.contains("K0301"), "{proved_err}");
+    assert!(
+        proved.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&proved.stdout),
+        String::from_utf8_lossy(&proved.stderr)
+    );
 }

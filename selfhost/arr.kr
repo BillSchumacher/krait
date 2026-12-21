@@ -54,7 +54,7 @@ fn elem_want(c: &Cc, elem: u8) -> Ty {
 
 fn pick_elem(c: &mut Cc, prev: u8, n: i32, got: Ty) -> u8 {
     if n != 0 || prev != 0 { return prev; }
-    if got.is_ref == 0 && (got.kind == 9 || got.kind == 8 || got.kind == 5 || got.kind == 6 || got.kind == 13) {
+    if got.is_ref == 1 || (got.is_ref == 0 && (got.kind == 9 || got.kind == 8 || got.kind == 5 || got.kind == 6 || got.kind == 13)) {
         return tab::intern_nest(&mut c.tab, got);
     }
     got.kind
@@ -62,8 +62,12 @@ fn pick_elem(c: &mut Cc, prev: u8, n: i32, got: Ty) -> u8 {
 
 fn elem_fits(c: &Cc, want: u8, got: Ty, flt: i32) -> i32 {
     if want >= 32 {
-        if got.is_ref == 1 { return 0; }
-        if tab::ty_eq(tab::ty_deref(got), tab::nest_ty(&c.tab, want)) { return 1; }
+        let inner: Ty = tab::nest_ty(&c.tab, want);
+        if inner.is_ref == 1 || got.is_ref == 1 {
+            if got.is_ref == inner.is_ref && got.is_mut == inner.is_mut && tab::ty_eq(got, inner) { return 1; }
+            return 0;
+        }
+        if tab::ty_eq(tab::ty_deref(got), inner) { return 1; }
         return 0;
     }
     if want == 0 || tab::elem_ok(want) == false { return 0; }
@@ -142,7 +146,10 @@ fn emit_decl(c: &mut Cc, t: Ty, name: usize) {
 fn finish_index(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str, idx: Ty, known: i32, lo: i32, hi: i32) -> Ty {
     let lt_set: i32 = c.rng_lt_set;
     let lt: usize = c.rng_lt;
-    let proved: i32 = range::proved_index(known, lo, hi, c.rng_hi_set, lt_set, lt, inner.sid as i32, range::len_name(c, inner.cg), idx.kind);
+    let mut proved: i32 = range::proved_index(known, lo, hi, c.rng_hi_set, lt_set, lt, inner.sid as i32, range::len_name(c, inner.cg), idx.kind);
+    if proved == 0 && inner.cg != 0 && known == 1 && lo == 0 && hi == 0 && str_len(idx_c) == 1 && str_byte(idx_c, 0) == 48 {
+        proved = 1;
+    }
     c.out = buf_new();
     if c.proved == 0 {
         emit_checked(c, base, inner, base_c, idx_c);

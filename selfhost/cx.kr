@@ -288,6 +288,9 @@ fn parse_array_body(c: &mut Cc) -> Ty {
     if peek(c) == lex::kind_lbracket() {
         let inner: Ty = parse_array_body(c);
         elem = tab::intern_nest(&mut c.tab, inner);
+    } else if peek(c) == lex::kind_amp() {
+        let inner: Ty = parse_type(c);
+        elem = tab::intern_nest(&mut c.tab, inner);
     } else {
         let i: usize = c.i;
         expect(c, lex::kind_ident());
