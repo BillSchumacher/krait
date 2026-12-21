@@ -257,11 +257,9 @@ fn parse_fn(p: &mut Parser) {
     if eat(p, kind_arrow()) {
         parse_type(p);
     }
-    if eat(p, kind_requires()) {
-        parse_block(p);
-    }
-    if eat(p, kind_ensures()) {
-        parse_block(p);
+    while peek(p) == kind_requires() || peek(p) == kind_ensures() {
+        if eat(p, kind_requires()) { parse_block(p); }
+        else if eat(p, kind_ensures()) { parse_block(p); }
     }
     parse_block(p);
     p.fns = p.fns + 1;

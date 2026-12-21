@@ -9,8 +9,8 @@ fn host() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_krait"))
 }
 
-fn build_driver() -> PathBuf {
-    let out = PathBuf::from("/tmp/krait-selfhost-bounds-cc");
+fn build_driver(name: &str) -> PathBuf {
+    let out = PathBuf::from(format!("/tmp/krait-selfhost-bounds-{name}"));
     let built = Command::new(host())
         .current_dir(repo_root())
         .args([
@@ -46,7 +46,7 @@ fn read_c(path: &str) -> String {
 
 #[test]
 fn selfhost_rejects_unproved_indexes_and_keeps_proved_ones() {
-    let driver = build_driver();
+    let driver = build_driver("proved");
 
     let rejected = krait(&driver, &["check", "examples/failing_bounds.kr"]);
     assert_eq!(rejected.status.code(), Some(1));
@@ -154,7 +154,7 @@ fn selfhost_rejects_unproved_indexes_and_keeps_proved_ones() {
 
 #[test]
 fn selfhost_index_assign_keeps_the_index_bound() {
-    let driver = build_driver();
+    let driver = build_driver("assign");
     std::fs::write(
         "/tmp/krait-index-assign.kr",
         "fn n(xs: &mut [i32; 4], i: usize) -> i32 requires { i < 4 } { xs[i] = 9; xs[i] }\nfn g<const N: usize>(xs: &mut [i32; N], i: usize) -> i32 requires { i < N } { xs[i] = 8; xs[i] }\nfn main() -> i32 {\n    let mut a: [i32; 4] = [1, 2, 3, 4];\n    let mut b: [i32; 2] = [1, 2];\n    if n(&mut a, 1) == 9 && a[1] == 9 && g(&mut b, 0) == 8 && b[0] == 8 { 0 } else { 1 }\n}\n",
@@ -196,4 +196,61 @@ fn selfhost_index_assign_keeps_the_index_bound() {
     assert!(!oob.status.success(), "{err}");
     assert!(err.contains("K0301"), "{err}");
     assert!(err.contains("5 < 4"), "{err}");
+}
+
+#[test]
+fn selfhost_repeated_contracts_keep_the_tighter_bound() {
+    let driver = build_driver("contracts");
+    std::fs::write(
+        "/tmp/krait-contracts.kr",
+        "fn two(xs: &[i32; 4], i: usize, j: usize) -> i32 requires { i < 4 } requires { j < 4 } { xs[j] }\nfn swapped(xs: &[i32; 4], i: usize) -> i32 ensures { true } requires { i < 4 } { xs[i] }\nfn tight(xs: &[i32; 4], i: usize) -> i32 requires { i < 5 && i < 4 } { xs[i] }\nfn again(xs: &[i32; 4], i: usize) -> i32 requires { i < 8 } requires { i < 4 } { xs[i] }\nfn wrapped(xs: &[i32; 4], i: usize) -> i32 requires { forall k in 0..1 { i < 8 && i < 4 } } { xs[i] }\nfn main() -> i32 {\n    let a: [i32; 4] = [9, 8, 7, 6];\n    if two(&a, 0, 2) == 7 && swapped(&a, 1) == 8 && tight(&a, 1) == 8 && again(&a, 3) == 6 && wrapped(&a, 0) == 9 { 0 } else { 1 }\n}\n",
+    )
+    .unwrap();
+    let checked = krait(&driver, &["check", "/tmp/krait-contracts.kr"]);
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let built = krait(
+        &driver,
+        &[
+            "build",
+            "/tmp/krait-contracts.kr",
+            "--static",
+            "-o",
+            "/tmp/krait-contracts-bin",
+        ],
+    );
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let ran = Command::new("/tmp/krait-contracts-bin")
+        .status()
+        .expect("run contracts");
+    assert!(ran.success(), "{ran}");
+
+    std::fs::write(
+        "/tmp/krait-contracts-or.kr",
+        "fn n(xs: &[i32; 4], i: usize) -> i32 requires { i < 4 || i < 1 } { xs[i] }\nfn main() -> i32 { let a: [i32; 4] = [1, 2, 3, 4]; n(&a, 0) }\n",
+    )
+    .unwrap();
+    let orr = krait(&driver, &["check", "/tmp/krait-contracts-or.kr"]);
+    let err = String::from_utf8_lossy(&orr.stderr);
+    assert!(!orr.status.success(), "{err}");
+    assert!(err.contains("K0301"), "{err}");
+
+    std::fs::write(
+        "/tmp/krait-contracts-ens.kr",
+        "fn n(x: i32) -> i32 ensures { x < 9 } ensures { x < 8 } { 0 }\nfn main() -> i32 { n(1) }\n",
+    )
+    .unwrap();
+    let ens = krait(&driver, &["check", "/tmp/krait-contracts-ens.kr"]);
+    assert!(
+        ens.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ens.stderr)
+    );
 }

@@ -21,7 +21,7 @@ fn ci_bootstrap_script_uses_the_previous_release_without_cargo() {
         "ci-bootstrap.sh must not invoke cargo"
     );
     assert!(script.contains("krait-selfhost-"));
-    assert!(script.contains("v0.1.2"));
+    assert!(script.contains("v0.1.3"));
     assert!(script.contains("SHA256SUMS"));
     assert!(script.contains("sha256sum -c"));
     assert!(script.contains("scripts/verify-selfhost-bootstrap.sh"));

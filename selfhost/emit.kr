@@ -76,8 +76,10 @@ fn emit_fn(c: &mut Cc) {
     expect(c, lex::kind_rparen());
     emit_str(&mut c.out, ") ");
     if eat(c, lex::kind_arrow()) { let _ = parse_type(c); }
-    if eat(c, lex::kind_requires()) { range::take_requires(c); }
-    if eat(c, lex::kind_ensures()) { cx::skip_braces(c); }
+    while peek(c) == lex::kind_requires() || peek(c) == lex::kind_ensures() {
+        if eat(c, lex::kind_requires()) { range::take_requires(c); }
+        else if eat(c, lex::kind_ensures()) { cx::skip_braces(c); }
+    }
     c.want_ret = 1;
     let _ = ex::emit_block(c);
     c.want_ret = 0;
