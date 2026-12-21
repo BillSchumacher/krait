@@ -41,11 +41,12 @@ Push a tag that matches the workspace version, for example `v0.1.0`, to run `.gi
 
 ## Bootstrap chain
 
-1. **Stage 0.** The Rust host `krait` compiles `selfhost/krait.kr` to `stage1`.
-2. **Stage 1.** `stage1` compiles `selfhost/krait.kr` to C, which is linked into `stage2`.
-3. **Stage 2.** `stage2` compiles `selfhost/krait.kr` to C, which is linked into `stage3`.
-4. **Fixed point.** `stage2` and `stage3` must emit identical C for `selfhost/krait.kr`.
-5. **Smoke.** `stage3` compiles and runs `examples/add.kr` and rejects `examples/type_error.kr`.
+1. **Stage 0.** The Rust host `krait` compiles `selfhost/krait.kr` to the `stage0` binary.
+2. **Stage 1.** `stage0` compiles `selfhost/krait.kr` to C and links that C into `stage1`.
+3. **Stage 2.** `stage1` compiles and links `selfhost/krait.kr` into `stage2`.
+4. **Stage 3.** `stage2` compiles and links `selfhost/krait.kr` into `stage3`.
+5. **Fixed point.** `stage2` and `stage3` must emit identical C for `selfhost/krait.kr`.
+6. **Smoke.** `stage3` compiles, links, and runs `examples/add.kr`, and rejects `examples/type_error.kr`.
 
 Run the chain with a `krait` binary and its runtime, without building the compiler through cargo:
 
@@ -53,7 +54,22 @@ Run the chain with a `krait` binary and its runtime, without building the compil
 KRAIT_BIN=./krait KRAIT_RUNTIME_LIB=./libkrait_runtime.a ./scripts/selfcompile.sh
 ```
 
-`./scripts/verify-selfhost-bootstrap.sh` does the same after it finds or builds those two tools. `scripts/selfcompile.sh` asks the self-hosted driver to link each stage. `--target` and `--static` are passed to `clang`. The script does not invoke the linker itself.
+`./scripts/verify-selfhost-bootstrap.sh` does the same after it finds or builds those two tools. `scripts/selfcompile.sh` passes `--static`, `--runtime`, and `-o` to the self-hosted driver. The script does not invoke the linker itself.
+
+## Self-hosted driver
+
+`selfhost/krait.kr` is the stage-6 compiler. Its command line is:
+
+```text
+kraitc [--target T] [--static|--dynamic] [--unproved] [--runtime LIB] [-o BIN] <in.kr> <out.c>
+```
+
+- `<out.c>` is always written.
+- `-o` links `<out.c>` with `clang`. `--runtime` is `libkrait_runtime.a`, passed on that link with `-lpthread`, `-ldl` (except Apple targets), and `-lm`.
+- `--static` adds `-static -fuse-ld=lld`. `--dynamic` leaves the link shared. When `-o` is set and neither flag is given, the link is static.
+- `--target` accepts the same Go-style aliases and musl, GNU, and Darwin triples as the host table above. Any other value is forwarded to `clang` unchanged.
+- `--unproved` is accepted. This C backend has no proof pass, so the flag does not change the emitted C.
+- `exec(path, args)` is the runtime call that runs `clang`. `args` is a `Buf` of NUL-separated arguments.
 
 Until the checklist below is complete, every release is still produced by the Rust host. After parity, the previous release's static `krait` binary becomes the only bootstrap compiler, and `crates/` can be removed.
 

@@ -34,6 +34,31 @@ fn selfcompile_script_uses_krait_without_cargo() {
 }
 
 #[test]
+fn docs_describe_the_selfhost_driver_link() {
+    let root = repo_root();
+    let readme = std::fs::read_to_string(root.join("README.md")).expect("README");
+    let spec = std::fs::read_to_string(root.join("docs/SPEC.md")).expect("SPEC");
+    let retiring =
+        std::fs::read_to_string(root.join("docs/RETIRING_RUST.md")).expect("RETIRING_RUST");
+    for (name, text) in [
+        ("README", readme),
+        ("SPEC", spec),
+        ("RETIRING_RUST", retiring),
+    ] {
+        assert!(
+            text.contains("--runtime")
+                && text.contains("--static")
+                && text.contains("selfhost/krait.kr"),
+            "{name} must document the self-hosted driver"
+        );
+        assert!(
+            text.contains("-fuse-ld=lld") || text.contains("fuse-ld=lld"),
+            "{name} must document the static lld link"
+        );
+    }
+}
+
+#[test]
 fn verify_selfhost_bootstrap_script_reaches_stage3_fixed_point() {
     let script = repo_root().join("scripts/verify-selfhost-bootstrap.sh");
     assert!(
