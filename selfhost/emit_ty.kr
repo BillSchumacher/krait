@@ -13,6 +13,10 @@ use util::emit_usize;
 use util::sanitize_name;
 
 fn emit_ty(c: &mut Cc, t: Ty) {
+    if t.is_ref == 1 && t.kind == 9 && t.sid == 0 {
+        emit_str(&mut c.out, "int*");
+        return;
+    }
     if t.is_ref == 1 && t.kind == 9 {
         emit_str(&mut c.out, "int (*)[");
         emit_usize(&mut c.out, t.sid as usize);
@@ -204,5 +208,38 @@ fn emit_proto_params(c: &mut Cc, i: usize) {
         emit_ty(c, get_ty(&c.tab.fn_ptys, off + k));
         k = k + 1;
     }
-    if arity == 0 { emit_str(&mut c.out, "void"); }
+    let cg: usize = read_u32(&c.tab.fn_cg, i);
+    if cg != 0 {
+        if arity > 0 { emit_str(&mut c.out, ", "); }
+        emit_str(&mut c.out, "unsigned long");
+    }
+    if arity == 0 && cg == 0 { emit_str(&mut c.out, "void"); }
+}
+
+fn emit_main_wrapper(c: &mut Cc) {
+    emit_str(&mut c.out, "int main(int argc, char** argv) {");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "  krait_args_init(argc, argv);");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "  return krait_user_main();");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "}");
+    emit_nl(&mut c.out);
+}
+
+fn finish(c: &mut Cc) -> str {
+    let mut all: Buf = buf_new();
+    let pre: str = buf_str(&c.pre);
+    let body: str = buf_str(&c.out);
+    let mut i: usize = 0;
+    while i < str_len(pre) {
+        buf_push(&mut all, str_byte(pre, i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < str_len(body) {
+        buf_push(&mut all, str_byte(body, i));
+        i = i + 1;
+    }
+    buf_str(&all)
 }

@@ -265,23 +265,49 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
     let callee_name: usize = c.last_fn;
     expect(c, lex::kind_lparen());
     emit_str(&mut c.out, "(");
+    c.cg_infer = 0;
     let fid: usize = lookup_fn(&c.tab, callee_name);
     let mut argc: u8 = 0;
     let mut going: i32 = 1;
     while going == 1 && peek(c) != lex::kind_rparen() && peek(c) != lex::kind_eof() {
         if argc > 0 { emit_str(&mut c.out, ", "); }
+        let mut generic: i32 = 0;
+        if fid < buf_len(&c.tab.fn_arity) {
+            let off0: usize = read_u32(&c.tab.fn_poff, fid);
+            if (argc as usize) < buf_byte(&c.tab.fn_arity, fid) as usize {
+                let pty0: Ty = get_ty(&c.tab.fn_ptys, off0 + argc as usize);
+                if pty0.kind == 9 && pty0.sid == 0 && pty0.is_ref == 1 {
+                    generic = 1;
+                    emit_str(&mut c.out, "(int*)(");
+                }
+            }
+        }
         let at: Ty = emit_expr(c);
+        if generic == 1 { emit_str(&mut c.out, ")"); }
         if fid < buf_len(&c.tab.fn_arity) {
             let off: usize = read_u32(&c.tab.fn_poff, fid);
             if (argc as usize) < buf_byte(&c.tab.fn_arity, fid) as usize {
-                check(c, at, get_ty(&c.tab.fn_ptys, off + argc as usize));
+                let pty: Ty = get_ty(&c.tab.fn_ptys, off + argc as usize);
+                check(c, at, pty);
+                c.cg_infer = arr::infer_len(c.cg_infer, at, pty);
             }
         }
         argc = argc + 1;
         if eat(c, lex::kind_comma()) == false { going = 0; }
     }
     expect(c, lex::kind_rparen());
+    if fid < buf_len(&c.tab.fn_cg) {
+        let cg: usize = read_u32(&c.tab.fn_cg, fid);
+        if cg != 0 {
+            if c.cg_infer < 1 { fail(c); }
+            if argc > 0 { emit_str(&mut c.out, ", "); }
+            let mut n: i32 = c.cg_infer;
+            if n < 1 { n = 0; }
+            emit_usize(&mut c.out, n as usize);
+        }
+    }
     emit_str(&mut c.out, ")");
+    c.cg_infer = 0;
     c.last_is_fn = 0;
     c.rng_known = 0;
     if is_builtin(&c.tab, callee_name) {
@@ -684,6 +710,8 @@ fn emit_fn(c: &mut Cc) {
     let name: usize = qualify(c, raw);
     let fid: usize = lookup_fn(&c.tab, name);
     clear_locals(&mut c.tab);
+    let cg: usize = cx::parse_const_param(c);
+    c.tab.cg_cur = cg;
     if fid < buf_len(&c.tab.fn_arity) {
         c.ret = get_ty(&c.tab.fn_ret, fid);
     }
@@ -706,7 +734,13 @@ fn emit_fn(c: &mut Cc) {
         k = k + 1;
         if eat(c, lex::kind_comma()) == false { going = 0; }
     }
-    if k == 0 { emit_str(&mut c.out, "void"); }
+    if cg != 0 {
+        if k > 0 { emit_str(&mut c.out, ", "); }
+        emit_str(&mut c.out, "unsigned long ");
+        emit_cname(c, cg);
+        add_local(&mut c.tab, cg, tab::ty_usize());
+    }
+    if k == 0 && cg == 0 { emit_str(&mut c.out, "void"); }
     expect(c, lex::kind_rparen());
     emit_str(&mut c.out, ") ");
     if eat(c, lex::kind_arrow()) { let _ = parse_type(c); }
@@ -715,6 +749,7 @@ fn emit_fn(c: &mut Cc) {
     c.want_ret = 1;
     let _ = emit_block(c);
     c.want_ret = 0;
+    c.tab.cg_cur = 0;
 }
 
 fn walk_emit(c: &mut Cc, path: str, module: str) {
@@ -739,31 +774,11 @@ fn walk_emit(c: &mut Cc, path: str, module: str) {
 }
 
 fn emit_main_wrapper(c: &mut Cc) {
-    emit_str(&mut c.out, "int main(int argc, char** argv) {");
-    emit_nl(&mut c.out);
-    emit_str(&mut c.out, "  krait_args_init(argc, argv);");
-    emit_nl(&mut c.out);
-    emit_str(&mut c.out, "  return krait_user_main();");
-    emit_nl(&mut c.out);
-    emit_str(&mut c.out, "}");
-    emit_nl(&mut c.out);
+    emit_ty::emit_main_wrapper(c);
 }
 
 fn finish(c: &mut Cc) -> str {
-    let mut all: Buf = buf_new();
-    let pre: str = buf_str(&c.pre);
-    let body: str = buf_str(&c.out);
-    let mut i: usize = 0;
-    while i < str_len(pre) {
-        buf_push(&mut all, str_byte(pre, i));
-        i = i + 1;
-    }
-    i = 0;
-    while i < str_len(body) {
-        buf_push(&mut all, str_byte(body, i));
-        i = i + 1;
-    }
-    buf_str(&all)
+    emit_ty::finish(c)
 }
 
 

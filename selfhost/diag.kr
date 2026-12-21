@@ -86,7 +86,8 @@ fn push_ty(out: &mut Buf, c: &Cc, t: Ty) {
     else if t.kind == 8 { push_struct(out, c, t.sid as usize); }
     else if t.kind == 9 {
         emit_str(out, "[i32; ");
-        emit_usize(out, t.sid as usize);
+        if t.sid == 0 { emit_str(out, "N"); }
+        else { emit_usize(out, t.sid as usize); }
         emit_str(out, "]");
     }
     else { emit_str(out, "<error>"); }

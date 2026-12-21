@@ -42,6 +42,9 @@ fn ty_compat(a: Ty, b: Ty) -> bool {
     if ty_eq(a, b) { return true; }
     if ty_int(a) && ty_int(b) { return true; }
     if a.is_ref == 1 && b.is_ref == 1 && a.kind == b.kind && a.sid == b.sid { return true; }
+    if a.kind == 9 && b.kind == 9 && a.is_ref == b.is_ref {
+        if a.sid == 0 || b.sid == 0 { return true; }
+    }
     false
 }
 
@@ -72,6 +75,8 @@ struct Tab {
     diag_line: usize,
     diag_col: usize,
     diag_msg: Buf,
+    fn_cg: Buf,
+    cg_cur: usize,
 }
 
 fn tab_new() -> Tab {
@@ -102,6 +107,8 @@ fn tab_new() -> Tab {
         diag_line: 1,
         diag_col: 1,
         diag_msg: buf_new(),
+        fn_cg: buf_new(),
+        cg_cur: 0,
     }
 }
 

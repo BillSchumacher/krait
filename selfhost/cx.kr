@@ -60,6 +60,7 @@ struct Cc {
     ovf_file: str,
     ovf_fn: str,
     ovf_tag: str,
+    cg_infer: i32,
 }
 
 fn peek(c: &Cc) -> u8 {
@@ -189,6 +190,16 @@ fn parse_array_body(c: &mut Cc) -> Ty {
         c.tab.err = 1;
     }
     expect(c, lex::kind_semi());
+    if peek(c) == lex::kind_ident() {
+        let id: usize = intern_tok(c, c.i);
+        bump(c);
+        expect(c, lex::kind_rbracket());
+        if c.tab.cg_cur == 0 || id != c.tab.cg_cur {
+            c.tab.err = 1;
+            return ty_err();
+        }
+        return Ty { kind: 9, is_ref: 0, is_mut: 0, sid: 0 };
+    }
     let ntok: usize = c.i;
     expect(c, lex::kind_int());
     let n: i32 = array_len(c, ntok);
@@ -198,6 +209,24 @@ fn parse_array_body(c: &mut Cc) -> Ty {
         return ty_err();
     }
     Ty { kind: 9, is_ref: 0, is_mut: 0, sid: n as u8 }
+}
+
+fn parse_const_param(c: &mut Cc) -> usize {
+    if eat(c, lex::kind_lt()) == false {
+        return 0;
+    }
+    expect(c, lex::kind_const());
+    let i: usize = c.i;
+    expect(c, lex::kind_ident());
+    let name: usize = intern_tok(c, i);
+    expect(c, lex::kind_colon());
+    let t: usize = c.i;
+    expect(c, lex::kind_ident());
+    if name_eq_lit(&c.tab, intern_tok(c, t), "usize") == false {
+        c.tab.err = 1;
+    }
+    expect(c, lex::kind_gt());
+    name
 }
 
 fn array_len(c: &Cc, tok: usize) -> i32 {
@@ -298,5 +327,6 @@ fn cc_new() -> Cc {
         ovf_file: "",
         ovf_fn: "",
         ovf_tag: "",
+        cg_infer: 0,
     }
 }
