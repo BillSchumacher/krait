@@ -9,8 +9,8 @@ fn host() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_krait"))
 }
 
-fn build_driver() -> PathBuf {
-    let out = PathBuf::from("/tmp/krait-selfhost-gaps-cc");
+fn build_driver(name: &str) -> PathBuf {
+    let out = PathBuf::from(format!("/tmp/krait-selfhost-gaps-{name}"));
     let built = Command::new(host())
         .current_dir(repo_root())
         .args([
@@ -53,7 +53,7 @@ fn check_err(driver: &Path, path: &str, code: &str) {
 
 #[test]
 fn selfhost_rejects_borrow_loop_and_missing_module_gaps() {
-    let driver = build_driver();
+    let driver = build_driver("reject-cc");
 
     write_src(
         "/tmp/krait-gap-borrow.kr",
@@ -126,7 +126,7 @@ fn selfhost_rejects_borrow_loop_and_missing_module_gaps() {
 
 #[test]
 fn selfhost_unproved_array_store_builds_and_runs() {
-    let driver = build_driver();
+    let driver = build_driver("store-cc");
     write_src(
         "/tmp/krait-gap-store.kr",
         "fn main() -> i32 {\n    let mut w: [i32; 2] = [1, 2];\n    w[0] = 7;\n    if w[0] == 7 { 0 } else { 1 }\n}\n",
