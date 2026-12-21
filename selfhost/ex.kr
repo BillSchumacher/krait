@@ -310,13 +310,18 @@ fn emit_array_lit(c: &mut Cc) -> Ty {
     expect(c, lex::kind_lbracket());
     emit_str(&mut c.out, "{");
     let mut n: i32 = 0;
-    let mut elem: u8 = 1;
+    let mut elem: u8 = arr::want_elem(c);
     let mut going: i32 = 1;
     while going == 1 && peek(c) != lex::kind_rbracket() && peek(c) != lex::kind_eof() {
         if n > 0 { emit_str(&mut c.out, ", "); }
+        let save: Buf = c.out;
+        c.out = buf_new();
         let t: Ty = emit_expr(c);
-        if n == 0 { elem = t.kind; }
-        if t.kind != elem || (elem != 1 && elem != 10 && elem != 11) { fail(c); }
+        let piece: str = buf_str(&c.out);
+        c.out = save;
+        if n == 0 && elem == 0 { elem = t.kind; }
+        if arr::elem_fits(elem, t, c.flt) == 0 { fail(c); }
+        arr::emit_elem_val(c, elem, t, piece);
         n = n + 1;
         if eat(c, lex::kind_comma()) == false { going = 0; }
     }
@@ -325,6 +330,18 @@ fn emit_array_lit(c: &mut Cc) -> Ty {
     let ty: Ty = arr::ty_array(n, elem);
     if ty.kind == 0 { fail(c); }
     ty
+}
+fn emit_store(c: &mut Cc, want: Ty) -> Ty {
+    let save: Buf = c.out;
+    c.out = buf_new();
+    let saved_want: Ty = c.want;
+    c.want = want;
+    let got: Ty = emit_expr(c);
+    c.want = saved_want;
+    let piece: str = buf_str(&c.out);
+    c.out = save;
+    tens::emit_init(c, want, got, piece);
+    got
 }
 fn emit_index(c: &mut Cc, base: Ty) -> Ty {
     let inner: Ty = ty_deref(base);
@@ -495,9 +512,7 @@ fn emit_if(c: &mut Cc) -> Ty {
         has_else = 1;
         c.out = buf_new();
         if peek(c) == lex::kind_if() {
-            emit_str(&mut c.out, "{ _if");
-            emit_usize(&mut c.out, id as usize);
-            emit_str(&mut c.out, " = ");
+            emit_str(&mut c.out, "{ _if"); emit_usize(&mut c.out, id as usize); emit_str(&mut c.out, " = ");
             check(c, t, emit_if(c));
             emit_str(&mut c.out, "; }");
         } else {
@@ -506,21 +521,10 @@ fn emit_if(c: &mut Cc) -> Ty {
         else_c = buf_str(&c.out);
     }
     c.out = save;
-    emit_str(&mut c.out, "({ ");
-    emit_if_tmp(c, t);
-    emit_str(&mut c.out, " _if");
-    emit_usize(&mut c.out, id as usize);
-    emit_str(&mut c.out, "; if (");
-    emit_str(&mut c.out, cond_c);
-    emit_str(&mut c.out, ") ");
-    emit_str(&mut c.out, then_c);
-    if has_else == 1 {
-        emit_str(&mut c.out, " else ");
-        emit_str(&mut c.out, else_c);
-    }
-    emit_str(&mut c.out, " _if");
-    emit_usize(&mut c.out, id as usize);
-    emit_str(&mut c.out, "; })");
+    emit_str(&mut c.out, "({ "); emit_if_tmp(c, t); emit_str(&mut c.out, " _if"); emit_usize(&mut c.out, id as usize);
+    emit_str(&mut c.out, "; if ("); emit_str(&mut c.out, cond_c); emit_str(&mut c.out, ") "); emit_str(&mut c.out, then_c);
+    if has_else == 1 { emit_str(&mut c.out, " else "); emit_str(&mut c.out, else_c); }
+    emit_str(&mut c.out, " _if"); emit_usize(&mut c.out, id as usize); emit_str(&mut c.out, "; })");
     c.want_ret = saved;
     c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
     t
@@ -561,7 +565,7 @@ fn emit_block_assign(c: &mut Cc, id: i32) -> Ty {
                 let wrote: usize = c.br_root;
                 borrow::see_write(c);
                 emit_str(&mut c.out, " = ");
-                fit(c, tail, emit_expr(c));
+                fit(c, tail, emit_store(c, tail));
                 range::wrote(c, wrote);
                 expect(c, lex::kind_semi());
                 assigned = 1;
@@ -602,7 +606,10 @@ fn emit_let(c: &mut Cc) {
     expect(c, lex::kind_eq());
     let save: Buf = c.out;
     c.out = buf_new();
+    let saved_want: Ty = c.want;
+    c.want = annot;
     let init: Ty = emit_expr(c);
+    c.want = saved_want;
     borrow::bind_let(c, name, init.is_ref as i32);
     range::note_let(c, name);
     expect(c, lex::kind_semi());
@@ -673,7 +680,7 @@ fn emit_stmt_expr(c: &mut Cc) -> Ty {
         let wrote: usize = c.br_root;
         borrow::see_write(c);
         emit_str(&mut c.out, " = ");
-        fit(c, t, emit_expr(c));
+        fit(c, t, emit_store(c, t));
         range::wrote(c, wrote);
         expect(c, lex::kind_semi());
         emit_str(&mut c.out, ";");
@@ -737,6 +744,7 @@ fn emit_for(c: &mut Cc) {
     emit_str(&mut c.out, " + 1; } }");
     emit_nl(&mut c.out);
 }
+
 fn emit_match(c: &mut Cc) -> Ty {
     expect(c, lex::kind_match());
     let save: Buf = c.out;
@@ -763,37 +771,17 @@ fn emit_match(c: &mut Cc) -> Ty {
         let arm: Ty = emit_expr(c);
         if ty.kind == 0 { ty = arm; } else { fit(c, ty, arm); }
         if n > 0 { emit_str(&mut arms, " else "); }
-        if tag >= 0 {
-            emit_str(&mut arms, "if (_m");
-            emit_usize(&mut arms, id as usize);
-            emit_str(&mut arms, " == ");
-            emit_usize(&mut arms, tag as usize);
-            emit_str(&mut arms, ") ");
-        }
-        emit_str(&mut arms, "{ _r");
-        emit_usize(&mut arms, id as usize);
-        emit_str(&mut arms, " = ");
-        emit_str(&mut arms, buf_str(&c.out));
-        emit_str(&mut arms, "; }");
+        if tag >= 0 { emit_str(&mut arms, "if (_m"); emit_usize(&mut arms, id as usize); emit_str(&mut arms, " == "); emit_usize(&mut arms, tag as usize); emit_str(&mut arms, ") "); }
+        emit_str(&mut arms, "{ _r"); emit_usize(&mut arms, id as usize); emit_str(&mut arms, " = "); emit_str(&mut arms, buf_str(&c.out)); emit_str(&mut arms, "; }");
         n = n + 1;
         let _ = eat(c, lex::kind_comma());
     }
     expect(c, lex::kind_rbrace());
     c.out = save;
-    emit_str(&mut c.out, "({ int _m");
-    emit_usize(&mut c.out, id as usize);
-    emit_str(&mut c.out, " = ");
-    emit_str(&mut c.out, scrut_c);
-    emit_str(&mut c.out, "; ");
+    emit_str(&mut c.out, "({ int _m"); emit_usize(&mut c.out, id as usize); emit_str(&mut c.out, " = "); emit_str(&mut c.out, scrut_c); emit_str(&mut c.out, "; ");
     emit_ty(c, ty);
-    emit_str(&mut c.out, " _r");
-    emit_usize(&mut c.out, id as usize);
-    emit_str(&mut c.out, ";");
+    emit_str(&mut c.out, " _r"); emit_usize(&mut c.out, id as usize); emit_str(&mut c.out, ";");
     emit_str(&mut c.out, buf_str(&arms));
-    emit_str(&mut c.out, " _r");
-    emit_usize(&mut c.out, id as usize);
-    emit_str(&mut c.out, "; })");
+    emit_str(&mut c.out, " _r"); emit_usize(&mut c.out, id as usize); emit_str(&mut c.out, "; })");
     ty
 }
-
-

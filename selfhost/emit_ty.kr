@@ -13,9 +13,7 @@ use util::emit_usize;
 use util::sanitize_name;
 
 fn emit_scalar(c: &mut Cc, elem: u8) {
-    if elem == 10 { emit_str(&mut c.out, "float"); }
-    else if elem == 11 { emit_str(&mut c.out, "unsigned short"); }
-    else { emit_str(&mut c.out, "int"); }
+    emit_scalar_c(c, tab::elem_kind(elem));
 }
 
 fn emit_ty(c: &mut Cc, t: Ty) {

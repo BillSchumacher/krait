@@ -37,9 +37,40 @@ fn ty_array(n: i32, elem: u8) -> Ty {
 }
 
 fn emit_elem(c: &mut Cc, elem: u8) {
-    if elem == 10 { emit_str(&mut c.out, "float"); }
-    else if elem == 11 { emit_str(&mut c.out, "unsigned short"); }
-    else { emit_str(&mut c.out, "int"); }
+    emit_ty::emit_scalar(c, elem);
+}
+
+fn want_elem(c: &Cc) -> u8 {
+    if c.want.kind == 9 && c.want.is_ref == 0 { return tab::arr_elem(c.want); }
+    0
+}
+
+fn elem_fits(want: u8, got: Ty, flt: i32) -> i32 {
+    if want == 0 || tab::elem_ok(want) == false { return 0; }
+    if got.is_ref == 1 { return 0; }
+    if got.kind == want { return 1; }
+    if tab::ty_int(tab::ty_elem(want)) && tab::ty_int(got) { return 1; }
+    if tab::floaty(tab::ty_elem(want)) && got.kind == 10 && flt == 1 { return 1; }
+    0
+}
+
+fn emit_elem_val(c: &mut Cc, want: u8, got: Ty, piece: str) {
+    let ty: Ty = tab::ty_elem(want);
+    if tab::reduced(ty) && got.kind == 10 {
+        emit_bits(c, ty.kind, piece);
+        return;
+    }
+    emit_str(&mut c.out, piece);
+}
+
+fn emit_bits(c: &mut Cc, kind: u8, piece: str) {
+    if kind == 22 { emit_str(&mut c.out, "krait_f32_to_f16"); }
+    else if kind == 23 { emit_str(&mut c.out, "krait_f32_to_fp8e4"); }
+    else if kind == 24 { emit_str(&mut c.out, "krait_f32_to_fp8e5"); }
+    else { emit_str(&mut c.out, "krait_f32_to_bf16"); }
+    emit_str(&mut c.out, "(");
+    emit_str(&mut c.out, piece);
+    emit_str(&mut c.out, ")");
 }
 
 fn emit_decl(c: &mut Cc, t: Ty, name: usize) {
@@ -152,9 +183,7 @@ fn emit_len(c: &mut Cc, inner: Ty) {
 }
 
 fn elem_ty(elem: u8) -> Ty {
-    if elem == 10 { return tab::ty_f32(); }
-    if elem == 11 { return tab::ty_bf16(); }
-    tab::ty_i32()
+    tab::ty_elem(elem)
 }
 
 fn emit_cast_open(c: &mut Cc, elem: u8) {
