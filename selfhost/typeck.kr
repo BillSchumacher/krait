@@ -1,0 +1,443 @@
+// Stage-3 type checker: parse add.kr, check signatures and bodies, print 0 on success.
+mod lex;
+use lex::Tokens;
+use lex::kind_eof;
+use lex::kind_ident;
+use lex::kind_int;
+use lex::kind_fn;
+use lex::kind_let;
+use lex::kind_if;
+use lex::kind_else;
+use lex::kind_return;
+use lex::kind_requires;
+use lex::kind_ensures;
+use lex::kind_lparen;
+use lex::kind_rparen;
+use lex::kind_lbrace;
+use lex::kind_rbrace;
+use lex::kind_comma;
+use lex::kind_semi;
+use lex::kind_colon;
+use lex::kind_arrow;
+use lex::kind_eq;
+use lex::kind_plus;
+use lex::kind_minus;
+use lex::kind_star;
+use lex::kind_slash;
+use lex::kind_eqeq;
+use lex::kind_ne;
+use lex::kind_lt;
+use lex::kind_le;
+use lex::kind_gt;
+use lex::kind_ge;
+use lex::kind_ampamp;
+use lex::kind_oror;
+use lex::kind_bang;
+use lex::kind_true;
+use lex::kind_false;
+use lex::kind_mut;
+use lex::kind_while;
+use lex::kind_amp;
+use lex::kind_dot;
+use lex::tokenize;
+
+fn ty_err() -> u8 { 0 }
+fn ty_i32() -> u8 { 1 }
+fn ty_bool() -> u8 { 2 }
+fn ty_usize() -> u8 { 3 }
+fn ty_u8() -> u8 { 4 }
+
+struct Ck {
+    src: str,
+    kinds: Buf,
+    starts: Buf,
+    lens: Buf,
+    i: usize,
+    fn_starts: Buf,
+    fn_lens: Buf,
+    fn_arity: Buf,
+    fn_ret: Buf,
+    loc_starts: Buf,
+    loc_lens: Buf,
+    loc_tys: Buf,
+    ret: u8,
+    err: i32,
+}
+
+fn read_u32(buf: &Buf, i: usize) -> usize {
+    let b0: usize = buf_byte(buf, i * 4) as usize;
+    let b1: usize = buf_byte(buf, i * 4 + 1) as usize;
+    let b2: usize = buf_byte(buf, i * 4 + 2) as usize;
+    let b3: usize = buf_byte(buf, i * 4 + 3) as usize;
+    b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+fn peek(c: &Ck) -> u8 {
+    if c.i >= buf_len(&c.kinds) { kind_eof() } else { buf_byte(&c.kinds, c.i) }
+}
+
+fn bump(c: &mut Ck) {
+    if peek(c) != kind_eof() { c.i = c.i + 1; }
+}
+
+fn eat(c: &mut Ck, kind: u8) -> bool {
+    if peek(c) == kind { bump(c); true } else { false }
+}
+
+fn expect(c: &mut Ck, kind: u8) {
+    if eat(c, kind) == false { c.err = 1; }
+}
+
+fn tok_eq_lit(c: &Ck, i: usize, lit: str) -> bool {
+    let start: usize = read_u32(&c.starts, i);
+    let n: usize = read_u32(&c.lens, i);
+    if n != str_len(lit) { return false; }
+    let mut k: usize = 0;
+    while k < n {
+        if str_byte(c.src, start + k) != str_byte(lit, k) { return false; }
+        k = k + 1;
+    }
+    true
+}
+
+fn tok_eq_tok(c: &Ck, i: usize, start: usize, n: usize) -> bool {
+    let s: usize = read_u32(&c.starts, i);
+    let m: usize = read_u32(&c.lens, i);
+    if m != n { return false; }
+    let mut k: usize = 0;
+    while k < n {
+        if str_byte(c.src, s + k) != str_byte(c.src, start + k) { return false; }
+        k = k + 1;
+    }
+    true
+}
+
+fn type_from_name(c: &Ck, i: usize) -> u8 {
+    if tok_eq_lit(c, i, "i32") { return ty_i32(); }
+    if tok_eq_lit(c, i, "bool") { return ty_bool(); }
+    if tok_eq_lit(c, i, "usize") { return ty_usize(); }
+    if tok_eq_lit(c, i, "u8") { return ty_u8(); }
+    ty_err()
+}
+
+fn parse_type(c: &mut Ck) -> u8 {
+    if eat(c, kind_amp()) { let _ = eat(c, kind_mut()); }
+    let i: usize = c.i;
+    expect(c, kind_ident());
+    type_from_name(c, i)
+}
+
+fn clear_locals(c: &mut Ck) {
+    c.loc_starts = buf_new();
+    c.loc_lens = buf_new();
+    c.loc_tys = buf_new();
+}
+
+fn add_local(c: &mut Ck, tok: usize, ty: u8) {
+    push_u32_ck(&mut c.loc_starts, read_u32(&c.starts, tok));
+    push_u32_ck(&mut c.loc_lens, read_u32(&c.lens, tok));
+    buf_push(&mut c.loc_tys, ty);
+}
+
+fn push_u32_ck(buf: &mut Buf, n: usize) {
+    buf_push(buf, (n % 256) as u8);
+    buf_push(buf, ((n / 256) % 256) as u8);
+    buf_push(buf, ((n / 65536) % 256) as u8);
+    buf_push(buf, ((n / 16777216) % 256) as u8);
+}
+
+fn lookup_local(c: &Ck, tok: usize) -> u8 {
+    let n: usize = buf_len(&c.loc_tys);
+    let mut i: usize = 0;
+    while i < n {
+        let start: usize = read_u32(&c.loc_starts, i);
+        let len: usize = read_u32(&c.loc_lens, i);
+        if tok_eq_tok(c, tok, start, len) { return buf_byte(&c.loc_tys, i); }
+        i = i + 1;
+    }
+    ty_err()
+}
+
+fn lookup_fn(c: &Ck, tok: usize) -> usize {
+    let n: usize = buf_len(&c.fn_arity);
+    let mut i: usize = 0;
+    while i < n {
+        let start: usize = read_u32(&c.fn_starts, i);
+        let len: usize = read_u32(&c.fn_lens, i);
+        if tok_eq_tok(c, tok, start, len) { return i; }
+        i = i + 1;
+    }
+    n
+}
+
+fn parse_params(c: &mut Ck) -> u8 {
+    expect(c, kind_lparen());
+    let mut arity: u8 = 0;
+    let mut going: i32 = 1;
+    while going == 1 && peek(c) != kind_rparen() && peek(c) != kind_eof() {
+        let name: usize = c.i;
+        expect(c, kind_ident());
+        expect(c, kind_colon());
+        let ty: u8 = parse_type(c);
+        add_local(c, name, ty);
+        arity = arity + 1;
+        if eat(c, kind_comma()) == false { going = 0; }
+    }
+    expect(c, kind_rparen());
+    arity
+}
+
+fn check_same(c: &mut Ck, a: u8, b: u8) {
+    if a != b { c.err = 1; }
+}
+
+fn parse_or(c: &mut Ck) -> u8 {
+    let mut t: u8 = parse_and(c);
+    while eat(c, kind_oror()) {
+        check_same(c, t, ty_bool());
+        t = parse_and(c);
+        check_same(c, t, ty_bool());
+        t = ty_bool();
+    }
+    t
+}
+
+fn parse_and(c: &mut Ck) -> u8 {
+    let mut t: u8 = parse_cmp(c);
+    while eat(c, kind_ampamp()) {
+        check_same(c, t, ty_bool());
+        t = parse_cmp(c);
+        check_same(c, t, ty_bool());
+        t = ty_bool();
+    }
+    t
+}
+
+fn parse_cmp(c: &mut Ck) -> u8 {
+    let lhs: u8 = parse_add(c);
+    let mut going: i32 = 1;
+    let mut t: u8 = lhs;
+    while going == 1 {
+        if eat(c, kind_eqeq()) || eat(c, kind_ne()) || eat(c, kind_lt()) || eat(c, kind_le()) || eat(c, kind_gt()) || eat(c, kind_ge()) {
+            let rhs: u8 = parse_add(c);
+            check_same(c, lhs, rhs);
+            t = ty_bool();
+        } else {
+            going = 0;
+        }
+    }
+    t
+}
+
+fn parse_add(c: &mut Ck) -> u8 {
+    let mut t: u8 = parse_mul(c);
+    while eat(c, kind_plus()) || eat(c, kind_minus()) {
+        let rhs: u8 = parse_mul(c);
+        check_same(c, t, rhs);
+        t = ty_i32();
+    }
+    t
+}
+
+fn parse_mul(c: &mut Ck) -> u8 {
+    let mut t: u8 = parse_unary(c);
+    while eat(c, kind_star()) || eat(c, kind_slash()) {
+        let rhs: u8 = parse_unary(c);
+        check_same(c, t, rhs);
+        t = ty_i32();
+    }
+    t
+}
+
+fn parse_unary(c: &mut Ck) -> u8 {
+    if eat(c, kind_bang()) {
+        let t: u8 = parse_unary(c);
+        check_same(c, t, ty_bool());
+        return ty_bool();
+    }
+    if eat(c, kind_minus()) { return parse_unary(c); }
+    if eat(c, kind_amp()) {
+        let _ = eat(c, kind_mut());
+        return parse_unary(c);
+    }
+    parse_postfix(c)
+}
+
+fn parse_call(c: &mut Ck, name: usize) -> u8 {
+    expect(c, kind_lparen());
+    let mut argc: u8 = 0;
+    let mut going: i32 = 1;
+    while going == 1 && peek(c) != kind_rparen() && peek(c) != kind_eof() {
+        let _ = parse_expr(c);
+        argc = argc + 1;
+        if eat(c, kind_comma()) == false { going = 0; }
+    }
+    expect(c, kind_rparen());
+    let idx: usize = lookup_fn(c, name);
+    if idx >= buf_len(&c.fn_arity) {
+        c.err = 1;
+        return ty_err();
+    }
+    if buf_byte(&c.fn_arity, idx) != argc { c.err = 1; }
+    buf_byte(&c.fn_ret, idx)
+}
+
+fn parse_postfix(c: &mut Ck) -> u8 {
+    let t: u8 = parse_primary(c);
+    let mut going: i32 = 1;
+    let mut out: u8 = t;
+    while going == 1 {
+        if peek(c) == kind_lparen() {
+            out = parse_call(c, c.i - 1);
+        } else if eat(c, kind_dot()) {
+            expect(c, kind_ident());
+        } else {
+            going = 0;
+        }
+    }
+    out
+}
+
+fn parse_if(c: &mut Ck) -> u8 {
+    let cond: u8 = parse_expr(c);
+    check_same(c, cond, ty_bool());
+    let t: u8 = parse_block(c);
+    if eat(c, kind_else()) {
+        if peek(c) == kind_if() {
+            bump(c);
+            check_same(c, t, parse_if(c));
+        } else {
+            check_same(c, t, parse_block(c));
+        }
+    }
+    t
+}
+
+fn parse_primary(c: &mut Ck) -> u8 {
+    if peek(c) == kind_ident() {
+        let i: usize = c.i;
+        bump(c);
+        if peek(c) == kind_lparen() { return ty_err(); }
+        let t: u8 = lookup_local(c, i);
+        if t == ty_err() { c.err = 1; }
+        return t;
+    }
+    if eat(c, kind_int()) { return ty_i32(); }
+    if eat(c, kind_true()) || eat(c, kind_false()) { return ty_bool(); }
+    if eat(c, kind_lparen()) {
+        let t: u8 = parse_expr(c);
+        expect(c, kind_rparen());
+        return t;
+    }
+    if eat(c, kind_if()) { return parse_if(c); }
+    if peek(c) == kind_lbrace() { return parse_block(c); }
+    c.err = 1;
+    bump(c);
+    ty_err()
+}
+
+fn parse_expr(c: &mut Ck) -> u8 { parse_or(c) }
+
+fn parse_let(c: &mut Ck) {
+    expect(c, kind_let());
+    let _ = eat(c, kind_mut());
+    let name: usize = c.i;
+    expect(c, kind_ident());
+    let mut annot: u8 = ty_err();
+    if eat(c, kind_colon()) { annot = parse_type(c); }
+    expect(c, kind_eq());
+    let init: u8 = parse_expr(c);
+    expect(c, kind_semi());
+    if annot != ty_err() { check_same(c, annot, init); }
+    let ty: u8 = if annot != ty_err() { annot } else { init };
+    add_local(c, name, ty);
+}
+
+fn parse_block(c: &mut Ck) -> u8 {
+    expect(c, kind_lbrace());
+    let mut tail: u8 = ty_i32();
+    while peek(c) != kind_rbrace() && peek(c) != kind_eof() {
+        if peek(c) == kind_let() {
+            parse_let(c);
+            tail = ty_i32();
+        } else if eat(c, kind_return()) {
+            if peek(c) != kind_semi() {
+                check_same(c, parse_expr(c), c.ret);
+            }
+            expect(c, kind_semi());
+        } else if eat(c, kind_while()) {
+            check_same(c, parse_expr(c), ty_bool());
+            let _ = parse_block(c);
+        } else {
+            tail = parse_expr(c);
+            if eat(c, kind_eq()) {
+                check_same(c, tail, parse_expr(c));
+                expect(c, kind_semi());
+            } else {
+                let _ = eat(c, kind_semi());
+            }
+        }
+    }
+    expect(c, kind_rbrace());
+    tail
+}
+
+fn parse_fn(c: &mut Ck) {
+    expect(c, kind_fn());
+    let name: usize = c.i;
+    expect(c, kind_ident());
+    clear_locals(c);
+    let arity: u8 = parse_params(c);
+    let mut ret: u8 = ty_i32();
+    if eat(c, kind_arrow()) { ret = parse_type(c); }
+    push_u32_ck(&mut c.fn_starts, read_u32(&c.starts, name));
+    push_u32_ck(&mut c.fn_lens, read_u32(&c.lens, name));
+    buf_push(&mut c.fn_arity, arity);
+    buf_push(&mut c.fn_ret, ret);
+    c.ret = ret;
+    if eat(c, kind_requires()) {
+        check_same(c, parse_block(c), ty_bool());
+    }
+    if eat(c, kind_ensures()) {
+        check_same(c, parse_block(c), ty_bool());
+    }
+    check_same(c, parse_block(c), ret);
+}
+
+fn parse_program(c: &mut Ck) {
+    while peek(c) != kind_eof() {
+        if peek(c) == kind_fn() { parse_fn(c); }
+        else { c.err = 1; bump(c); }
+    }
+}
+
+fn check_file(path: str) -> i32 {
+    let src: str = read_file(path);
+    let toks: Tokens = tokenize(src);
+    let mut c: Ck = Ck {
+        src: src,
+        kinds: toks.kinds,
+        starts: toks.starts,
+        lens: toks.lens,
+        i: 0,
+        fn_starts: buf_new(),
+        fn_lens: buf_new(),
+        fn_arity: buf_new(),
+        fn_ret: buf_new(),
+        loc_starts: buf_new(),
+        loc_lens: buf_new(),
+        loc_tys: buf_new(),
+        ret: ty_i32(),
+        err: 0,
+    };
+    parse_program(&mut c);
+    c.err
+}
+
+fn main() -> i32 {
+    let ok: i32 = check_file("examples/add.kr");
+    let bad: i32 = check_file("examples/type_error.kr");
+    print_i32(ok);
+    print_i32(bad);
+    if ok == 0 && bad == 1 { 0 } else { 1 }
+}
