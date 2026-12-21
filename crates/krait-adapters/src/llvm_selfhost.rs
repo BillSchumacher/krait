@@ -20,6 +20,7 @@ pub fn decls() -> String {
     s.push_str("declare void @krait_args_init(i32, ptr)\n");
     s.push_str("declare i64 @krait_arg_count()\n");
     s.push_str("declare ptr @krait_arg(i64)\n");
+    s.push_str("declare i32 @krait_exec(ptr, ptr)\n");
     s
 }
 
@@ -50,6 +51,7 @@ pub fn runtime_name(name: &str) -> Option<&'static str> {
         "buf_str" => "krait_buf_str",
         "arg_count" => "krait_arg_count",
         "arg" => "krait_arg",
+        "exec" => "krait_exec",
         _ => return None,
     })
 }
@@ -59,7 +61,7 @@ pub fn runtime_ret(name: &str) -> Option<&'static str> {
         "str_len" | "buf_len" | "arg_count" => "i64",
         "str_byte" | "buf_byte" => "i8",
         "read_file" | "buf_new" | "buf_str" | "arg" => "ptr",
-        "write_file" => "i32",
+        "write_file" | "exec" => "i32",
         "print_i32" | "print_str" | "buf_push" => "void",
         _ => return None,
     })
@@ -232,6 +234,8 @@ mod tests {
         assert_eq!(runtime_ret("buf_str"), Some("ptr"));
         assert_eq!(runtime_name("arg_count"), Some("krait_arg_count"));
         assert_eq!(runtime_ret("arg"), Some("ptr"));
+        assert_eq!(runtime_name("exec"), Some("krait_exec"));
+        assert_eq!(runtime_ret("exec"), Some("i32"));
         assert_eq!(fn_sym("main", "bin"), "krait_user_main");
         assert!(emit_c_main().contains("krait_args_init"));
     }

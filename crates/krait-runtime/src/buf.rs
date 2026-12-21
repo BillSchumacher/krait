@@ -43,6 +43,12 @@ pub extern "C" fn krait_buf_str(slot: *const *mut u8) -> *mut u8 {
     crate::strings::pack_str(&bytes)
 }
 
+pub fn buf_bytes(slot: *const *mut u8) -> Vec<u8> {
+    unsafe { slot_buf(slot as *mut *mut u8) }
+        .map(|b| b.data.clone())
+        .unwrap_or_default()
+}
+
 #[no_mangle]
 pub extern "C" fn krait_buf_byte(slot: *const *mut u8, index: u64) -> u8 {
     unsafe { slot_buf(slot as *mut *mut u8) }

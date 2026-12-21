@@ -57,6 +57,7 @@ pub fn resolve_program(program: &Program) -> Result<HashSet<String>, Vec<Diagnos
         "buf_str",
         "arg_count",
         "arg",
+        "exec",
     ] {
         names.insert(b.into());
     }

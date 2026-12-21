@@ -62,6 +62,16 @@ pub fn builtin_sig(name: &str) -> Option<(Vec<Type>, Type)> {
         )),
         "arg_count" => Some((vec![], Type::Int(IntTy::Usize))),
         "arg" => Some((vec![Type::Int(IntTy::Usize)], Type::Str)),
+        "exec" => Some((
+            vec![
+                Type::Str,
+                Type::Ref {
+                    mutable: false,
+                    inner: Box::new(Type::Buf),
+                },
+            ],
+            Type::Int(IntTy::I32),
+        )),
         _ => None,
     }
 }
@@ -84,6 +94,10 @@ mod tests {
         assert_eq!(builtin_sig("buf_str").unwrap().1, Type::Str);
         assert_eq!(builtin_sig("arg_count").unwrap().1, Type::Int(IntTy::Usize));
         assert_eq!(builtin_sig("arg").unwrap().1, Type::Str);
+        let (params, ret) = builtin_sig("exec").unwrap();
+        assert_eq!(params[0], Type::Str);
+        assert!(matches!(params[1], Type::Ref { mutable: false, .. }));
+        assert_eq!(ret, Type::Int(IntTy::I32));
     }
 }
 

@@ -279,6 +279,7 @@ fn builtin_ret(t: &Tab, name: usize) -> Ty {
     if name_eq_lit(t, name, "buf_len") { return ty_usize(); }
     if name_eq_lit(t, name, "buf_byte") { return ty_u8(); }
     if name_eq_lit(t, name, "buf_str") { return ty_str(); }
+    if name_eq_lit(t, name, "exec") { return ty_i32(); }
     ty_err()
 }
 

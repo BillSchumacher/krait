@@ -527,7 +527,7 @@ MIR semantics define:
 - `krait build --target` accepts `linux-amd64` / `linux-x86_64`, `linux-arm64` / `linux-aarch64`, and `darwin-arm64` / `macos-arm64` in addition to the LLVM triples above.
 - `--static` requests a static link. Standalone Linux executables default to static linking when a static libc/CRT or `lld` static path is available, and otherwise fall back with a diagnostic.
 - A successful static Linux link has no `NEEDED` dynamic entries (`ldd` reports `not a dynamic executable`).
-- Release packaging writes `dist/krait-<version>-<go-target>.tar.gz` containing the standalone compiler, `LICENSE`, and `README.md`, plus `dist/SHA256SUMS`. See `docs/RETIRING_RUST.md`.
+- Release packaging writes `dist/krait-<version>-<go-target>.tar.gz` containing the standalone compiler, `libkrait_runtime.a`, `LICENSE`, and `README.md`, plus `dist/SHA256SUMS`. See `docs/RETIRING_RUST.md`.
 | x86-64 macOS | Later (best effort) | LLVM O0/O1 | LLVM O3 | AVX2 |
 | NVIDIA GPU | Phase 3 | n/a | MIR → NVVM/PTX (via LLVM NVPTX) or CUDA C emission | Tensor cores through vendor libraries first |
 | Apple GPU | Phase 3 | n/a | MIR → Metal Shading Language or AIR | MPS for library kernels |
@@ -620,9 +620,9 @@ All phases use strict TDD (a failing test before production code), clean archite
 - Stage 3: `selfhost/typeck.kr` checks `examples/add.kr` and rejects `examples/type_error.kr`.
 - Stage 4: `selfhost/codegen.kr` emits C for `examples/add.kr`. `buf_str` turns a `Buf` into `str` so the generated C can be written with `write_file`. Integer `as` casts use trunc/zext/sext, `!` is boolean not, and module-prefixed struct names keep their fields.
 - Stage 5: `arg_count` and `arg` expose process arguments. The host wraps Krait `main` so the runtime can read `argv`.
-- Stage 6: `selfhost/krait.kr` is a compiler written in Krait. It loads modules, checks the self-host subset, and emits C that links `libkrait_runtime`. The host builds that compiler; the resulting binary compiles `selfhost/krait.kr` again, and the second-generation compiler compiles the same sources.
+- Stage 6: `selfhost/krait.kr` is a compiler written in Krait. Its command is `kraitc [--target T] [--static|--dynamic] [--unproved] [--runtime libkrait_runtime.a] [-o bin] <in.kr> <out.c>`. It loads modules, checks the self-host subset, and always writes C. `-o` links that C with `clang`. `--static` passes `-static -fuse-ld=lld`. `--dynamic` keeps a shared libc. `--target` accepts the host's Go-style aliases and triples, and any other value is forwarded to `clang`. `--unproved` is accepted and does not change this C backend. `exec(path, args)` runs the linker; `args` is a `Buf` of NUL-separated arguments. The host builds that compiler; the resulting binary compiles `selfhost/krait.kr` again, and the second-generation compiler compiles the same sources.
 - Exit criteria: a Krait compiler written in Krait compiles itself, and that compiler can compile the same sources. Release does not ship until this loop works.
-- Bootstrap verification: `scripts/verify-selfhost-bootstrap.sh` runs stage0 (Rust host) → stage1 → stage2 → stage3, checks that stage2 and stage3 emit identical C for `selfhost/krait.kr`, then runs stage3 on `examples/add.kr` and `examples/type_error.kr`.
+- Bootstrap verification: `scripts/verify-selfhost-bootstrap.sh` runs stage0 (Rust host) → stage1 → stage2 → stage3. Each stage after stage 0 is linked by the self-hosted driver, not by the shell script. The check requires that stage2 and stage3 emit identical C for `selfhost/krait.kr`, then runs stage3 on `examples/add.kr` and `examples/type_error.kr`.
 - Rust retirement: `crates/` stays until `selfhost/krait.kr` meets the parity checklist in `docs/RETIRING_RUST.md`. After that, the previous static `krait` release binary is the bootstrap compiler.
 
 **Phase 3: autodiff, GPU and release optimization**

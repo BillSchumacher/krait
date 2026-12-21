@@ -149,6 +149,7 @@ fn builtin_names() -> &'static [&'static str] {
         "buf_str",
         "arg_count",
         "arg",
+        "exec",
     ]
 }
 
