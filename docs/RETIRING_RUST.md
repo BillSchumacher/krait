@@ -53,7 +53,7 @@ Run the chain with a `krait` binary and its runtime, without building the compil
 KRAIT_BIN=./krait KRAIT_RUNTIME_LIB=./libkrait_runtime.a ./scripts/selfcompile.sh
 ```
 
-`./scripts/verify-selfhost-bootstrap.sh` does the same after it finds or builds those two tools.
+`./scripts/verify-selfhost-bootstrap.sh` does the same after it finds or builds those two tools. `scripts/selfcompile.sh` asks the self-hosted driver to link each stage. `--target` and `--static` are passed to `clang`. The script does not invoke the linker itself.
 
 Until the checklist below is complete, every release is still produced by the Rust host. After parity, the previous release's static `krait` binary becomes the only bootstrap compiler, and `crates/` can be removed.
 
@@ -62,12 +62,12 @@ Until the checklist below is complete, every release is still produced by the Ru
 The self-hosted compiler in `selfhost/krait.kr` must match the Rust host on all of the following:
 
 - [ ] Lex, parse, module load, type check, and C/LLVM emission for the documented language surface
-- [ ] `examples/add.kr` compiles and returns 0
-- [ ] `examples/type_error.kr` is rejected
-- [ ] Three-stage bootstrap reaches a stage2/stage3 fixed point
-- [ ] `--target` and `--static` are accepted and passed through to the backend or linker
-- [ ] Go-style aliases and musl/gnu/darwin triples resolve to the same matrix as the host
-- [ ] Static Linux executables have no `NEEDED` entries
+- [x] `examples/add.kr` compiles and returns 0
+- [x] `examples/type_error.kr` is rejected
+- [x] Three-stage bootstrap reaches a stage2/stage3 fixed point
+- [x] `--target` and `--static` are accepted and passed through to the backend or linker
+- [x] Go-style aliases and musl/gnu/darwin triples resolve to the same matrix as the host
+- [x] Static Linux executables have no `NEEDED` entries
 - [ ] `krait check`, `krait build`, `krait test`, and `krait axioms` exist with host-compatible diagnostics
 - [ ] Proved vs `--unproved` builds preserve the host safety model
 - [ ] Runtime ABI (`libkrait_runtime`) is either emitted by the self-hosted compiler or replaced by a Krait runtime

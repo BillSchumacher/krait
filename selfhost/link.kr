@@ -1,0 +1,84 @@
+// Pass --target and --static/--dynamic through to clang.
+
+fn str_eq(a: str, b: str) -> bool {
+    if str_len(a) != str_len(b) {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < str_len(a) {
+        if str_byte(a, i) != str_byte(b, i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+fn push_arg(b: &mut Buf, s: str) {
+    let mut i: usize = 0;
+    while i < str_len(s) {
+        buf_push(b, str_byte(s, i));
+        i = i + 1;
+    }
+    buf_push(b, 0);
+}
+
+fn canonical_target(t: str) -> str {
+    if str_eq(t, "linux-amd64") || str_eq(t, "linux-x86_64") || str_eq(t, "x86_64") || str_eq(t, "x86_64-linux") {
+        return "x86_64-unknown-linux-gnu";
+    }
+    if str_eq(t, "linux-amd64-musl") || str_eq(t, "linux-x86_64-musl") {
+        return "x86_64-unknown-linux-musl";
+    }
+    if str_eq(t, "linux-arm64") || str_eq(t, "linux-aarch64") || str_eq(t, "aarch64-linux") || str_eq(t, "arm64-linux") {
+        return "aarch64-unknown-linux-gnu";
+    }
+    if str_eq(t, "linux-arm64-musl") || str_eq(t, "linux-aarch64-musl") {
+        return "aarch64-unknown-linux-musl";
+    }
+    if str_eq(t, "darwin-arm64") || str_eq(t, "macos-arm64") || str_eq(t, "aarch64-macos") || str_eq(t, "arm64-macos") {
+        return "aarch64-apple-darwin";
+    }
+    t
+}
+
+fn apple_target(s: str) -> i32 {
+    if has_apple(s) { return 1; }
+    0
+}
+
+fn has_apple(s: str) -> bool {
+    let n: usize = str_len(s);
+    let mut i: usize = 0;
+    while i + 5 <= n {
+        if str_byte(s, i) == 97 && str_byte(s, i + 1) == 112 && str_byte(s, i + 2) == 112 && str_byte(s, i + 3) == 108 && str_byte(s, i + 4) == 101 {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn link_c(c_path: str, bin_path: str, target: str, static_link: i32, runtime: str) -> i32 {
+    let mut args: Buf = buf_new();
+    let triple: str = canonical_target(target);
+    if str_len(target) != 0 {
+        push_arg(&mut args, "-target");
+        push_arg(&mut args, triple);
+    }
+    if static_link != 0 {
+        push_arg(&mut args, "-static");
+    }
+    push_arg(&mut args, c_path);
+    if str_len(runtime) != 0 {
+        push_arg(&mut args, runtime);
+    }
+    push_arg(&mut args, "-lpthread");
+    if apple_target(triple) == 0 {
+        push_arg(&mut args, "-ldl");
+    }
+    push_arg(&mut args, "-lm");
+    push_arg(&mut args, "-o");
+    push_arg(&mut args, bin_path);
+    exec("clang", &args)
+}

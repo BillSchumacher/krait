@@ -2,9 +2,10 @@
 
 pub mod alloc;
 pub mod args;
-pub mod buf;
 pub mod atomic;
+pub mod buf;
 pub mod c_api;
+pub mod exec;
 pub mod ffi;
 pub mod float;
 pub mod fp8;

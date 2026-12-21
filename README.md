@@ -89,4 +89,4 @@ Unit tests use in-memory fakes for solver and backend ports. Integration tests r
 - `selfhost/typeck.kr` — stage-3 type checker written in Krait
 - `selfhost/codegen.kr` — stage-4 C emitter written in Krait for `examples/add.kr`
 - `Buf` also supports `buf_str` so compiler stages can write generated source
-- `selfhost/krait.kr` — stage-6 compiler written in Krait; `krait build selfhost/krait.kr --unproved` produces a compiler that can compile `selfhost/krait.kr` again
+- `selfhost/krait.kr` — stage-6 compiler written in Krait; `krait build selfhost/krait.kr --unproved` produces a compiler that can compile `selfhost/krait.kr` again. `--target`, `--static`, and `-o` are passed through to the link

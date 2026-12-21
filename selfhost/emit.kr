@@ -247,6 +247,7 @@ fn emit_builtin_name(c: &mut Cc, name: usize) {
     else if tab::name_eq_lit(&c.tab, name, "buf_len") { emit_str(&mut c.out, "krait_buf_len"); }
     else if tab::name_eq_lit(&c.tab, name, "buf_byte") { emit_str(&mut c.out, "krait_buf_byte"); }
     else if tab::name_eq_lit(&c.tab, name, "buf_str") { emit_str(&mut c.out, "krait_buf_str"); }
+    else if tab::name_eq_lit(&c.tab, name, "exec") { emit_str(&mut c.out, "krait_exec"); }
     else { emit_cname(c, name); }
 }
 

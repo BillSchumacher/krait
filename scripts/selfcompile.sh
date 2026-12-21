@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Compile the Krait compiler with a Krait binary and link the emitted C
-# against libkrait_runtime.a. This script does not invoke cargo.
+# Compile the Krait compiler with a Krait binary. The compiler links each
+# stage against libkrait_runtime.a. This script does not invoke cargo.
 # License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available (not OSI-approved open source).
 set -euo pipefail
 
@@ -20,26 +20,17 @@ WORKDIR="${KRAIT_BOOTSTRAP_DIR:-/tmp/krait-selfhost-bootstrap}"
 rm -rf "$WORKDIR"
 mkdir -p "$WORKDIR"
 
-compile_c() {
-  local c_path="$1"
-  local bin_path="$2"
-  clang -static "$c_path" "$KRAIT_RUNTIME_LIB" -lpthread -ldl -lm -o "$bin_path"
-}
-
 echo "stage0: krait compiles selfhost/krait.kr"
 "$KRAIT_BIN" build selfhost/krait.kr --unproved --static -o "$WORKDIR/stage0-kraitc"
 
-echo "stage1: stage0 compiler compiles selfhost/krait.kr"
-"$WORKDIR/stage0-kraitc" selfhost/krait.kr "$WORKDIR/stage1.c"
-compile_c "$WORKDIR/stage1.c" "$WORKDIR/stage1"
+echo "stage1: stage0 compiler compiles and links selfhost/krait.kr"
+"$WORKDIR/stage0-kraitc" --static --runtime "$KRAIT_RUNTIME_LIB" -o "$WORKDIR/stage1" selfhost/krait.kr "$WORKDIR/stage1.c"
 
-echo "stage2: stage1 compiler compiles selfhost/krait.kr"
-"$WORKDIR/stage1" selfhost/krait.kr "$WORKDIR/stage2.c"
-compile_c "$WORKDIR/stage2.c" "$WORKDIR/stage2"
+echo "stage2: stage1 compiler compiles and links selfhost/krait.kr"
+"$WORKDIR/stage1" --static --runtime "$KRAIT_RUNTIME_LIB" -o "$WORKDIR/stage2" selfhost/krait.kr "$WORKDIR/stage2.c"
 
-echo "stage3: stage2 compiler compiles selfhost/krait.kr"
-"$WORKDIR/stage2" selfhost/krait.kr "$WORKDIR/stage3.c"
-compile_c "$WORKDIR/stage3.c" "$WORKDIR/stage3"
+echo "stage3: stage2 compiler compiles and links selfhost/krait.kr"
+"$WORKDIR/stage2" --static --runtime "$KRAIT_RUNTIME_LIB" -o "$WORKDIR/stage3" selfhost/krait.kr "$WORKDIR/stage3.c"
 
 if cmp -s "$WORKDIR/stage2.c" "$WORKDIR/stage3.c"; then
   echo "fixed-point: stage2 and stage3 emitted C are equivalent"
@@ -50,8 +41,7 @@ else
 fi
 
 echo "stage3 compiles examples/add.kr"
-"$WORKDIR/stage3" examples/add.kr "$WORKDIR/add.c"
-compile_c "$WORKDIR/add.c" "$WORKDIR/add"
+"$WORKDIR/stage3" --static --runtime "$KRAIT_RUNTIME_LIB" -o "$WORKDIR/add" examples/add.kr "$WORKDIR/add.c"
 "$WORKDIR/add"
 echo "stage3 add.kr ok"
 

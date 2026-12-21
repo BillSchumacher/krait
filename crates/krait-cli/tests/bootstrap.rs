@@ -20,6 +20,17 @@ fn selfcompile_script_uses_krait_without_cargo() {
         text.contains("selfhost/krait.kr"),
         "selfcompile.sh must compile the Krait compiler"
     );
+    assert!(
+        text.lines().all(|line| {
+            let code = line.split('#').next().unwrap_or("");
+            !code.contains("clang")
+        }),
+        "selfcompile.sh must let the krait driver link"
+    );
+    assert!(
+        text.contains("--static") && text.contains("--runtime"),
+        "selfcompile.sh must pass link flags to the driver"
+    );
 }
 
 #[test]

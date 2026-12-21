@@ -1,3 +1,5 @@
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -40,8 +42,7 @@ fn assert_static_linux_binary(path: &Path) {
         String::from_utf8_lossy(&ldd.stderr)
     );
     assert!(
-        ldd_text.contains("not a dynamic executable")
-            || ldd_text.contains("statically linked"),
+        ldd_text.contains("not a dynamic executable") || ldd_text.contains("statically linked"),
         "expected static binary from ldd, got: {ldd_text}"
     );
     let readelf = Command::new("readelf")
@@ -90,9 +91,8 @@ fn parse_go_aliases_via_cli_emit_llvm() {
             &out_ll,
         ]);
         assert_ok(&output, alias);
-        let ir = fs::read_to_string(&out_ll).unwrap_or_else(|_| {
-            String::from_utf8_lossy(&output.stdout).into_owned()
-        });
+        let ir = fs::read_to_string(&out_ll)
+            .unwrap_or_else(|_| String::from_utf8_lossy(&output.stdout).into_owned());
         assert!(
             ir.contains(&format!("target triple = \"{triple}\"")),
             "{alias} should emit {triple}: {ir}"
@@ -193,7 +193,10 @@ fn cross_linux_arm64_emits_aarch64_object_or_executable() {
     let described = if text.contains("ARM aarch64") || text.contains("aarch64") {
         text.clone()
     } else if cache_obj.exists() {
-        let f = Command::new("file").arg(&cache_obj).output().expect("file obj");
+        let f = Command::new("file")
+            .arg(&cache_obj)
+            .output()
+            .expect("file obj");
         String::from_utf8_lossy(&f.stdout).into_owned()
     } else {
         String::from_utf8_lossy(&output.stdout).into_owned()
@@ -245,10 +248,7 @@ fn cross_darwin_arm64_emits_macho_object() {
     );
     if let Some(text) = found {
         assert!(text.contains("Mach-O"), "{text}");
-        assert!(
-            text.contains("arm64") || text.contains("aarch64"),
-            "{text}"
-        );
+        assert!(text.contains("arm64") || text.contains("aarch64"), "{text}");
     } else if out.exists() {
         let f = Command::new("file").arg(&out).output().expect("file");
         let text = String::from_utf8_lossy(&f.stdout);
@@ -287,4 +287,88 @@ fn selfhost_compiler_accepts_target_and_static_flags() {
     );
     let c_src = fs::read_to_string("/tmp/kraitc-flags-add.c").expect("generated C");
     assert!(c_src.contains("add"), "{c_src}");
+}
+
+#[test]
+fn selfhost_driver_passes_target_and_link_mode_to_clang() {
+    let host_out = PathBuf::from("/tmp/krait-selfhost-driver");
+    let build = run_krait(&[
+        "build",
+        "selfhost/krait.kr",
+        "--unproved",
+        "-o",
+        host_out.to_str().unwrap(),
+    ]);
+    assert_ok(&build, "build selfhost driver");
+    let runtime = common::runtime_lib();
+    let runtime = runtime.to_str().unwrap();
+    let linked = link_with(
+        &host_out,
+        &[
+            "--target",
+            "linux-amd64",
+            "--static",
+            "--runtime",
+            runtime,
+            "-o",
+            "/tmp/krait-driver-add",
+            "examples/add.kr",
+            "/tmp/krait-driver-add.c",
+        ],
+    );
+    assert!(linked.success(), "linux-amd64 static link failed: {linked}");
+    assert_static_linux_binary(Path::new("/tmp/krait-driver-add"));
+    let ran = Command::new("/tmp/krait-driver-add")
+        .status()
+        .expect("run add");
+    assert!(ran.success(), "linked add.kr failed: {ran}");
+
+    let dynamic = link_with(
+        &host_out,
+        &[
+            "--dynamic",
+            "--runtime",
+            runtime,
+            "-o",
+            "/tmp/krait-driver-add-dyn",
+            "examples/add.kr",
+            "/tmp/krait-driver-add-dyn.c",
+        ],
+    );
+    assert!(dynamic.success(), "dynamic link failed: {dynamic}");
+    let readelf = Command::new("readelf")
+        .args(["-d", "/tmp/krait-driver-add-dyn"])
+        .output()
+        .expect("readelf");
+    let text = String::from_utf8_lossy(&readelf.stdout);
+    assert!(
+        text.contains("NEEDED"),
+        "dynamic link must record shared libraries: {text}"
+    );
+
+    let unknown = link_with(
+        &host_out,
+        &[
+            "--target",
+            "not-a-real-triple",
+            "--runtime",
+            runtime,
+            "-o",
+            "/tmp/krait-driver-bad",
+            "examples/add.kr",
+            "/tmp/krait-driver-bad.c",
+        ],
+    );
+    assert!(
+        !unknown.success(),
+        "an unknown --target must be passed to clang and fail"
+    );
+}
+
+fn link_with(driver: &Path, args: &[&str]) -> std::process::ExitStatus {
+    Command::new(driver)
+        .current_dir(repo_root())
+        .args(args)
+        .status()
+        .expect("run selfhost driver")
 }
