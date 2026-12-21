@@ -54,7 +54,7 @@ fn elem_want(c: &Cc, elem: u8) -> Ty {
 
 fn pick_elem(c: &mut Cc, prev: u8, n: i32, got: Ty) -> u8 {
     if n != 0 || prev != 0 { return prev; }
-    if got.is_ref == 0 && (got.kind == 9 || got.kind == 8 || got.kind == 5) {
+    if got.is_ref == 0 && (got.kind == 9 || got.kind == 8 || got.kind == 5 || got.kind == 13) {
         return tab::intern_nest(&mut c.tab, got);
     }
     got.kind
