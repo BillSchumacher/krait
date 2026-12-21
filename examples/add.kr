@@ -1,0 +1,11 @@
+fn add(a: i32, b: i32) -> i32
+    requires { a >= 0 && a <= 1000 && b >= 0 && b <= 1000 }
+    ensures { true }
+{
+    a + b
+}
+
+fn main() -> i32 {
+    let s: i32 = add(2, 3);
+    if s == 5 { 0 } else { 1 }
+}

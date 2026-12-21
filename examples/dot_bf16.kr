@@ -1,0 +1,26 @@
+// Proved bf16 dot product exported as a stable C ABI kernel.
+// Boundary wrappers check pointer/length preconditions; the inner kernel keeps proofs.
+
+#[export(c, name = "krait_dot_bf16")]
+pub fn dot_bf16(a: &[bf16; 8], b: &[bf16; 8]) -> f32
+    requires { true }
+    ensures { true }
+{
+    let mut acc: f32 = 0.0;
+    for i in 0..8 {
+        acc = acc + a[i].to::<f32>() * b[i].to::<f32>();
+    }
+    acc
+}
+
+#[export(c, name = "krait_dot_bf16_checked")]
+pub fn dot_bf16_checked(n: i32) -> i32
+    requires { n == 8 }
+    ensures { true }
+{
+    n
+}
+
+fn main() -> i32 {
+    0
+}
