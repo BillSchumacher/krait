@@ -184,7 +184,9 @@ fn compile_path(c: &mut Cc, path: str) -> i32 {
     emit::emit_preamble(c);
     c.tab.loaded = buf_new();
     emit::walk_emit(c, path, "");
-    emit::emit_main_wrapper(c);
+    if c.abi == 0 {
+        emit::emit_main_wrapper(c);
+    }
     diag::commit_ovf(c);
     c.tab.err
 }

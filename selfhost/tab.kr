@@ -296,6 +296,24 @@ fn builtin_ret(t: &Tab, name: usize) -> Ty {
     if name_eq_lit(t, name, "buf_byte") { return ty_u8(); }
     if name_eq_lit(t, name, "buf_str") { return ty_str(); }
     if name_eq_lit(t, name, "exec") { return ty_i32(); }
+    builtin_low(t, name)
+}
+
+fn builtin_low(t: &Tab, name: usize) -> Ty {
+    if name_eq_lit(t, name, "as_addr") { return ty_usize(); }
+    if name_eq_lit(t, name, "str_from_addr") { return ty_str(); }
+    if name_eq_lit(t, name, "buf_from_addr") { return ty_buf(); }
+    if name_eq_lit(t, name, "anchor") { return ty_usize(); }
+    if name_eq_lit(t, name, "mem_load_u8") { return ty_u8(); }
+    if name_eq_lit(t, name, "mem_store_u8") { return ty_unit(); }
+    if name_eq_lit(t, name, "mem_load_usize") { return ty_usize(); }
+    if name_eq_lit(t, name, "mem_store_usize") { return ty_unit(); }
+    if name_eq_lit(t, name, "sys_mmap") { return ty_usize(); }
+    if name_eq_lit(t, name, "sys_read") { return ty_i32(); }
+    if name_eq_lit(t, name, "sys_write") { return ty_i32(); }
+    if name_eq_lit(t, name, "sys_open") { return ty_i32(); }
+    if name_eq_lit(t, name, "sys_close") { return ty_i32(); }
+    if name_eq_lit(t, name, "sys_spawn") { return ty_i32(); }
     ty_err()
 }
 

@@ -59,7 +59,36 @@ fn has_apple(s: str) -> bool {
     false
 }
 
-fn link_c(c_path: str, bin_path: str, target: str, static_link: i32, runtime: str) -> i32 {
+fn contains(s: str, needle: str) -> i32 {
+    let n: usize = str_len(s);
+    let m: usize = str_len(needle);
+    if m == 0 || m > n { return 0; }
+    let mut i: usize = 0;
+    while i + m <= n {
+        let mut k: usize = 0;
+        let mut ok: i32 = 1;
+        while k < m {
+            if str_byte(s, i + k) != str_byte(needle, k) { ok = 0; }
+            k = k + 1;
+        }
+        if ok == 1 { return 1; }
+        i = i + 1;
+    }
+    0
+}
+
+fn runtime_asm(target: str) -> str {
+    let triple: str = canonical_target(target);
+    if contains(target, "aarch64") == 1 || contains(triple, "aarch64") == 1 {
+        return "selfhost/rt_arm64.s";
+    }
+    if contains(target, "arm64") == 1 || contains(triple, "arm64") == 1 {
+        return "selfhost/rt_arm64.s";
+    }
+    "selfhost/rt_amd64.s"
+}
+
+fn link_c(c_path: str, bin_path: str, target: str, static_link: i32, runtime: str, rt_c: str, rt_s: str) -> i32 {
     let mut args: Buf = buf_new();
     let triple: str = canonical_target(target);
     if str_len(target) != 0 {
@@ -73,6 +102,9 @@ fn link_c(c_path: str, bin_path: str, target: str, static_link: i32, runtime: st
     push_arg(&mut args, c_path);
     if str_len(runtime) != 0 {
         push_arg(&mut args, runtime);
+    } else {
+        if str_len(rt_c) != 0 { push_arg(&mut args, rt_c); }
+        if str_len(rt_s) != 0 { push_arg(&mut args, rt_s); }
     }
     push_arg(&mut args, "-lpthread");
     if apple_target(triple) == 0 {
