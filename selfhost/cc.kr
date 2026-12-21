@@ -41,12 +41,40 @@ fn need_mod(c: &mut Cc, path: str, name: str) -> i32 {
     0
 }
 
+fn at_item_end(c: &Cc) -> bool {
+    peek(c) == lex::kind_eof() || peek(c) == lex::kind_rbrace()
+}
+
+fn begin_inline(c: &mut Cc) -> bool {
+    let i: usize = c.i;
+    expect(c, lex::kind_ident());
+    if eat(c, lex::kind_semi()) {
+        return false;
+    }
+    expect(c, lex::kind_lbrace());
+    let _ = cx::push_prefix(c, intern_tok(c, i));
+    true
+}
+
+fn leave_inline(c: &mut Cc, old: usize) {
+    expect(c, lex::kind_rbrace());
+    c.prefix = old;
+}
+
 fn scan_structs(c: &mut Cc) {
-    while peek(c) != lex::kind_eof() {
+    while at_item_end(c) == false {
         if eat(c, lex::kind_struct()) {
             scan_struct(c);
         } else if eat(c, lex::kind_enum()) {
             scan_enum(c);
+        } else if eat(c, lex::kind_mod()) {
+            let old: usize = c.prefix;
+            if begin_inline(c) {
+                scan_structs(c);
+                leave_inline(c, old);
+            }
+        } else if peek(c) == lex::kind_lbrace() {
+            skip_braces(c);
         } else {
             bump(c);
         }
@@ -123,7 +151,7 @@ fn scan_uses(c: &mut Cc) {
 }
 
 fn scan_items(c: &mut Cc) {
-    while peek(c) != lex::kind_eof() {
+    while at_item_end(c) == false {
         if eat(c, lex::kind_use()) {
             scan_use(c);
         } else if eat(c, lex::kind_fn()) {
@@ -133,6 +161,15 @@ fn scan_items(c: &mut Cc) {
         } else if peek(c) == lex::kind_struct() {
             bump(c);
             skip_struct(c);
+        } else if peek(c) == lex::kind_enum() {
+            bump(c);
+            skip_enum(c);
+        } else if eat(c, lex::kind_mod()) {
+            let old: usize = c.prefix;
+            if begin_inline(c) {
+                scan_items(c);
+                leave_inline(c, old);
+            }
         } else {
             bump(c);
         }
@@ -272,10 +309,37 @@ fn walk_emit(c: &mut Cc, path: str, module: str) {
     }
     load_tokens(c, path);
     cx::set_prefix(c, module);
-    while peek(c) != lex::kind_eof() {
-        if peek(c) == lex::kind_extern() { skip_extern(c); }
-        else if peek(c) == lex::kind_fn() { emit::emit_fn(c); }
-        else { bump(c); }
+    emit_items(c);
+}
+
+fn skip_enum(c: &mut Cc) {
+    while peek(c) != lex::kind_lbrace() && peek(c) != lex::kind_eof() {
+        bump(c);
+    }
+    skip_braces(c);
+}
+
+fn emit_items(c: &mut Cc) {
+    while at_item_end(c) == false {
+        if peek(c) == lex::kind_extern() {
+            skip_extern(c);
+        } else if peek(c) == lex::kind_fn() {
+            emit::emit_fn(c);
+        } else if peek(c) == lex::kind_struct() {
+            bump(c);
+            skip_struct(c);
+        } else if peek(c) == lex::kind_enum() {
+            bump(c);
+            skip_enum(c);
+        } else if eat(c, lex::kind_mod()) {
+            let old: usize = c.prefix;
+            if begin_inline(c) {
+                emit_items(c);
+                leave_inline(c, old);
+            }
+        } else {
+            bump(c);
+        }
     }
 }
 
