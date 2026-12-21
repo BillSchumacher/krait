@@ -1,0 +1,17 @@
+[package]
+name = "krait-adapters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Krait adapters: Z3, CVC5, LLVM, cache, and Tier 2 stub. MITNC-1.0 source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5)."
+
+[dependencies]
+krait-domain = { workspace = true }
+krait-ports = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+krait-runtime = { workspace = true }
