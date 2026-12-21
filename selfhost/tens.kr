@@ -1,0 +1,195 @@
+// Tensor shapes, indexing, and bf16 conversion for the self-host emitter.
+mod cx;
+mod emit_ty;
+mod tab;
+mod util;
+use cx::Cc;
+use tab::Ty;
+use util::emit_str;
+use util::emit_usize;
+use util::read_u32;
+
+fn ts_off(c: &Cc, sid: usize) -> usize {
+    let mut off: usize = 0;
+    let mut i: usize = 0;
+    while i < sid {
+        off = off + buf_byte(&c.tab.ts_rank, i) as usize;
+        i = i + 1;
+    }
+    off
+}
+
+fn emit_elem_ptr(c: &mut Cc, elem: u8) {
+    if elem == 10 { emit_str(&mut c.out, "float*"); }
+    else if elem == 11 { emit_str(&mut c.out, "unsigned short*"); }
+    else { emit_str(&mut c.out, "int*"); }
+}
+
+fn emit_dim(c: &mut Cc, sid: usize, dim: usize) {
+    let off: usize = ts_off(c, sid) + dim;
+    if buf_byte(&c.tab.ts_flag, off) == 0 {
+        emit_usize(&mut c.out, read_u32(&c.tab.ts_dim, off));
+        return;
+    }
+    emit_ty::emit_cname(c, read_u32(&c.tab.ts_dim, off));
+}
+
+fn elem_ty(elem: u8) -> Ty {
+    if elem == 10 { return tab::ty_f32(); }
+    if elem == 11 { return tab::ty_bf16(); }
+    tab::ty_i32()
+}
+
+fn finish_index(c: &mut Cc, inner: Ty, base_c: str, i0: str, i1: str, i2: str, i3: str, n: usize) -> Ty {
+    c.out = buf_new();
+    if inner.kind != 12 || inner.sid as usize >= buf_len(&c.tab.ts_rank) {
+        c.tab.err = 1;
+        return tab::ty_err();
+    }
+    let rank: usize = buf_byte(&c.tab.ts_rank, inner.sid as usize) as usize;
+    if n != rank {
+        c.tab.err = 1;
+        return tab::ty_err();
+    }
+    emit_str(&mut c.out, base_c);
+    emit_str(&mut c.out, "[");
+    emit_linear(c, inner.sid as usize, rank, i0, i1, i2, i3);
+    emit_str(&mut c.out, "]");
+    c.rng_known = 0;
+    elem_ty(inner.elem)
+}
+
+fn emit_linear(c: &mut Cc, sid: usize, rank: usize, i0: str, i1: str, i2: str, i3: str) {
+    if rank > 3 { emit_str(&mut c.out, "("); }
+    if rank > 2 { emit_str(&mut c.out, "("); }
+    emit_str(&mut c.out, "(");
+    emit_str(&mut c.out, i0);
+    if rank > 1 {
+        emit_str(&mut c.out, "*");
+        emit_dim(c, sid, 1);
+        emit_str(&mut c.out, "+");
+        emit_str(&mut c.out, i1);
+    }
+    emit_str(&mut c.out, ")");
+    if rank > 2 {
+        emit_str(&mut c.out, "*");
+        emit_dim(c, sid, 2);
+        emit_str(&mut c.out, "+");
+        emit_str(&mut c.out, i2);
+        emit_str(&mut c.out, ")");
+    }
+    if rank > 3 {
+        emit_str(&mut c.out, "*");
+        emit_dim(c, sid, 3);
+        emit_str(&mut c.out, "+");
+        emit_str(&mut c.out, i3);
+        emit_str(&mut c.out, ")");
+    }
+}
+
+fn emit_to_f32(c: &mut Cc, base: Ty, piece: str) -> Ty {
+    let b: Ty = tab::ty_deref(base);
+    c.out = buf_new();
+    if b.is_ref == 0 && b.kind == 11 {
+        emit_str(&mut c.out, "krait_bf16_to_f32(");
+        emit_str(&mut c.out, piece);
+        emit_str(&mut c.out, ")");
+        c.rng_known = 0;
+        return tab::ty_f32();
+    }
+    if b.is_ref == 0 && b.kind == 10 {
+        emit_str(&mut c.out, piece);
+        c.rng_known = 0;
+        return tab::ty_f32();
+    }
+    c.tab.err = 1;
+    tab::ty_err()
+}
+
+fn bind_len(c: &mut Cc, slot: u8, n: i32) {
+    if slot == 0 { return; }
+    let i: usize = (slot - 1) as usize;
+    if i >= buf_len(&c.cg_bind) / 4 { c.tab.err = 1; return; }
+    let prev: usize = read_u32(&c.cg_bind, i);
+    if n < 1 { c.tab.err = 1; return; }
+    if prev != 0 && prev != n as usize { c.tab.err = 1; return; }
+    let mut out: Buf = buf_new();
+    let count: usize = buf_len(&c.cg_bind) / 4;
+    let mut k: usize = 0;
+    while k < count {
+        let v: usize = if k == i { n as usize } else { read_u32(&c.cg_bind, k) };
+        util::push_u32(&mut out, v);
+        k = k + 1;
+    }
+    c.cg_bind = out;
+}
+
+fn begin_bind(c: &mut Cc, fid: usize) {
+    c.cg_bind = buf_new();
+    if fid >= buf_len(&c.tab.fn_cg_cnt) { return; }
+    let n: usize = buf_byte(&c.tab.fn_cg_cnt, fid) as usize;
+    let mut i: usize = 0;
+    while i < n {
+        util::push_u32(&mut c.cg_bind, 0);
+        i = i + 1;
+    }
+}
+
+fn bind_arg(c: &mut Cc, fid: usize, pty: Ty, at: Ty) {
+    if pty.kind == 9 && pty.cg != 0 {
+        let got: Ty = tab::ty_deref(at);
+        bind_len(c, pty.cg, got.sid as i32);
+        return;
+    }
+    if pty.kind == 12 {
+        bind_tensor(c, fid, pty, at);
+    }
+}
+
+fn bind_tensor(c: &mut Cc, fid: usize, pty: Ty, at: Ty) {
+    let got: Ty = tab::ty_deref(at);
+    if got.kind != 12 { c.tab.err = 1; return; }
+    if pty.sid as usize >= buf_len(&c.tab.ts_rank) || got.sid as usize >= buf_len(&c.tab.ts_rank) {
+        c.tab.err = 1;
+        return;
+    }
+    let rank: usize = buf_byte(&c.tab.ts_rank, pty.sid as usize) as usize;
+    if rank != buf_byte(&c.tab.ts_rank, got.sid as usize) as usize { c.tab.err = 1; return; }
+    let po: usize = ts_off(c, pty.sid as usize);
+    let go: usize = ts_off(c, got.sid as usize);
+    let coff: usize = read_u32(&c.tab.fn_cg_off, fid);
+    let mut d: usize = 0;
+    while d < rank {
+        bind_dim(c, coff, po + d, go + d);
+        d = d + 1;
+    }
+}
+
+fn bind_dim(c: &mut Cc, coff: usize, p: usize, g: usize) {
+    if buf_byte(&c.tab.ts_flag, p) == 0 { return; }
+    if buf_byte(&c.tab.ts_flag, g) != 0 { return; }
+    let name: usize = read_u32(&c.tab.ts_dim, p);
+    let n: i32 = read_u32(&c.tab.ts_dim, g) as i32;
+    let cnt: usize = buf_len(&c.cg_bind) / 4;
+    let mut i: usize = 0;
+    while i < cnt {
+        if read_u32(&c.tab.cg_names, coff + i) == name {
+            bind_len(c, (i + 1) as u8, n);
+            return;
+        }
+        i = i + 1;
+    }
+}
+
+fn emit_binds(c: &mut Cc, argc: u8) {
+    let n: usize = buf_len(&c.cg_bind) / 4;
+    let mut i: usize = 0;
+    while i < n {
+        let v: usize = read_u32(&c.cg_bind, i);
+        if v == 0 { c.tab.err = 1; }
+        if argc > 0 || i > 0 { emit_str(&mut c.out, ", "); }
+        emit_usize(&mut c.out, v);
+        i = i + 1;
+    }
+    c.cg_bind = buf_new();
+}

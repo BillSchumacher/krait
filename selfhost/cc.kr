@@ -42,7 +42,7 @@ fn scan_struct(c: &mut Cc) {
     let raw: usize = intern_tok(c, i);
     let name: usize = qualify_def(c, raw);
     push_u32(&mut c.tab.st_name, name);
-    let foff: usize = buf_len(&c.tab.st_ftys) / 4;
+    let foff: usize = buf_len(&c.tab.st_ftys) / 6;
     push_u32(&mut c.tab.st_foff, foff);
     expect(c, lex::kind_lbrace());
     let mut fcnt: u8 = 0;
@@ -121,11 +121,14 @@ fn scan_fn(c: &mut Cc) {
     expect(c, lex::kind_ident());
     let name: usize = qualify_def(c, intern_tok(c, i));
     push_u32(&mut c.tab.fn_name, name);
-    let cg: usize = cx::parse_const_param(c);
-    push_u32(&mut c.tab.fn_cg, cg);
-    c.tab.cg_cur = cg;
+    let cg_off: usize = buf_len(&c.tab.cg_names) / 4;
+    let cg_cnt: usize = cx::parse_const_params(c);
+    push_u32(&mut c.tab.fn_cg_off, cg_off);
+    buf_push(&mut c.tab.fn_cg_cnt, cg_cnt as u8);
+    c.tab.cg_off = cg_off;
+    c.tab.cg_cnt = cg_cnt;
     expect(c, lex::kind_lparen());
-    let poff: usize = buf_len(&c.tab.fn_ptys) / 4;
+    let poff: usize = buf_len(&c.tab.fn_ptys) / 6;
     push_u32(&mut c.tab.fn_poff, poff);
     let mut arity: u8 = 0;
     let mut going: i32 = 1;
@@ -153,7 +156,7 @@ fn scan_fn(c: &mut Cc) {
         skip_braces(c);
     }
     skip_braces(c);
-    c.tab.cg_cur = 0;
+    c.tab.cg_cnt = 0;
 }
 
 fn walk_collect(c: &mut Cc, path: str, module: str, structs_only: i32) {
@@ -181,13 +184,34 @@ fn walk_collect(c: &mut Cc, path: str, module: str, structs_only: i32) {
     }
 }
 
+fn walk_emit(c: &mut Cc, path: str, module: str) {
+    let mods: Buf = cx::collect_mod_names(c, path);
+    let n: usize = buf_len(&mods) / 4;
+    let mut i: usize = 0;
+    while i < n {
+        let name_id: usize = read_u32(&mods, i);
+        if already_loaded(&c.tab, name_id) == false {
+            mark_loaded(&mut c.tab, name_id);
+            let name: str = cx::buf_name(c, name_id);
+            walk_emit(c, sibling_path(path, name), name);
+        }
+        i = i + 1;
+    }
+    load_tokens(c, path);
+    cx::set_prefix(c, module);
+    while peek(c) != lex::kind_eof() {
+        if peek(c) == lex::kind_fn() { emit::emit_fn(c); }
+        else { bump(c); }
+    }
+}
+
 fn compile_path(c: &mut Cc, path: str) -> i32 {
     walk_collect(c, path, "", 1);
     c.tab.loaded = buf_new();
     walk_collect(c, path, "", 0);
     emit::emit_preamble(c);
     c.tab.loaded = buf_new();
-    emit::walk_emit(c, path, "");
+    walk_emit(c, path, "");
     if c.abi == 0 {
         emit::emit_main_wrapper(c);
     }

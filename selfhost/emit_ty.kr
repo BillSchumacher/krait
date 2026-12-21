@@ -12,13 +12,26 @@ use util::emit_byte;
 use util::emit_usize;
 use util::sanitize_name;
 
+fn emit_scalar(c: &mut Cc, elem: u8) {
+    if elem == 10 { emit_str(&mut c.out, "float"); }
+    else if elem == 11 { emit_str(&mut c.out, "unsigned short"); }
+    else { emit_str(&mut c.out, "int"); }
+}
+
 fn emit_ty(c: &mut Cc, t: Ty) {
-    if t.is_ref == 1 && t.kind == 9 && t.sid == 0 {
-        emit_str(&mut c.out, "int*");
+    if t.is_ref == 1 && t.kind == 12 {
+        emit_scalar(c, t.elem);
+        emit_str(&mut c.out, "*");
+        return;
+    }
+    if t.is_ref == 1 && t.kind == 9 && t.cg != 0 {
+        emit_scalar(c, tab::arr_elem(t));
+        emit_str(&mut c.out, "*");
         return;
     }
     if t.is_ref == 1 && t.kind == 9 {
-        emit_str(&mut c.out, "int (*)[");
+        emit_scalar(c, tab::arr_elem(t));
+        emit_str(&mut c.out, " (*)[");
         emit_usize(&mut c.out, t.sid as usize);
         emit_str(&mut c.out, "]");
         return;
@@ -28,6 +41,8 @@ fn emit_ty(c: &mut Cc, t: Ty) {
         else if t.kind == 8 { emit_sname(c, t.sid); emit_str(&mut c.out, "*"); }
         else if t.kind == 4 { emit_str(&mut c.out, "unsigned char*"); }
         else if t.kind == 3 { emit_str(&mut c.out, "unsigned long*"); }
+        else if t.kind == 10 { emit_str(&mut c.out, "float*"); }
+        else if t.kind == 11 { emit_str(&mut c.out, "unsigned short*"); }
         else { emit_str(&mut c.out, "int*"); }
         return;
     }
@@ -36,6 +51,8 @@ fn emit_ty(c: &mut Cc, t: Ty) {
     else if t.kind == 5 || t.kind == 6 { emit_str(&mut c.out, "void*"); }
     else if t.kind == 7 { emit_str(&mut c.out, "void"); }
     else if t.kind == 8 { emit_sname(c, t.sid); }
+    else if t.kind == 10 { emit_str(&mut c.out, "float"); }
+    else if t.kind == 11 { emit_str(&mut c.out, "unsigned short"); }
     else { emit_str(&mut c.out, "int"); }
 }
 
@@ -85,6 +102,7 @@ fn emit_preamble(c: &mut Cc) {
     emit_decl(c, "int krait_sys_open(unsigned long, unsigned long, unsigned long);");
     emit_decl(c, "int krait_sys_close(unsigned long);");
     emit_decl(c, "int krait_sys_spawn(unsigned long, unsigned long);");
+    emit_decl(c, "static float krait_bf16_to_f32(unsigned short x) { union { unsigned int u; float f; } v; v.u = ((unsigned int)x) << 16; return v.f; }");
     emit_structs(c);
     emit_protos(c);
 }
@@ -208,10 +226,12 @@ fn emit_proto_params(c: &mut Cc, i: usize) {
         emit_ty(c, get_ty(&c.tab.fn_ptys, off + k));
         k = k + 1;
     }
-    let cg: usize = read_u32(&c.tab.fn_cg, i);
-    if cg != 0 {
-        if arity > 0 { emit_str(&mut c.out, ", "); }
+    let cg: usize = buf_byte(&c.tab.fn_cg_cnt, i) as usize;
+    let mut g: usize = 0;
+    while g < cg {
+        if arity > 0 || g > 0 { emit_str(&mut c.out, ", "); }
         emit_str(&mut c.out, "unsigned long");
+        g = g + 1;
     }
     if arity == 0 && cg == 0 { emit_str(&mut c.out, "void"); }
 }

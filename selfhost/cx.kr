@@ -61,6 +61,7 @@ struct Cc {
     ovf_fn: str,
     ovf_tag: str,
     cg_infer: i32,
+    cg_bind: Buf,
 }
 
 fn peek(c: &Cc) -> u8 {
@@ -172,6 +173,9 @@ fn parse_type(c: &mut Cc) -> Ty {
     if name_eq_lit(&c.tab, id, "u8") { t = ty_u8(); }
     if name_eq_lit(&c.tab, id, "str") { t = ty_str(); }
     if name_eq_lit(&c.tab, id, "Buf") { t = ty_buf(); }
+    if name_eq_lit(&c.tab, id, "f32") { t = tab::ty_f32(); }
+    if name_eq_lit(&c.tab, id, "bf16") { t = tab::ty_bf16(); }
+    if name_eq_lit(&c.tab, id, "Tensor") { t = parse_tensor(c); }
     let sid: usize = lookup_struct(&c.tab, q);
     if sid < buf_len(&c.tab.st_fcnt) {
         t = ty_struct(sid as u8);
@@ -182,23 +186,30 @@ fn parse_type(c: &mut Cc) -> Ty {
     t
 }
 
+fn array_elem(c: &mut Cc, id: usize) -> u8 {
+    if name_eq_lit(&c.tab, id, "i32") { return 1; }
+    if name_eq_lit(&c.tab, id, "f32") { return 10; }
+    if name_eq_lit(&c.tab, id, "bf16") { return 11; }
+    c.tab.err = 1;
+    0
+}
+
 fn parse_array_body(c: &mut Cc) -> Ty {
     expect(c, lex::kind_lbracket());
     let i: usize = c.i;
     expect(c, lex::kind_ident());
-    if name_eq_lit(&c.tab, intern_tok(c, i), "i32") == false {
-        c.tab.err = 1;
-    }
+    let elem: u8 = array_elem(c, intern_tok(c, i));
     expect(c, lex::kind_semi());
     if peek(c) == lex::kind_ident() {
         let id: usize = intern_tok(c, c.i);
         bump(c);
         expect(c, lex::kind_rbracket());
-        if c.tab.cg_cur == 0 || id != c.tab.cg_cur {
+        let slot: u8 = tab::cg_slot(&c.tab, id);
+        if slot == 0 {
             c.tab.err = 1;
             return ty_err();
         }
-        return Ty { kind: 9, is_ref: 0, is_mut: 0, sid: 0 };
+        return Ty { kind: 9, is_ref: 0, is_mut: 0, sid: 0, elem: elem, cg: slot };
     }
     let ntok: usize = c.i;
     expect(c, lex::kind_int());
@@ -208,25 +219,84 @@ fn parse_array_body(c: &mut Cc) -> Ty {
         c.tab.err = 1;
         return ty_err();
     }
-    Ty { kind: 9, is_ref: 0, is_mut: 0, sid: n as u8 }
+    Ty { kind: 9, is_ref: 0, is_mut: 0, sid: n as u8, elem: elem, cg: 0 }
 }
 
-fn parse_const_param(c: &mut Cc) -> usize {
-    if eat(c, lex::kind_lt()) == false {
-        return 0;
+fn parse_tensor(c: &mut Cc) -> Ty {
+    expect(c, lex::kind_lt());
+    let ei: usize = c.i;
+    expect(c, lex::kind_ident());
+    let elem: u8 = array_elem(c, intern_tok(c, ei));
+    expect(c, lex::kind_comma());
+    expect(c, lex::kind_lbracket());
+    let sid: usize = buf_len(&c.tab.ts_rank);
+    buf_push(&mut c.tab.ts_elem, elem);
+    let mut rank: u8 = 0;
+    let mut going: i32 = 1;
+    while going == 1 && peek(c) != lex::kind_rbracket() && peek(c) != lex::kind_eof() {
+        push_dim(c);
+        rank = rank + 1;
+        if eat(c, lex::kind_comma()) == false { going = 0; }
     }
-    expect(c, lex::kind_const());
+    expect(c, lex::kind_rbracket());
+    expect(c, lex::kind_gt());
+    buf_push(&mut c.tab.ts_rank, rank);
+    if rank < 1 || rank > 4 || sid > 255 {
+        c.tab.err = 1;
+        return ty_err();
+    }
+    Ty { kind: 12, is_ref: 0, is_mut: 0, sid: sid as u8, elem: elem, cg: 0 }
+}
+
+fn push_dim(c: &mut Cc) {
+    if peek(c) == lex::kind_int() {
+        let n: i32 = array_len(c, c.i);
+        bump(c);
+        buf_push(&mut c.tab.ts_flag, 0);
+        util::push_u32(&mut c.tab.ts_dim, n as usize);
+        return;
+    }
     let i: usize = c.i;
     expect(c, lex::kind_ident());
     let name: usize = intern_tok(c, i);
-    expect(c, lex::kind_colon());
-    let t: usize = c.i;
-    expect(c, lex::kind_ident());
-    if name_eq_lit(&c.tab, intern_tok(c, t), "usize") == false {
-        c.tab.err = 1;
+    if tab::cg_slot(&c.tab, name) == 0 { c.tab.err = 1; }
+    buf_push(&mut c.tab.ts_flag, 1);
+    util::push_u32(&mut c.tab.ts_dim, name);
+}
+
+fn parse_const_params(c: &mut Cc) -> usize {
+    if eat(c, lex::kind_lt()) == false {
+        return 0;
+    }
+    let mut n: usize = 0;
+    let mut going: i32 = 1;
+    while going == 1 && peek(c) != lex::kind_gt() && peek(c) != lex::kind_eof() {
+        expect(c, lex::kind_const());
+        let i: usize = c.i;
+        expect(c, lex::kind_ident());
+        util::push_u32(&mut c.tab.cg_names, intern_tok(c, i));
+        expect(c, lex::kind_colon());
+        let t: usize = c.i;
+        expect(c, lex::kind_ident());
+        if name_eq_lit(&c.tab, intern_tok(c, t), "usize") == false {
+            c.tab.err = 1;
+        }
+        n = n + 1;
+        if eat(c, lex::kind_comma()) == false { going = 0; }
     }
     expect(c, lex::kind_gt());
-    name
+    if n > 8 { c.tab.err = 1; }
+    n
+}
+
+fn skip_const_params(c: &mut Cc) {
+    if eat(c, lex::kind_lt()) == false {
+        return;
+    }
+    while peek(c) != lex::kind_gt() && peek(c) != lex::kind_eof() {
+        bump(c);
+    }
+    expect(c, lex::kind_gt());
 }
 
 fn array_len(c: &Cc, tok: usize) -> i32 {
@@ -328,5 +398,6 @@ fn cc_new() -> Cc {
         ovf_fn: "",
         ovf_tag: "",
         cg_infer: 0,
+        cg_bind: buf_new(),
     }
 }
