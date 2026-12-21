@@ -88,7 +88,7 @@ krait release [--out DIR] [--target T] [--selfhost]
   - A block is an expression. `let x: i32 = { 4 }` and `fn main() -> i32 { { let x: i32 = 4; x } }` match the host.
   - Slice parameters `&[T]` and `&mut [T]` accept a reference to a fixed-length array of the same element type. The call passes a pointer to the first element.
   - `forall i in 0..N { body }` is a bool expression. The emitted value is the body, matching the host lowering.
-  - A constant index outside a literal length is a `K0201` error. A proved `check` or `build` rejects a dynamic index that is not shown to be in range with `K0301`. The constant index `0` is proved for `[T; N]`, matching the host.
+  - A constant index outside a literal length is `K0301`, matching the host (`xs[5]` on `[i32; 4]` is `5 < 4`). A proved `check` or `build` rejects a dynamic index that is not shown to be in range with `K0301`. The constant index `0` is proved for `[T; N]`, matching the host. Assigning `xs[i] = ...` keeps the bounds of `i`, so a later `xs[i]` still uses `requires { i < N }`.
   - The proof accepts `requires { i < N }` or `requires { i < 4 }` for a `usize` index, including the same fact inside `forall`, and a loop `for i in 0..N` whose bound is the array length or tensor dimension.
   - Arrays may hold references, so `let xs: [&i32; 1] = [&x]` and `[&mut i32; 1]` construct and pass like the host.
   - `examples/array.kr` and `examples/at.kr` cover proved array indexes. `examples/failing_bounds.kr` is rejected.

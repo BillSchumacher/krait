@@ -346,6 +346,7 @@ fn emit_store(c: &mut Cc, want: Ty) -> Ty {
     got
 }
 fn emit_index(c: &mut Cc, base: Ty) -> Ty {
+    let place: usize = c.br_root;
     let inner: Ty = ty_deref(base);
     expect(c, lex::kind_lbracket());
     let base_c: str = buf_str(&c.out);
@@ -356,9 +357,12 @@ fn emit_index(c: &mut Cc, base: Ty) -> Ty {
     let hi: i32 = c.rng_hi;
     let i0: str = buf_str(&c.out);
     if inner.kind == 12 {
-        return emit_tensor_index(c, inner, base_c, i0, idx);
+        let t: Ty = emit_tensor_index(c, inner, base_c, i0, idx);
+        c.br_root = place;
+        return t;
     }
     expect(c, lex::kind_rbracket());
+    c.br_root = place;
     arr::finish_index(c, base, inner, base_c, i0, idx, known, lo, hi)
 }
 fn emit_tensor_index(c: &mut Cc, inner: Ty, base_c: str, i0: str, idx: Ty) -> Ty {
