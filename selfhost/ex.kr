@@ -194,9 +194,7 @@ fn emit_unary(c: &mut Cc) -> Ty {
         let save_amp: Buf = c.out; c.out = buf_new();
         let t: Ty = emit_unary(c);
         let piece_amp: str = buf_str(&c.out); c.out = save_amp;
-        emit_str(&mut c.out, "&");
-        emit_str(&mut c.out, piece_amp);
-        arr::emit_dot_e(c, t);
+        arr::emit_ref(c, t, piece_amp);
         borrow::see_ref(c, m as i32);
         c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
         return ty_ref(t, m);

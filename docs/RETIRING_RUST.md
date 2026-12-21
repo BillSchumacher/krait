@@ -96,6 +96,7 @@ krait release [--out DIR] [--target T] [--selfhost]
 - A missing `mod name;` file is `K0002`. Inline `mod name { ... }` modules are accepted, including a struct, enum, or function declared in the module. Two live named borrows of one place conflict with `K0402` when either is mutable, and an assignment to a borrowed place is `K0403`. Temporary borrows check those loans and do not create new ones.
 - The unit type `()` is accepted on function returns, parameters, and `let` bindings. A unit `main` runs and returns 0.
 - Identical string literals share one object, so `"a" == "a"` and `"a" != "a"` match the host. `==` and `!=` on `str` compare those object pointers.
+- A reference to an array literal, or to another by-value array temporary, materializes that array for the enclosing block, so `first(&[4])` and `first(&[buf_new()])` match the host.
 - `exec(path, args)` is the runtime call that runs `clang`. `args` is a `Buf` of NUL-separated arguments.
 - The positional form `<in.kr> <out.c>` still writes C, so earlier invocations keep working.
 
