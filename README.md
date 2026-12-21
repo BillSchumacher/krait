@@ -82,10 +82,13 @@ Build the stage-6 compiler, then let it compile and link a program:
 
 ```bash
 krait build selfhost/krait.kr --unproved --static -o /tmp/kraitc
-/tmp/kraitc --target linux-amd64 --static --runtime target/debug/libkrait_runtime.a -o /tmp/add examples/add.kr /tmp/add.c
+/tmp/kraitc check examples/add.kr
+/tmp/kraitc build examples/add.kr --target linux-amd64 --static --runtime target/debug/libkrait_runtime.a --emit-c /tmp/add.c -o /tmp/add
+/tmp/kraitc test examples/add.kr --runtime target/debug/libkrait_runtime.a -o /tmp/add
+/tmp/kraitc axioms examples/add.kr
 ```
 
-The driver is `selfhost/krait.kr [--target T] [--static|--dynamic] [--unproved] [--runtime LIB] [-o BIN] <in.kr> <out.c>`. It always writes `<out.c>`. `-o` links that file with `clang`. `--runtime` is `libkrait_runtime.a`. `--target` accepts the same Go-style aliases and triples as the host, and any other value is passed through to `clang`. `--static` adds `-static -fuse-ld=lld`. `--dynamic` keeps a shared libc. `--unproved` is accepted and does not change this C backend.
+`selfhost/krait.kr` speaks the host commands: `krait check`, `krait build`, `krait test`, and `krait axioms`. `check` prints `ok: <file>` or `K0201 <file>:<line>: <message>`. `build` prints `built <path>` or `K0201: <message>`. `test` prints `test ok: <file>`. `axioms` prints the JSON manifest. `--json` on `check` prints the same diagnostic object as the host. `--runtime` is `libkrait_runtime.a`. `--target` accepts the same Go-style aliases and triples as the host, and any other value is passed through to `clang`. `--static` adds `-static -fuse-ld=lld`. `--dynamic` keeps a shared libc. `--emit-c` writes the C file used for the fixed-point compare. `--unproved` is accepted and does not change this C backend. The older `<in.kr> <out.c>` form still compiles.
 
 From a release tarball:
 

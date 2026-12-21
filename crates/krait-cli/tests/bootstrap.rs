@@ -31,6 +31,10 @@ fn selfcompile_script_uses_krait_without_cargo() {
         text.contains("--static") && text.contains("--runtime"),
         "selfcompile.sh must pass link flags to the driver"
     );
+    assert!(
+        text.contains(" build ") && text.contains(" check "),
+        "selfcompile.sh must use the host check and build commands"
+    );
 }
 
 #[test]

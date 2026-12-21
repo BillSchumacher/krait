@@ -58,7 +58,7 @@ fn expr_has_host_io(expr: &HirExpr) -> bool {
         HirExprKind::Call { name, args } => {
             matches!(
                 name.as_str(),
-                "print_i32" | "print_str" | "read_file" | "write_file" | "exec"
+                "print_i32" | "print_str" | "eprint_str" | "file_ok" | "read_file" | "write_file" | "exec"
             ) || args.iter().any(expr_has_host_io)
         }
         HirExprKind::Binary { lhs, rhs, .. } => expr_has_host_io(lhs) || expr_has_host_io(rhs),

@@ -1,0 +1,351 @@
+// Host commands for the self-hosted compiler: check, build, test, axioms.
+mod cc;
+mod cx;
+mod diag;
+mod emit;
+mod link;
+mod util;
+use cx::cc_new;
+use cx::Cc;
+use util::emit_byte;
+use util::emit_str;
+use util::emit_usize;
+
+struct Job {
+    path: str,
+    outc: str,
+    binp: str,
+    target: str,
+    runtime: str,
+    static_link: i32,
+    json: i32,
+    bad: i32,
+    bad_opt: str,
+}
+
+fn run() -> i32 {
+    if arg_count() < 2 {
+        eprint_line("usage: krait <check|build|test|axioms|release> <file.kr> [options]");
+        return 2;
+    }
+    let a: str = arg(1);
+    if str_eq(a, "check") { return cmd_check(); }
+    if str_eq(a, "build") { return cmd_build(); }
+    if str_eq(a, "test") { return cmd_test(); }
+    if str_eq(a, "axioms") { return cmd_axioms(); }
+    if is_legacy(a) { return legacy(); }
+    eprint_tick("unknown command `", a);
+    2
+}
+
+fn cmd_check() -> i32 {
+    let job: Job = parse_from(2);
+    if job.bad != 0 {
+        eprint_tick("unknown option `", job.bad_opt);
+        return 2;
+    }
+    let ready: i32 = require_file(job.path);
+    if ready != 0 { return ready; }
+    let mut c: Cc = cc_new();
+    let err: i32 = cc::compile_path(&mut c, job.path);
+    if job.json == 1 {
+        if err != 0 { print_str(diag::json_diag(&c)); }
+        else { print_line("[]"); }
+    } else if err != 0 {
+        eprint_str(diag::check_line(&c));
+    } else {
+        print_pref("ok: ", job.path);
+    }
+    if err != 0 { 1 } else { 0 }
+}
+
+fn cmd_build() -> i32 {
+    let job: Job = parse_from(2);
+    if job.bad != 0 {
+        eprint_tick("unknown option `", job.bad_opt);
+        return 2;
+    }
+    let ready: i32 = require_file(job.path);
+    if ready != 0 { return ready; }
+    let mut c: Cc = cc_new();
+    let err: i32 = cc::compile_path(&mut c, job.path);
+    if err != 0 {
+        eprint_str(diag::build_line(&c));
+        return 1;
+    }
+    let linked: i32 = emit_and_link(&mut c, &job);
+    if linked == 2 { return 1; }
+    if linked == 0 { return 0; }
+    if str_len(job.binp) == 0 { print_pref("built ", "a.out"); }
+    else { print_pref("built ", job.binp); }
+    0
+}
+
+fn cmd_test() -> i32 {
+    let job: Job = parse_from(2);
+    if job.bad != 0 {
+        eprint_tick("unknown option `", job.bad_opt);
+        return 2;
+    }
+    let ready: i32 = require_file(job.path);
+    if ready != 0 { return ready; }
+    let mut c: Cc = cc_new();
+    let err: i32 = cc::compile_path(&mut c, job.path);
+    if err != 0 {
+        eprint_line("test build failed");
+        return 1;
+    }
+    let bin: str = if str_len(job.binp) == 0 { "a.out" } else { job.binp };
+    let cpath: str = with_dot_c(bin);
+    if write_file(cpath, emit::finish(&mut c)) != 0 {
+        eprint_line("test build failed");
+        return 1;
+    }
+    if link::link_c(cpath, bin, job.target, job.static_link, job.runtime) != 0 {
+        eprint_line("test build failed");
+        return 1;
+    }
+    let args: Buf = buf_new();
+    let status: i32 = exec(bin, &args);
+    if status == 0 {
+        print_pref("test ok: ", job.path);
+        return 0;
+    }
+    eprint_status(status);
+    1
+}
+
+fn cmd_axioms() -> i32 {
+    let job: Job = parse_from(2);
+    if job.bad != 0 {
+        eprint_tick("unknown option `", job.bad_opt);
+        return 2;
+    }
+    let ready: i32 = require_file(job.path);
+    if ready != 0 { return ready; }
+    print_str(diag::axioms_json(job.path));
+    0
+}
+
+fn emit_and_link(c: &mut Cc, job: &Job) -> i32 {
+    let mut bin: str = job.binp;
+    let mut cpath: str = job.outc;
+    if str_len(bin) == 0 && str_len(cpath) == 0 {
+        bin = "a.out";
+    }
+    if str_len(bin) > 0 && str_len(cpath) == 0 {
+        cpath = with_dot_c(bin);
+    }
+    if str_len(cpath) > 0 {
+        if write_file(cpath, emit::finish(c)) != 0 { return 2; }
+    }
+    if str_len(bin) == 0 { return 0; }
+    if link::link_c(cpath, bin, job.target, job.static_link, job.runtime) != 0 {
+        return 2;
+    }
+    1
+}
+
+fn legacy() -> i32 {
+    let mut i: usize = 1;
+    let mut path: str = "";
+    let mut outp: str = "";
+    let mut binp: str = "";
+    let mut target: str = "";
+    let mut runtime: str = "";
+    let mut seen_in: i32 = 0;
+    let mut static_link: i32 = 1;
+    while i < arg_count() {
+        let a: str = arg(i);
+        if str_eq(a, "--static") {
+            static_link = 1;
+            i = i + 1;
+        } else if str_eq(a, "--dynamic") {
+            static_link = 0;
+            i = i + 1;
+        } else if str_eq(a, "--unproved") {
+            i = i + 1;
+        } else if str_eq(a, "--target") {
+            i = i + 1;
+            if i >= arg_count() { return 1; }
+            target = arg(i);
+            i = i + 1;
+        } else if str_eq(a, "--runtime") {
+            i = i + 1;
+            if i >= arg_count() { return 1; }
+            runtime = arg(i);
+            i = i + 1;
+        } else if str_eq(a, "-o") {
+            i = i + 1;
+            if i >= arg_count() { return 1; }
+            binp = arg(i);
+            i = i + 1;
+        } else if seen_in == 0 {
+            path = a;
+            seen_in = 1;
+            i = i + 1;
+        } else {
+            outp = a;
+            i = i + 1;
+        }
+    }
+    if seen_in == 0 || str_len(outp) == 0 { return 1; }
+    let mut c: Cc = cc_new();
+    if cc::compile_path(&mut c, path) != 0 { return 1; }
+    if write_file(outp, emit::finish(&mut c)) != 0 { return 1; }
+    if str_len(binp) == 0 { return 0; }
+    link::link_c(outp, binp, target, static_link, runtime)
+}
+
+fn parse_from(from: usize) -> Job {
+    let mut job: Job = blank_job();
+    let mut i: usize = from;
+    while i < arg_count() {
+        let a: str = arg(i);
+        if str_eq(a, "--static") { job.static_link = 1; i = i + 1; }
+        else if str_eq(a, "--dynamic") { job.static_link = 0; i = i + 1; }
+        else if str_eq(a, "--json") { job.json = 1; i = i + 1; }
+        else if is_skip(a) { i = i + 1; }
+        else if is_valued(a) {
+            i = take_opt(&mut job, a, i);
+            if job.bad != 0 { return job; }
+        } else if str_len(a) > 0 && str_byte(a, 0) == 45 {
+            job.bad = 2;
+            job.bad_opt = a;
+            return job;
+        } else {
+            job.path = a;
+            i = i + 1;
+        }
+    }
+    job
+}
+
+fn take_opt(job: &mut Job, a: str, i: usize) -> usize {
+    let n: usize = i + 1;
+    if n >= arg_count() {
+        job.bad = 2;
+        job.bad_opt = a;
+        return n;
+    }
+    let v: str = arg(n);
+    if str_eq(a, "--target") { job.target = v; }
+    else if str_eq(a, "--runtime") { job.runtime = v; }
+    else if str_eq(a, "-o") { job.binp = v; }
+    else if str_eq(a, "--emit-c") { job.outc = v; }
+    n + 1
+}
+
+fn blank_job() -> Job {
+    Job {
+        path: "",
+        outc: "",
+        binp: "",
+        target: "",
+        runtime: "",
+        static_link: 1,
+        json: 0,
+        bad: 0,
+        bad_opt: "",
+    }
+}
+
+fn is_skip(a: str) -> bool {
+    str_eq(a, "--unproved") || str_eq(a, "--debug") || str_eq(a, "--release") || str_eq(a, "--emit-llvm")
+}
+
+fn is_valued(a: str) -> bool {
+    str_eq(a, "--target") || str_eq(a, "--runtime") || str_eq(a, "-o") || str_eq(a, "--emit-c") || str_eq(a, "--solver") || str_eq(a, "--crate-type") || str_eq(a, "--cache-dir")
+}
+
+fn require_file(path: str) -> i32 {
+    if str_len(path) == 0 {
+        eprint_line("missing .kr file");
+        return 2;
+    }
+    if file_ok(path) == 0 {
+        eprint_cannot(path);
+        return 1;
+    }
+    0
+}
+
+fn is_legacy(a: str) -> bool {
+    let n: usize = str_len(a);
+    if n == 0 { return false; }
+    if str_byte(a, 0) == 45 { return true; }
+    let mut i: usize = 0;
+    while i < n {
+        if str_byte(a, i) == 47 { return true; }
+        i = i + 1;
+    }
+    if n >= 3 && str_byte(a, n - 3) == 46 && str_byte(a, n - 2) == 107 && str_byte(a, n - 1) == 114 {
+        return true;
+    }
+    false
+}
+
+fn with_dot_c(bin: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, bin);
+    emit_str(&mut b, ".c");
+    buf_str(&b)
+}
+
+fn print_pref(pref: str, path: str) {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, pref);
+    emit_str(&mut b, path);
+    emit_byte(&mut b, 10);
+    print_str(buf_str(&b));
+}
+
+fn print_line(s: str) {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, s);
+    emit_byte(&mut b, 10);
+    print_str(buf_str(&b));
+}
+
+fn eprint_line(s: str) {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, s);
+    emit_byte(&mut b, 10);
+    eprint_str(buf_str(&b));
+}
+
+fn eprint_tick(pref: str, name: str) {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, pref);
+    emit_str(&mut b, name);
+    emit_str(&mut b, "`");
+    emit_byte(&mut b, 10);
+    eprint_str(buf_str(&b));
+}
+
+fn eprint_cannot(path: str) {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "cannot read ");
+    emit_str(&mut b, path);
+    emit_str(&mut b, ": No such file or directory (os error 2)");
+    emit_byte(&mut b, 10);
+    eprint_str(buf_str(&b));
+}
+
+fn eprint_status(status: i32) {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "test failed: exit status: ");
+    emit_usize(&mut b, status as usize);
+    emit_byte(&mut b, 10);
+    eprint_str(buf_str(&b));
+}
+
+fn str_eq(a: str, b: str) -> bool {
+    if str_len(a) != str_len(b) { return false; }
+    let mut i: usize = 0;
+    while i < str_len(a) {
+        if str_byte(a, i) != str_byte(b, i) { return false; }
+        i = i + 1;
+    }
+    true
+}

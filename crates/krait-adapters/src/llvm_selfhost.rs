@@ -12,6 +12,8 @@ pub fn decls() -> String {
     s.push_str("declare i32 @krait_write_file(ptr, ptr)\n");
     s.push_str("declare void @krait_print_i32(i32)\n");
     s.push_str("declare void @krait_print_str(ptr)\n");
+    s.push_str("declare void @krait_eprint_str(ptr)\n");
+    s.push_str("declare i32 @krait_file_ok(ptr)\n");
     s.push_str("declare ptr @krait_buf_new()\n");
     s.push_str("declare void @krait_buf_push(ptr, i8)\n");
     s.push_str("declare i64 @krait_buf_len(ptr)\n");
@@ -44,6 +46,8 @@ pub fn runtime_name(name: &str) -> Option<&'static str> {
         "write_file" => "krait_write_file",
         "print_i32" => "krait_print_i32",
         "print_str" => "krait_print_str",
+        "eprint_str" => "krait_eprint_str",
+        "file_ok" => "krait_file_ok",
         "buf_new" => "krait_buf_new",
         "buf_push" => "krait_buf_push",
         "buf_len" => "krait_buf_len",
@@ -61,8 +65,8 @@ pub fn runtime_ret(name: &str) -> Option<&'static str> {
         "str_len" | "buf_len" | "arg_count" => "i64",
         "str_byte" | "buf_byte" => "i8",
         "read_file" | "buf_new" | "buf_str" | "arg" => "ptr",
-        "write_file" | "exec" => "i32",
-        "print_i32" | "print_str" | "buf_push" => "void",
+        "write_file" | "exec" | "file_ok" => "i32",
+        "print_i32" | "print_str" | "eprint_str" | "buf_push" => "void",
         _ => return None,
     })
 }
@@ -236,6 +240,10 @@ mod tests {
         assert_eq!(runtime_ret("arg"), Some("ptr"));
         assert_eq!(runtime_name("exec"), Some("krait_exec"));
         assert_eq!(runtime_ret("exec"), Some("i32"));
+        assert_eq!(runtime_name("eprint_str"), Some("krait_eprint_str"));
+        assert_eq!(runtime_ret("eprint_str"), Some("void"));
+        assert_eq!(runtime_name("file_ok"), Some("krait_file_ok"));
+        assert_eq!(runtime_ret("file_ok"), Some("i32"));
         assert_eq!(fn_sym("main", "bin"), "krait_user_main");
         assert!(emit_c_main().contains("krait_args_init"));
     }

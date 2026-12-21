@@ -1,5 +1,6 @@
 // Check and emit C for the self-host subset.
 mod cx;
+mod diag;
 mod emit_ty;
 mod lex;
 mod tab;
@@ -46,7 +47,7 @@ use util::sibling_path;
 fn fail(c: &mut Cc) { c.tab.err = 1; }
 
 fn check(c: &mut Cc, a: Ty, b: Ty) {
-    if ty_compat(a, b) == false { fail(c); }
+    if ty_compat(a, b) == false { diag::note_mismatch(c, a, b); }
 }
 
 fn emit_preamble(c: &mut Cc) { emit_ty::emit_preamble(c); }
@@ -242,6 +243,8 @@ fn emit_builtin_name(c: &mut Cc, name: usize) {
     else if tab::name_eq_lit(&c.tab, name, "write_file") { emit_str(&mut c.out, "krait_write_file"); }
     else if tab::name_eq_lit(&c.tab, name, "print_i32") { emit_str(&mut c.out, "krait_print_i32"); }
     else if tab::name_eq_lit(&c.tab, name, "print_str") { emit_str(&mut c.out, "krait_print_str"); }
+    else if tab::name_eq_lit(&c.tab, name, "eprint_str") { emit_str(&mut c.out, "krait_eprint_str"); }
+    else if tab::name_eq_lit(&c.tab, name, "file_ok") { emit_str(&mut c.out, "krait_file_ok"); }
     else if tab::name_eq_lit(&c.tab, name, "buf_new") { emit_str(&mut c.out, "krait_buf_new"); }
     else if tab::name_eq_lit(&c.tab, name, "buf_push") { emit_str(&mut c.out, "krait_buf_push"); }
     else if tab::name_eq_lit(&c.tab, name, "buf_len") { emit_str(&mut c.out, "krait_buf_len"); }
@@ -498,6 +501,7 @@ fn emit_block_assign(c: &mut Cc, id: i32) -> Ty {
 }
 
 fn emit_let(c: &mut Cc) {
+    let let_at: usize = c.i;
     expect(c, lex::kind_let());
     let _ = eat(c, lex::kind_mut());
     let i: usize = c.i;
@@ -512,7 +516,14 @@ fn emit_let(c: &mut Cc) {
     expect(c, lex::kind_semi());
     let piece: str = buf_str(&c.out);
     c.out = save;
-    if annot.kind != 0 { check(c, annot, init); }
+    if annot.kind != 0 {
+        c.tab.diag_let = 1;
+        c.tab.diag_at = let_at;
+        c.tab.diag_at_set = 1;
+        check(c, annot, init);
+        c.tab.diag_let = 0;
+        c.tab.diag_at_set = 0;
+    }
     let ty: Ty = if annot.kind != 0 { annot } else { init };
     emit_ty(c, ty);
     emit_str(&mut c.out, " ");
@@ -594,6 +605,7 @@ fn emit_fn(c: &mut Cc) {
     let i: usize = c.i;
     expect(c, lex::kind_ident());
     let raw: usize = intern_tok(c, i);
+    c.cur_name = cx::buf_name(c, raw);
     let name: usize = qualify(c, raw);
     let fid: usize = lookup_fn(&c.tab, name);
     clear_locals(&mut c.tab);

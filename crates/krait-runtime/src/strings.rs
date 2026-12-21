@@ -67,12 +67,36 @@ pub extern "C" fn krait_print_i32(n: i32) {
 
 #[no_mangle]
 pub extern "C" fn krait_print_str(ptr: *const u8) {
+    write_stdio(ptr, true);
+}
+
+#[no_mangle]
+pub extern "C" fn krait_eprint_str(ptr: *const u8) {
+    write_stdio(ptr, false);
+}
+
+fn write_stdio(ptr: *const u8, stdout: bool) {
     let bytes = unsafe { str_bytes(ptr) };
-    let mut out = std::io::stdout();
-    let _ = std::io::Write::write_all(&mut out, bytes);
-    // C `main` does not run Rust's stdout shutdown flush, and this builtin
-    // does not append a newline, so an unflushed print would otherwise vanish.
-    let _ = std::io::Write::flush(&mut out);
+    // C `main` does not flush Rust stdio, and these builtins do not add a newline.
+    if stdout {
+        let mut out = std::io::stdout();
+        let _ = std::io::Write::write_all(&mut out, bytes);
+        let _ = std::io::Write::flush(&mut out);
+    } else {
+        let mut out = std::io::stderr();
+        let _ = std::io::Write::write_all(&mut out, bytes);
+        let _ = std::io::Write::flush(&mut out);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn krait_file_ok(path: *const u8) -> i32 {
+    let name = unsafe { std::str::from_utf8(str_bytes(path)).unwrap_or("") };
+    if std::fs::File::open(name).is_ok() {
+        1
+    } else {
+        0
+    }
 }
 
 #[cfg(test)]
@@ -100,6 +124,17 @@ mod tests {
         unsafe {
             assert_eq!(str_bytes(got), b"hello");
         }
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn file_ok_accepts_a_readable_path_and_rejects_a_missing_one() {
+        let path = std::env::temp_dir().join(format!("krait-file-ok-{}.txt", std::process::id()));
+        std::fs::write(&path, b"x").unwrap();
+        let yes = pack_str(path.to_string_lossy().as_bytes());
+        let no = pack_str(b"/tmp/krait-no-such-file-ok");
+        assert_eq!(krait_file_ok(yes), 1);
+        assert_eq!(krait_file_ok(no), 0);
         let _ = std::fs::remove_file(path);
     }
 }

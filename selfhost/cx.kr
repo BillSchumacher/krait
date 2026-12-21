@@ -40,6 +40,9 @@ struct Cc {
     last_is_fn: i32,
     want_ret: i32,
     tmpn: i32,
+    cur_name: str,
+    diag_file: str,
+    diag_fn: str,
 }
 
 fn peek(c: &Cc) -> u8 {
@@ -219,5 +222,8 @@ fn cc_new() -> Cc {
         last_is_fn: 0,
         want_ret: 0,
         tmpn: 0,
+        cur_name: "",
+        diag_file: "",
+        diag_fn: "",
     }
 }

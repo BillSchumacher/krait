@@ -1,0 +1,227 @@
+// Host-shaped diagnostics for the self-hosted compiler.
+mod cx;
+mod tab;
+mod util;
+use cx::Cc;
+use cx::buf_name;
+use cx::tok_start;
+use tab::Ty;
+use util::emit_byte;
+use util::emit_str;
+use util::emit_usize;
+use util::read_u32;
+
+fn note_mismatch(c: &mut Cc, a: Ty, b: Ty) {
+    c.tab.err = 1;
+    if c.tab.diag_set != 0 {
+        return;
+    }
+    c.tab.diag_set = 1;
+    c.diag_file = c.path;
+    c.diag_fn = c.cur_name;
+    place(c);
+    fill_msg(c, a, b);
+}
+
+fn place(c: &mut Cc) {
+    let n: usize = buf_len(&c.starts) / 4;
+    if n == 0 {
+        c.tab.diag_line = 1;
+        c.tab.diag_col = 1;
+        return;
+    }
+    let mut tok: usize = c.i;
+    if c.tab.diag_at_set == 1 {
+        tok = c.tab.diag_at;
+    } else if tok > 0 {
+        tok = tok - 1;
+    }
+    if tok >= n {
+        tok = n - 1;
+    }
+    let pos: usize = tok_start(c, tok);
+    let mut line: usize = 1;
+    let mut col: usize = 1;
+    let mut i: usize = 0;
+    while i < pos && i < str_len(c.src) {
+        if str_byte(c.src, i) == 10 {
+            line = line + 1;
+            col = 1;
+        } else {
+            col = col + 1;
+        }
+        i = i + 1;
+    }
+    c.tab.diag_line = line;
+    c.tab.diag_col = col;
+}
+
+fn fill_msg(c: &mut Cc, a: Ty, b: Ty) {
+    let mut m: Buf = buf_new();
+    if c.tab.diag_let == 1 {
+        emit_str(&mut m, "let type mismatch: ");
+    } else {
+        emit_str(&mut m, "type mismatch: ");
+    }
+    push_ty(&mut m, c, a);
+    emit_str(&mut m, " vs ");
+    push_ty(&mut m, c, b);
+    c.tab.diag_msg = m;
+}
+
+fn push_ty(out: &mut Buf, c: &Cc, t: Ty) {
+    if t.is_ref == 1 {
+        emit_str(out, "&");
+        if t.is_mut == 1 {
+            emit_str(out, "mut ");
+        }
+    }
+    if t.kind == 1 { emit_str(out, "i32"); }
+    else if t.kind == 2 { emit_str(out, "bool"); }
+    else if t.kind == 3 { emit_str(out, "usize"); }
+    else if t.kind == 4 { emit_str(out, "u8"); }
+    else if t.kind == 5 { emit_str(out, "str"); }
+    else if t.kind == 6 { emit_str(out, "Buf"); }
+    else if t.kind == 7 { emit_str(out, "()"); }
+    else if t.kind == 8 { push_struct(out, c, t.sid as usize); }
+    else { emit_str(out, "<error>"); }
+}
+
+fn push_struct(out: &mut Buf, c: &Cc, sid: usize) {
+    if sid >= buf_len(&c.tab.st_fcnt) {
+        emit_str(out, "<error>");
+        return;
+    }
+    let id: usize = read_u32(&c.tab.st_name, sid);
+    emit_str(out, buf_name(c, id));
+}
+
+fn msg_of(c: &Cc) -> str {
+    if c.tab.diag_set == 0 {
+        return "type error";
+    }
+    buf_str(&c.tab.diag_msg)
+}
+
+fn file_of(c: &Cc) -> str {
+    if str_len(c.diag_file) > 0 {
+        return c.diag_file;
+    }
+    c.path
+}
+
+fn fn_of(c: &Cc) -> str {
+    if str_len(c.diag_fn) > 0 {
+        return c.diag_fn;
+    }
+    c.cur_name
+}
+
+fn check_line(c: &Cc) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "K0201 ");
+    emit_str(&mut b, file_of(c));
+    emit_str(&mut b, ":");
+    emit_usize(&mut b, c.tab.diag_line);
+    emit_str(&mut b, ": ");
+    emit_str(&mut b, msg_of(c));
+    nl(&mut b);
+    buf_str(&b)
+}
+
+fn build_line(c: &Cc) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "K0201: ");
+    emit_str(&mut b, msg_of(c));
+    nl(&mut b);
+    buf_str(&b)
+}
+
+fn axioms_json(path: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "{");
+    nl(&mut b);
+    field_str(&mut b, 2, "artifact", path, 1);
+    field_raw(&mut b, 2, "axioms", "[]", 0);
+    emit_str(&mut b, "}");
+    nl(&mut b);
+    buf_str(&b)
+}
+
+fn json_diag(c: &Cc) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "[");
+    nl(&mut b);
+    spaces(&mut b, 2);
+    emit_str(&mut b, "{");
+    nl(&mut b);
+    field_str(&mut b, 4, "code", "K0201", 1);
+    field_str(&mut b, 4, "kind", "error", 1);
+    field_str(&mut b, 4, "status", "error", 1);
+    field_str(&mut b, 4, "function", fn_of(c), 1);
+    spaces(&mut b, 4);
+    q(&mut b, "span");
+    emit_str(&mut b, ": {");
+    nl(&mut b);
+    field_str(&mut b, 6, "file", file_of(c), 1);
+    field_num(&mut b, 6, "line", c.tab.diag_line, 1);
+    field_num(&mut b, 6, "col", c.tab.diag_col, 0);
+    spaces(&mut b, 4);
+    emit_str(&mut b, "},");
+    nl(&mut b);
+    field_str(&mut b, 4, "obligation", "", 1);
+    field_raw(&mut b, 4, "assumptions", "[]", 1);
+    field_raw(&mut b, 4, "counterexample", "{}", 1);
+    field_raw(&mut b, 4, "suggested_fixes", "[]", 1);
+    field_raw(&mut b, 4, "trust", "[]", 1);
+    field_str(&mut b, 4, "message", msg_of(c), 0);
+    spaces(&mut b, 2);
+    emit_str(&mut b, "}");
+    nl(&mut b);
+    emit_str(&mut b, "]");
+    nl(&mut b);
+    buf_str(&b)
+}
+
+fn nl(b: &mut Buf) { emit_byte(b, 10); }
+
+fn q(b: &mut Buf, s: str) {
+    emit_byte(b, 34);
+    emit_str(b, s);
+    emit_byte(b, 34);
+}
+
+fn spaces(b: &mut Buf, n: usize) {
+    let mut i: usize = 0;
+    while i < n {
+        emit_str(b, " ");
+        i = i + 1;
+    }
+}
+
+fn field_str(b: &mut Buf, pad: usize, key: str, val: str, comma: i32) {
+    spaces(b, pad);
+    q(b, key);
+    emit_str(b, ": ");
+    q(b, val);
+    if comma == 1 { emit_str(b, ","); }
+    nl(b);
+}
+
+fn field_num(b: &mut Buf, pad: usize, key: str, n: usize, comma: i32) {
+    spaces(b, pad);
+    q(b, key);
+    emit_str(b, ": ");
+    emit_usize(b, n);
+    if comma == 1 { emit_str(b, ","); }
+    nl(b);
+}
+
+fn field_raw(b: &mut Buf, pad: usize, key: str, raw: str, comma: i32) {
+    spaces(b, pad);
+    q(b, key);
+    emit_str(b, ": ");
+    emit_str(b, raw);
+    if comma == 1 { emit_str(b, ","); }
+    nl(b);
+}

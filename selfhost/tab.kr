@@ -65,6 +65,13 @@ struct Tab {
     al_to: Buf,
     loaded: Buf,
     err: i32,
+    diag_set: i32,
+    diag_let: i32,
+    diag_at_set: i32,
+    diag_at: usize,
+    diag_line: usize,
+    diag_col: usize,
+    diag_msg: Buf,
 }
 
 fn tab_new() -> Tab {
@@ -88,6 +95,13 @@ fn tab_new() -> Tab {
         al_to: buf_new(),
         loaded: buf_new(),
         err: 0,
+        diag_set: 0,
+        diag_let: 0,
+        diag_at_set: 0,
+        diag_at: 0,
+        diag_line: 1,
+        diag_col: 1,
+        diag_msg: buf_new(),
     }
 }
 
@@ -274,6 +288,8 @@ fn builtin_ret(t: &Tab, name: usize) -> Ty {
     if name_eq_lit(t, name, "write_file") { return ty_i32(); }
     if name_eq_lit(t, name, "print_i32") { return ty_unit(); }
     if name_eq_lit(t, name, "print_str") { return ty_unit(); }
+    if name_eq_lit(t, name, "eprint_str") { return ty_unit(); }
+    if name_eq_lit(t, name, "file_ok") { return ty_i32(); }
     if name_eq_lit(t, name, "buf_new") { return ty_buf(); }
     if name_eq_lit(t, name, "buf_push") { return ty_unit(); }
     if name_eq_lit(t, name, "buf_len") { return ty_usize(); }
