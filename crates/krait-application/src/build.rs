@@ -1,6 +1,6 @@
 use crate::check::check_source;
 use crate::pipeline::compile_to_mir;
-use krait_domain::{Diagnostic, TargetTriple};
+use krait_domain::{Diagnostic, LinkMode, TargetTriple};
 use krait_ports::{BackendPort, CodegenOptions, CompileArtifact, OptLevel, SolverPort};
 use std::path::PathBuf;
 
@@ -14,6 +14,23 @@ pub struct BuildOptions {
     pub output: PathBuf,
     pub cache_dir: PathBuf,
     pub crate_type: String,
+    pub link: LinkMode,
+}
+
+impl Default for BuildOptions {
+    fn default() -> Self {
+        Self {
+            target: TargetTriple::host(),
+            proved: true,
+            release: false,
+            emit_llvm: false,
+            incremental: true,
+            output: PathBuf::from("a.out"),
+            cache_dir: PathBuf::from(".krait-cache"),
+            crate_type: "bin".into(),
+            link: LinkMode::Default,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -67,6 +84,7 @@ pub fn build_source(
         } else {
             opts.crate_type.clone()
         },
+        link: opts.link,
     };
     match backend.compile(&fe.mir, &cg) {
         Ok(artifact) => {

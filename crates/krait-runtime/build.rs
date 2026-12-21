@@ -21,7 +21,19 @@ mod cc_builder {
         pub fn compile(self, lib: &str) {
             let out = std::env::var("OUT_DIR").unwrap();
             let obj = format!("{out}/fault.o");
-            let status = std::process::Command::new("cc")
+            let compiler = std::env::var("CC").unwrap_or_else(|_| {
+                let target = std::env::var("TARGET").unwrap_or_default();
+                if target.contains("musl") && std::path::Path::new("/usr/bin/musl-gcc").exists() {
+                    "musl-gcc".into()
+                } else if target.starts_with("aarch64")
+                    && std::path::Path::new("/usr/bin/aarch64-linux-gnu-gcc").exists()
+                {
+                    "aarch64-linux-gnu-gcc".into()
+                } else {
+                    "cc".into()
+                }
+            });
+            let status = std::process::Command::new(compiler)
                 .args(["-c", "-fPIC", &self.file, "-o", &obj])
                 .status()
                 .expect("cc");

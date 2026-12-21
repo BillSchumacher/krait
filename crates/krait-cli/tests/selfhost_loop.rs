@@ -20,6 +20,7 @@ fn dummy(output: PathBuf) -> BuildOptions {
         output,
         cache_dir: PathBuf::from(format!("/tmp/krait-selfhost-loop-cache-{cache}")),
         crate_type: "bin".into(),
+        link: krait_domain::LinkMode::Default,
     }
 }
 

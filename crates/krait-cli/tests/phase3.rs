@@ -31,6 +31,7 @@ fn opts(output: PathBuf, release: bool, emit_llvm: bool) -> BuildOptions {
         output,
         cache_dir: PathBuf::from(format!("/tmp/krait-phase3-cache-{cache}")),
         crate_type: "bin".into(),
+        link: krait_domain::LinkMode::Default,
     }
 }
 

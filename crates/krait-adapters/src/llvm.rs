@@ -53,18 +53,21 @@ impl BackendPort for LlvmBackend {
             &ir,
             opts.target.as_str(),
             &format!("{:?}", opts.opt),
+            &format!("{:?}", opts.link),
             if opts.proved { "proved" } else { "unproved" },
         ]);
+        fs::create_dir_all(opts.cache_dir.join("obj")).map_err(ioe)?;
+        let obj_path = opts.cache_dir.join(format!("module-{key}.o"));
         let (obj, hit) = if opts.incremental {
             if let Some(p) = cache.lookup(&key) {
                 (p, true)
             } else {
-                let p = compile_object(&ir_path, opts)?;
+                let p = compile_object(&ir_path, opts, &obj_path)?;
                 let stored = cache.store(&key, &p).map_err(ioe)?;
                 (stored, false)
             }
         } else {
-            (compile_object(&ir_path, opts)?, false)
+            (compile_object(&ir_path, opts, &obj_path)?, false)
         };
         let bin = link_binary(&obj, opts)?;
         Ok(CompileArtifact {

@@ -58,6 +58,7 @@ fn dummy_opts(proved: bool) -> CodegenOptions {
         cache_dir: PathBuf::from("/tmp/krait-test-cache"),
         output: PathBuf::from("/tmp/krait-test.ll"),
         crate_type: "bin".into(),
+        link: krait_domain::LinkMode::Default,
     }
 }
 
@@ -116,6 +117,7 @@ fn llvm_ir_for_all_phase1_targets() {
             output: PathBuf::from(format!("/tmp/krait-{}.ll", target.as_str())),
             cache_dir: PathBuf::from("/tmp/krait-ir-cache"),
             crate_type: "bin".into(),
+            link: krait_domain::LinkMode::Default,
         };
         let report = build_source(&file, &src, &Z3Solver, &backend, &opts);
         assert!(report.ok, "{:?} {:?}", target, report.diagnostics);
@@ -145,6 +147,7 @@ fn proved_ir_elides_checks_unproved_keeps_them() {
             output: PathBuf::from("/tmp/krait-proved.ll"),
             cache_dir: PathBuf::from("/tmp/krait-p"),
             crate_type: "bin".into(),
+            link: krait_domain::LinkMode::Default,
         },
     );
     // Build proved IR by compiling with proved=true after using unproved path for failing file.
@@ -163,6 +166,7 @@ fn proved_ir_elides_checks_unproved_keeps_them() {
             output: PathBuf::from("/tmp/krait-at-proved.ll"),
             cache_dir: PathBuf::from("/tmp/krait-p2"),
             crate_type: "bin".into(),
+            link: krait_domain::LinkMode::Default,
         },
     );
     assert!(proved_ok.ok, "{:?}", proved_ok.diagnostics);
@@ -183,6 +187,7 @@ fn proved_ir_elides_checks_unproved_keeps_them() {
             output: PathBuf::from("/tmp/krait-at-unproved.ll"),
             cache_dir: PathBuf::from("/tmp/krait-u"),
             crate_type: "bin".into(),
+            link: krait_domain::LinkMode::Default,
         },
     );
     assert!(unproved.ok, "{:?}", unproved.diagnostics);
@@ -212,6 +217,7 @@ fn build_and_run_add_on_host() {
             output: out.clone(),
             cache_dir: PathBuf::from("/tmp/krait-add-cache"),
             crate_type: "bin".into(),
+            link: krait_domain::LinkMode::Default,
         },
     );
     assert!(report.ok, "{:?}", report.diagnostics);
@@ -243,6 +249,7 @@ fn aarch64_macos_llvm_ir_and_asm() {
             output: PathBuf::from("/tmp/krait-add-darwin.ll"),
             cache_dir: PathBuf::from("/tmp/krait-darwin-cache"),
             crate_type: "bin".into(),
+            link: krait_domain::LinkMode::Default,
         },
     );
     assert!(report.ok, "{:?}", report.diagnostics);
@@ -270,6 +277,7 @@ fn aarch64_linux_object_or_asm() {
             output: PathBuf::from("/tmp/krait-add-a64"),
             cache_dir: PathBuf::from("/tmp/krait-a64-cache"),
             crate_type: "bin".into(),
+            link: krait_domain::LinkMode::Default,
         },
     );
     assert!(report.ok, "{:?}", report.diagnostics);

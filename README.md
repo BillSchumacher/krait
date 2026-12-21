@@ -38,6 +38,8 @@ krait build examples/matmul_bf16.kr -o /tmp/matmul_bf16
 krait build examples/matmul_bf16.kr --unproved -o /tmp/matmul_bf16_debug
 krait build examples/add.kr --target aarch64-unknown-linux-gnu --emit-llvm
 krait build examples/add.kr --target aarch64-apple-darwin --emit-llvm
+krait build examples/add.kr --target linux-amd64 --static -o /tmp/add
+krait release --out dist --target linux-amd64 --selfhost
 krait test examples/add.kr
 krait axioms examples/matmul_bf16.kr
 krait build examples/dot_bf16.kr --crate-type cdylib -o /tmp/libkrait_dot_bf16.so
@@ -48,6 +50,8 @@ python3 python/tests/test_bf16_kernel.py
 - `krait build` emits a native binary. Proved builds elide verified bounds and overflow checks. `--unproved` and debug builds keep checked panics so safe code stays memory-safe.
 - `krait test` builds and runs a `.kr` file whose `main` returns `0` on success.
 - `krait axioms` prints the axiom manifest.
+- `krait build --target linux-amd64 --static` emits a self-contained static Linux binary. Go-style aliases (`linux-amd64`, `linux-arm64`, `darwin-arm64`) and musl triples are accepted.
+- `krait release` writes versioned archives and `SHA256SUMS` under `dist/`. See [docs/RETIRING_RUST.md](docs/RETIRING_RUST.md).
 
 NaN is allowed by default. Mark a function with `#[forbid_nan]` to require a proof that float operations do not produce NaN.
 

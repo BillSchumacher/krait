@@ -1,6 +1,6 @@
 //! Replaceable ports: solver, backend, filesystem, Tier 2 proof checker.
 
-use krait_domain::{AxiomManifest, Diagnostic, MirProgram, TargetTriple};
+use krait_domain::{AxiomManifest, Diagnostic, LinkMode, MirProgram, TargetTriple};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -52,6 +52,23 @@ pub struct CodegenOptions {
     pub cache_dir: PathBuf,
     pub output: PathBuf,
     pub crate_type: String,
+    pub link: LinkMode,
+}
+
+impl Default for CodegenOptions {
+    fn default() -> Self {
+        Self {
+            target: TargetTriple::host(),
+            opt: OptLevel::O0,
+            proved: true,
+            emit_llvm: false,
+            incremental: true,
+            cache_dir: PathBuf::from(".krait-cache"),
+            output: PathBuf::from("a.out"),
+            crate_type: "bin".into(),
+            link: LinkMode::Default,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

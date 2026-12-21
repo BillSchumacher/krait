@@ -1,3 +1,5 @@
+mod release;
+
 use krait_adapters::{Cvc5Solver, LlvmBackend, OsFileSystem, Z3Solver};
 use krait_application::{build_source, check_source, BuildOptions};
 use krait_domain::TargetTriple;
@@ -9,7 +11,7 @@ use std::process::{exit, Command};
 fn main() {
     let mut args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
-        eprintln!("usage: krait <check|build|test|axioms> <file.kr> [options]");
+        eprintln!("usage: krait <check|build|test|axioms|release> <file.kr> [options]");
         exit(2);
     }
     let cmd = args.remove(0);
@@ -18,6 +20,7 @@ fn main() {
         "build" => cmd_build(&args),
         "test" => cmd_test(&args),
         "axioms" => cmd_axioms(&args),
+        "release" => cmd_release(&args),
         other => {
             eprintln!("unknown command `{other}`");
             2
@@ -75,6 +78,7 @@ fn cmd_build(args: &[String]) -> i32 {
             output: opts.output.clone(),
             cache_dir: opts.cache_dir.clone(),
             crate_type: opts.crate_type.clone(),
+            link: opts.link,
         },
     );
     if !report.ok {
@@ -113,6 +117,7 @@ fn cmd_test(args: &[String]) -> i32 {
             output: out.clone(),
             cache_dir: opts.cache_dir.clone(),
             crate_type: "bin".into(),
+            link: krait_domain::LinkMode::Default,
         },
     );
     if !report.ok {
@@ -136,6 +141,10 @@ fn cmd_test(args: &[String]) -> i32 {
     }
 }
 
+fn cmd_release(args: &[String]) -> i32 {
+    release::cmd_release(args)
+}
+
 fn cmd_axioms(args: &[String]) -> i32 {
     let (file, opts) = parse_common(args);
     let src = read_file(&file);
@@ -156,6 +165,7 @@ struct CliOpts {
     output: PathBuf,
     cache_dir: PathBuf,
     crate_type: String,
+    link: krait_domain::LinkMode,
 }
 
 fn parse_common(args: &[String]) -> (String, CliOpts) {
@@ -171,6 +181,7 @@ fn parse_common(args: &[String]) -> (String, CliOpts) {
         output: PathBuf::from("a.out"),
         cache_dir: PathBuf::from(".krait-cache"),
         crate_type: "bin".into(),
+        link: krait_domain::LinkMode::Default,
     };
     let mut i = 0;
     while i < args.len() {
@@ -199,6 +210,13 @@ fn parse_common(args: &[String]) -> (String, CliOpts) {
                 i += 1;
                 opts.crate_type = args.get(i).cloned().unwrap_or_else(|| "bin".into());
             }
+            "--static" => opts.link = krait_domain::LinkMode::Static,
+            "--dynamic" => opts.link = krait_domain::LinkMode::Dynamic,
+            "--cache-dir" => {
+                i += 1;
+                opts.cache_dir =
+                    PathBuf::from(args.get(i).cloned().unwrap_or_else(|| ".krait-cache".into()));
+            }
             other if !other.starts_with('-') => file = Some(other.to_string()),
             other => {
                 eprintln!("unknown option `{other}`");
@@ -206,6 +224,14 @@ fn parse_common(args: &[String]) -> (String, CliOpts) {
             }
         }
         i += 1;
+    }
+    if opts.cache_dir == PathBuf::from(".krait-cache") {
+        let stem = opts
+            .output
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("out");
+        opts.cache_dir = PathBuf::from(format!(".krait-cache/{stem}"));
     }
     (file.expect("missing .kr file"), opts)
 }

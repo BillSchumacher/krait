@@ -1,4 +1,6 @@
-use krait_domain::TargetTriple;
+use crate::llvm_link::{
+    can_emit_executable, emit_unlinked_object, find_runtime_lib, link_executable, resolve_link_mode,
+};
 use krait_ports::{BackendError, CodegenOptions, OptLevel};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -36,8 +38,12 @@ define float @krait_fp8_to_f32(i8 %x) {
     .into()
 }
 
-pub fn compile_object(ir: &Path, opts: &CodegenOptions) -> Result<PathBuf, BackendError> {
-    let obj = opts.cache_dir.join("module.o");
+pub fn compile_object(
+    ir: &Path,
+    opts: &CodegenOptions,
+    obj: &Path,
+) -> Result<PathBuf, BackendError> {
+    let obj = obj.to_path_buf();
     let opt = match opts.opt {
         OptLevel::O0 => "-O0",
         OptLevel::O1 => "-O1",
@@ -46,7 +52,6 @@ pub fn compile_object(ir: &Path, opts: &CodegenOptions) -> Result<PathBuf, Backe
     let mut cmd = Command::new("clang");
     cmd.args([
         "-c",
-        "-fPIC",
         opt,
         "-target",
         opts.target.as_str(),
@@ -54,6 +59,9 @@ pub fn compile_object(ir: &Path, opts: &CodegenOptions) -> Result<PathBuf, Backe
         "-o",
         obj.to_str().unwrap(),
     ]);
+    if opts.crate_type == "cdylib" || opts.link == krait_domain::LinkMode::Dynamic {
+        cmd.arg("-fPIC");
+    }
     if opts.target.is_aarch64() {
         cmd.args(["-march=armv8-a+simd"]);
     } else {
@@ -77,14 +85,20 @@ pub fn compile_object(ir: &Path, opts: &CodegenOptions) -> Result<PathBuf, Backe
 }
 
 pub fn link_binary(obj: &Path, opts: &CodegenOptions) -> Result<PathBuf, BackendError> {
-    if opts.target != TargetTriple::host() {
-        return Ok(obj.to_path_buf());
+    if opts.crate_type == "cdylib" {
+        return link_cdylib(obj, opts);
     }
+    if !can_emit_executable(opts.target) {
+        return emit_unlinked_object(obj, &opts.output);
+    }
+    let static_link = resolve_link_mode(opts)?;
+    link_executable(obj, opts, static_link)
+}
+
+fn link_cdylib(obj: &Path, opts: &CodegenOptions) -> Result<PathBuf, BackendError> {
     let mut cmd = Command::new("clang");
     cmd.arg(obj.to_str().unwrap());
-    if opts.crate_type == "cdylib" {
-        cmd.args(["-shared", "-fPIC"]);
-    }
+    cmd.args(["-shared", "-fPIC"]);
     if let Some(rt) = find_runtime_lib() {
         cmd.arg(rt);
         cmd.args(["-lpthread", "-ldl", "-lm"]);
@@ -99,44 +113,6 @@ pub fn link_binary(obj: &Path, opts: &CodegenOptions) -> Result<PathBuf, Backend
         });
     }
     Ok(opts.output.clone())
-}
-
-fn find_runtime_lib() -> Option<String> {
-    if let Ok(p) = std::env::var("KRAIT_RUNTIME_LIB") {
-        if PathBuf::from(&p).exists() {
-            return Some(p);
-        }
-    }
-    let mut roots = vec![
-        PathBuf::from("target/debug"),
-        PathBuf::from("target/release"),
-        PathBuf::from("../../target/debug"),
-        PathBuf::from("../../target/release"),
-    ];
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            roots.push(dir.to_path_buf());
-            roots.push(dir.join(".."));
-            roots.push(dir.join("../.."));
-        }
-    }
-    for root in roots {
-        let direct = root.join("libkrait_runtime.a");
-        if direct.exists() {
-            return Some(direct.to_string_lossy().into_owned());
-        }
-        let deps = root.join("deps");
-        if let Ok(entries) = std::fs::read_dir(&deps).or_else(|_| std::fs::read_dir(&root)) {
-            for e in entries.flatten() {
-                let name = e.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with("libkrait_runtime") && name.ends_with(".a") {
-                    return Some(e.path().to_string_lossy().into_owned());
-                }
-            }
-        }
-    }
-    None
 }
 
 pub fn emit_asm(ir: &Path, opts: &CodegenOptions) -> Result<String, BackendError> {
