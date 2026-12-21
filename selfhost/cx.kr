@@ -1,0 +1,223 @@
+// Compiler cursor and shared token helpers.
+mod lex;
+mod tab;
+mod util;
+use lex::kind_eof;
+use tab::Tab;
+use tab::Ty;
+use tab::ty_i32;
+use tab::ty_err;
+use tab::ty_bool;
+use tab::ty_usize;
+use tab::ty_u8;
+use tab::ty_str;
+use tab::ty_buf;
+use tab::ty_struct;
+use tab::ty_ref;
+use tab::intern_bytes;
+use tab::intern_join;
+use tab::lookup_alias;
+use tab::lookup_fn;
+use tab::lookup_struct;
+use tab::name_eq_lit;
+use util::read_u32;
+
+struct Cc {
+    src: str,
+    kinds: Buf,
+    starts: Buf,
+    lens: Buf,
+    i: usize,
+    tab: Tab,
+    pre: Buf,
+    out: Buf,
+    ret: Ty,
+    prefix: usize,
+    no_struct: i32,
+    strn: i32,
+    path: str,
+    last_fn: usize,
+    last_is_fn: i32,
+    want_ret: i32,
+    tmpn: i32,
+}
+
+fn peek(c: &Cc) -> u8 {
+    if c.i >= buf_len(&c.kinds) {
+        kind_eof()
+    } else {
+        buf_byte(&c.kinds, c.i)
+    }
+}
+
+fn bump(c: &mut Cc) {
+    if peek(c) != kind_eof() {
+        c.i = c.i + 1;
+    }
+}
+
+fn eat(c: &mut Cc, kind: u8) -> bool {
+    if peek(c) == kind {
+        bump(c);
+        return true;
+    }
+    false
+}
+
+fn expect(c: &mut Cc, kind: u8) {
+    if eat(c, kind) == false {
+        c.tab.err = 1;
+    }
+}
+
+fn tok_start(c: &Cc, i: usize) -> usize {
+    read_u32(&c.starts, i)
+}
+
+fn tok_len(c: &Cc, i: usize) -> usize {
+    read_u32(&c.lens, i)
+}
+
+fn skip_braces(c: &mut Cc) {
+    if peek(c) != lex::kind_lbrace() {
+        return;
+    }
+    bump(c);
+    let mut depth: i32 = 1;
+    while depth > 0 && peek(c) != kind_eof() {
+        if peek(c) == lex::kind_lbrace() {
+            depth = depth + 1;
+        }
+        if peek(c) == lex::kind_rbrace() {
+            depth = depth - 1;
+        }
+        bump(c);
+    }
+}
+
+fn intern_tok(c: &mut Cc, i: usize) -> usize {
+    intern_bytes(&mut c.tab, c.src, tok_start(c, i), tok_len(c, i))
+}
+
+fn qualify(c: &mut Cc, name: usize) -> usize {
+    if c.prefix < 999999 {
+        let joined: usize = intern_join(&mut c.tab, c.prefix, name);
+        if lookup_fn(&c.tab, joined) < buf_len(&c.tab.fn_arity) {
+            return joined;
+        }
+        if lookup_struct(&c.tab, joined) < buf_len(&c.tab.st_fcnt) {
+            return joined;
+        }
+    }
+    let aliased: usize = lookup_alias(&c.tab, name);
+    if aliased != name {
+        return aliased;
+    }
+    if c.prefix < 999999 {
+        return intern_join(&mut c.tab, c.prefix, name);
+    }
+    name
+}
+
+fn parse_type(c: &mut Cc) -> Ty {
+    let mut is_ref: u8 = 0;
+    let mut is_mut: u8 = 0;
+    if eat(c, lex::kind_amp()) {
+        is_ref = 1;
+        if eat(c, lex::kind_mut()) {
+            is_mut = 1;
+        }
+    }
+    let i: usize = c.i;
+    expect(c, lex::kind_ident());
+    let id: usize = intern_tok(c, i);
+    let mut q: usize = qualify(c, id);
+    if eat(c, lex::kind_coloncolon()) {
+        let j: usize = c.i;
+        expect(c, lex::kind_ident());
+        q = intern_join(&mut c.tab, id, intern_tok(c, j));
+    }
+    let mut t: Ty = ty_err();
+    if name_eq_lit(&c.tab, id, "i32") { t = ty_i32(); }
+    if name_eq_lit(&c.tab, id, "bool") { t = ty_bool(); }
+    if name_eq_lit(&c.tab, id, "usize") { t = ty_usize(); }
+    if name_eq_lit(&c.tab, id, "u8") { t = ty_u8(); }
+    if name_eq_lit(&c.tab, id, "str") { t = ty_str(); }
+    if name_eq_lit(&c.tab, id, "Buf") { t = ty_buf(); }
+    let sid: usize = lookup_struct(&c.tab, q);
+    if sid < buf_len(&c.tab.st_fcnt) {
+        t = ty_struct(sid as u8);
+    }
+    if is_ref == 1 {
+        t = ty_ref(t, is_mut);
+    }
+    t
+}
+
+fn load_tokens(c: &mut Cc, path: str) {
+    c.path = path;
+    c.src = read_file(path);
+    let toks: lex::Tokens = lex::tokenize(c.src);
+    c.kinds = toks.kinds;
+    c.starts = toks.starts;
+    c.lens = toks.lens;
+    c.i = 0;
+}
+
+fn buf_name(c: &Cc, id: usize) -> str {
+    let off: usize = read_u32(&c.tab.noff, id);
+    let n: usize = read_u32(&c.tab.nlen, id);
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < n {
+        buf_push(&mut b, buf_byte(&c.tab.names, off + i));
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn collect_mod_names(c: &mut Cc, path: str) -> Buf {
+    load_tokens(c, path);
+    let mut names: Buf = buf_new();
+    while peek(c) != lex::kind_eof() {
+        if eat(c, lex::kind_mod()) {
+            let i: usize = c.i;
+            expect(c, lex::kind_ident());
+            util::push_u32(&mut names, intern_tok(c, i));
+            let _ = eat(c, lex::kind_semi());
+        } else {
+            bump(c);
+        }
+    }
+    names
+}
+
+fn set_prefix(c: &mut Cc, module: str) {
+    if str_len(module) == 0 {
+        c.prefix = 999999;
+    } else {
+        c.prefix = tab::intern_lit(&mut c.tab, module);
+    }
+}
+
+fn cc_new() -> Cc {
+    Cc {
+        src: "",
+        kinds: buf_new(),
+        starts: buf_new(),
+        lens: buf_new(),
+        i: 0,
+        tab: tab::tab_new(),
+        pre: buf_new(),
+        out: buf_new(),
+        ret: ty_i32(),
+        prefix: 999999,
+        no_struct: 0,
+        strn: 0,
+        path: "",
+        last_fn: 0,
+        last_is_fn: 0,
+        want_ret: 0,
+        tmpn: 0,
+    }
+}

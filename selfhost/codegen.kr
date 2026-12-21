@@ -1,0 +1,244 @@
+// Stage-4 codegen: emit C for examples/add.kr and write /tmp/krait-selfhost-add.c
+mod lex;
+use lex::Tokens;
+use lex::kind_eof;
+use lex::kind_ident;
+use lex::kind_int;
+use lex::kind_fn;
+use lex::kind_let;
+use lex::kind_if;
+use lex::kind_else;
+use lex::kind_return;
+use lex::kind_requires;
+use lex::kind_ensures;
+use lex::kind_lparen;
+use lex::kind_rparen;
+use lex::kind_lbrace;
+use lex::kind_rbrace;
+use lex::kind_comma;
+use lex::kind_semi;
+use lex::kind_colon;
+use lex::kind_arrow;
+use lex::kind_eq;
+use lex::kind_plus;
+use lex::kind_minus;
+use lex::kind_star;
+use lex::kind_slash;
+use lex::kind_eqeq;
+use lex::kind_ne;
+use lex::kind_lt;
+use lex::kind_le;
+use lex::kind_gt;
+use lex::kind_ge;
+use lex::kind_ampamp;
+use lex::kind_oror;
+use lex::kind_true;
+use lex::kind_false;
+use lex::kind_mut;
+use lex::tokenize;
+
+struct Gen {
+    src: str,
+    kinds: Buf,
+    starts: Buf,
+    lens: Buf,
+    i: usize,
+    out: Buf,
+}
+
+fn read_u32(buf: &Buf, i: usize) -> usize {
+    let b0: usize = buf_byte(buf, i * 4) as usize;
+    let b1: usize = buf_byte(buf, i * 4 + 1) as usize;
+    let b2: usize = buf_byte(buf, i * 4 + 2) as usize;
+    let b3: usize = buf_byte(buf, i * 4 + 3) as usize;
+    b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+fn peek(g: &Gen) -> u8 {
+    if g.i >= buf_len(&g.kinds) { kind_eof() } else { buf_byte(&g.kinds, g.i) }
+}
+
+fn bump(g: &mut Gen) {
+    if peek(g) != kind_eof() { g.i = g.i + 1; }
+}
+
+fn eat(g: &mut Gen, kind: u8) -> bool {
+    if peek(g) == kind { bump(g); true } else { false }
+}
+
+fn emit_byte(g: &mut Gen, b: u8) { buf_push(&mut g.out, b); }
+
+fn emit_nl(g: &mut Gen) { emit_byte(g, 10); }
+
+fn emit_str(g: &mut Gen, s: str) {
+    let n: usize = str_len(s);
+    let mut i: usize = 0;
+    while i < n {
+        emit_byte(g, str_byte(s, i));
+        i = i + 1;
+    }
+}
+
+fn emit_tok(g: &mut Gen, i: usize) {
+    let start: usize = read_u32(&g.starts, i);
+    let n: usize = read_u32(&g.lens, i);
+    let mut k: usize = 0;
+    while k < n {
+        emit_byte(g, str_byte(g.src, start + k));
+        k = k + 1;
+    }
+}
+
+fn tok_is(g: &Gen, i: usize, lit: str) -> bool {
+    let start: usize = read_u32(&g.starts, i);
+    let n: usize = read_u32(&g.lens, i);
+    if n != str_len(lit) { return false; }
+    let mut k: usize = 0;
+    while k < n {
+        if str_byte(g.src, start + k) != str_byte(lit, k) { return false; }
+        k = k + 1;
+    }
+    true
+}
+
+fn emit_type(g: &mut Gen) {
+    let i: usize = g.i;
+    bump(g);
+    if tok_is(g, i, "i32") || tok_is(g, i, "bool") { emit_str(g, "int"); }
+    else { emit_tok(g, i); }
+}
+
+fn skip_contract(g: &mut Gen) {
+    if peek(g) != kind_lbrace() { return; }
+    bump(g);
+    let mut depth: i32 = 1;
+    while depth > 0 && peek(g) != kind_eof() {
+        if peek(g) == kind_lbrace() { depth = depth + 1; }
+        if peek(g) == kind_rbrace() { depth = depth - 1; }
+        bump(g);
+    }
+}
+
+fn emit_expr(g: &mut Gen) {
+    let mut going: i32 = 1;
+    while going == 1 {
+        let k: u8 = peek(g);
+        if k == kind_eof() || k == kind_semi() || k == kind_rbrace() || k == kind_lbrace() || k == kind_eq() {
+            going = 0;
+        } else {
+            let i: usize = g.i;
+            bump(g);
+            if k == kind_true() { emit_str(g, "1"); }
+            else if k == kind_false() { emit_str(g, "0"); }
+            else { emit_tok(g, i); }
+            emit_str(g, " ");
+        }
+    }
+}
+
+fn emit_block(g: &mut Gen) {
+    bump(g);
+    emit_str(g, "{");
+    emit_nl(g);
+    while peek(g) != kind_rbrace() && peek(g) != kind_eof() {
+        if peek(g) == kind_let() {
+            bump(g);
+            let _ = eat(g, kind_mut());
+            emit_str(g, "int ");
+            emit_tok(g, g.i);
+            bump(g);
+            if eat(g, kind_colon()) { bump(g); }
+            emit_str(g, " = ");
+            let _ = eat(g, kind_eq());
+            emit_expr(g);
+            let _ = eat(g, kind_semi());
+            emit_str(g, ";");
+            emit_nl(g);
+        } else if eat(g, kind_return()) {
+            emit_str(g, "return ");
+            emit_expr(g);
+            let _ = eat(g, kind_semi());
+            emit_str(g, ";");
+            emit_nl(g);
+        } else if peek(g) == kind_if() {
+            bump(g);
+            emit_str(g, "if (");
+            emit_expr(g);
+            emit_str(g, ") ");
+            emit_block(g);
+            if eat(g, kind_else()) {
+                emit_str(g, " else ");
+                if peek(g) == kind_if() {
+                    emit_str(g, "if (");
+                    bump(g);
+                    emit_expr(g);
+                    emit_str(g, ") ");
+                    emit_block(g);
+                } else {
+                    emit_block(g);
+                }
+            }
+            emit_nl(g);
+        } else if peek(g) == kind_lbrace() {
+            emit_block(g);
+        } else {
+            let before: usize = g.i;
+            emit_str(g, "return ");
+            emit_expr(g);
+            let _ = eat(g, kind_semi());
+            emit_str(g, ";");
+            emit_nl(g);
+            if g.i == before { bump(g); }
+        }
+    }
+    bump(g);
+    emit_str(g, "}");
+    emit_nl(g);
+}
+
+fn emit_fn(g: &mut Gen) {
+    bump(g);
+    emit_str(g, "int ");
+    emit_tok(g, g.i);
+    bump(g);
+    bump(g);
+    emit_str(g, "(");
+    let mut first: i32 = 1;
+    while peek(g) != kind_rparen() && peek(g) != kind_eof() {
+        if first == 0 { emit_str(g, ", "); }
+        first = 0;
+        emit_str(g, "int ");
+        emit_tok(g, g.i);
+        bump(g);
+        bump(g);
+        bump(g);
+        let _ = eat(g, kind_comma());
+    }
+    bump(g);
+    emit_str(g, ") ");
+    if eat(g, kind_arrow()) { bump(g); }
+    if eat(g, kind_requires()) { skip_contract(g); }
+    if eat(g, kind_ensures()) { skip_contract(g); }
+    emit_block(g);
+}
+
+fn main() -> i32 {
+    let src: str = read_file("examples/add.kr");
+    let toks: Tokens = tokenize(src);
+    let mut g: Gen = Gen {
+        src: src,
+        kinds: toks.kinds,
+        starts: toks.starts,
+        lens: toks.lens,
+        i: 0,
+        out: buf_new(),
+    };
+    emit_str(&mut g, "#include <stdio.h>");
+    emit_nl(&mut g);
+    while peek(&g) != kind_eof() {
+        if peek(&g) == kind_fn() { emit_fn(&mut g); }
+        else { bump(&mut g); }
+    }
+    let c: str = buf_str(&g.out);
+    write_file("/tmp/krait-selfhost-add.c", c)
+}
