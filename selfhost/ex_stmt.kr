@@ -46,6 +46,7 @@ use tab::field_ty;
 use tab::builtin_ret;
 use tab::is_builtin;
 use util::read_u32;
+use util::push_u32;
 use util::emit_str;
 use util::emit_nl;
 use util::emit_byte;
@@ -154,11 +155,17 @@ fn emit_block_assign(c: &mut Cc, id: i32) -> Ty {
             check(c, emit_expr(c), ty_bool());
             c.no_struct = 0;
             emit_str(&mut c.out, ") ");
+            let saved_inv_a: usize = c.inv_a;
+            let saved_inv_b: usize = c.inv_b;
+            take_invariant(c);
             range::drop_loop_writes(c);
             let kept: usize = range::bound_len(c);
             range::apply_while(c);
+            range::apply_inv(c);
             let _ = emit_block(c);
             range::keep_bounds(c, kept);
+            c.inv_a = saved_inv_a;
+            c.inv_b = saved_inv_b;
             tail = ty_unit();
         } else if eat(c, lex::kind_for()) {
             emit_for(c);
@@ -202,6 +209,49 @@ fn emit_block_assign(c: &mut Cc, id: i32) -> Ty {
     emit_str(&mut c.out, "}");
     tail
 }
+fn take_invariant(c: &mut Cc) {
+    c.inv_a = 0;
+    c.inv_b = 0;
+    if eat(c, lex::kind_invariant()) == false { return; }
+    expect(c, lex::kind_lbrace());
+    c.inv_a = c.i;
+    let save: Buf = c.out;
+    let kept: usize = range::bound_len(c);
+    let mut names: Buf = buf_new();
+    let mut los: Buf = buf_new();
+    let mut his: Buf = buf_new();
+    let mut has: Buf = buf_new();
+    let mut bi: usize = 0;
+    while bi < kept {
+        push_u32(&mut names, read_u32(&c.b_name, bi));
+        push_u32(&mut los, read_u32(&c.b_lo, bi));
+        push_u32(&mut his, read_u32(&c.b_hi, bi));
+        buf_push(&mut has, buf_byte(&c.b_has, bi));
+        bi = bi + 1;
+    }
+    let known: i32 = c.rng_known;
+    let lo: i32 = c.rng_lo;
+    let hi: i32 = c.rng_hi;
+    let hi_set: i32 = c.rng_hi_set;
+    let lt_set: i32 = c.rng_lt_set;
+    let lt: usize = c.rng_lt;
+    c.out = buf_new();
+    check(c, emit_expr(c), ty_bool());
+    c.out = save;
+    c.b_name = names;
+    c.b_lo = los;
+    c.b_hi = his;
+    c.b_has = has;
+    c.rng_known = known;
+    c.rng_lo = lo;
+    c.rng_hi = hi;
+    c.rng_hi_set = hi_set;
+    c.rng_lt_set = lt_set;
+    c.rng_lt = lt;
+    c.inv_b = c.i;
+    expect(c, lex::kind_rbrace());
+}
+
 fn emit_let(c: &mut Cc) {
     let let_at: usize = c.i;
     expect(c, lex::kind_let());
@@ -286,13 +336,19 @@ fn emit_block(c: &mut Cc) -> Ty {
             check(c, emit_expr(c), ty_bool());
             c.no_struct = 0;
             emit_str(&mut c.out, ") ");
+            let saved_inv_a: usize = c.inv_a;
+            let saved_inv_b: usize = c.inv_b;
+            take_invariant(c);
             let saved_ret: i32 = c.want_ret;
             c.want_ret = 0;
             range::drop_loop_writes(c);
             let kept: usize = range::bound_len(c);
             range::apply_while(c);
+            range::apply_inv(c);
             let _ = emit_block(c);
             range::keep_bounds(c, kept);
+            c.inv_a = saved_inv_a;
+            c.inv_b = saved_inv_b;
             c.want_ret = saved_ret;
             tail = ty_unit();
         } else if eat(c, lex::kind_for()) {

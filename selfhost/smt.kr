@@ -13,6 +13,8 @@
 // A counted loop `let mut i: i32 = INIT; while i < BOUND { i = i + 1; } i`
 // sets `result` to INIT when INIT >= BOUND, and to BOUND otherwise.
 // A counted `for i in LO..HI { s = i + 1; }` leaves HI when LO < HI.
+// A `while` with `invariant { ... }` is proved by initiation, preservation,
+// and the exit implication.
 mod cx;
 mod lex;
 mod smt_loop;
@@ -509,6 +511,12 @@ fn build_vc(c: &mut Cc, param_a: usize, param_b: usize, req_a: usize, req_b: usi
     emit_nl(&mut q);
     declare_params(c, &mut q, param_a, param_b);
     let need_result: bool = mentions_result(c, ens_a, ens_b);
+    if need_result && smt_loop::has_invariant(c, body_a, body_b) {
+        let text: str = smt_loop::annot_smt(c, param_a, param_b, req_a, req_b, ens_a, ens_b, body_a, body_b);
+        if str_len(text) == 0 { return 0; }
+        c.vc = text;
+        return 1;
+    }
     let mut counted: i32 = 0;
     if need_result {
         if body_expr(c, body_a, body_b) == 0 {

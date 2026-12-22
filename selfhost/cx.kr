@@ -118,6 +118,8 @@ struct Cc {
     wh_lo_set: i32,
     wh_lt: usize,
     wh_lt_set: i32,
+    inv_a: usize,
+    inv_b: usize,
     diag_goal: str,
     diag_cx: str,
 }
@@ -404,6 +406,8 @@ fn cc_new() -> Cc {
         wh_lo_set: 0,
         wh_lt: 0,
         wh_lt_set: 0,
+        inv_a: 0,
+        inv_b: 0,
         diag_goal: "",
         diag_cx: "",
     }

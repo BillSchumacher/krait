@@ -654,6 +654,85 @@ fn discharge_mul(c: &mut Cc, lo1: i32, hi1: i32, lo2: i32, hi2: i32, lim: i32) -
     1
 }
 
+fn name_hi(c: &Cc, name: usize) -> i32 {
+    let n: usize = buf_len(&c.b_has);
+    let mut i: usize = 0;
+    let mut hi: i32 = 0 - 1;
+    while i < n {
+        if read_u32(&c.b_name, i) == name {
+            let flag: u8 = buf_byte(&c.b_has, i);
+            if flag == 2 || flag == 3 {
+                let v: i32 = read_u32(&c.b_hi, i) as i32;
+                if hi < 0 || v < hi { hi = v; }
+            }
+        }
+        i = i + 1;
+    }
+    hi
+}
+
+fn name_lo(c: &Cc, name: usize) -> i32 {
+    let n: usize = buf_len(&c.b_has);
+    let mut i: usize = 0;
+    let mut lo: i32 = 0 - 1;
+    while i < n {
+        if read_u32(&c.b_name, i) == name {
+            let flag: u8 = buf_byte(&c.b_has, i);
+            if flag == 1 || flag == 3 {
+                let v: i32 = read_u32(&c.b_lo, i) as i32;
+                if lo < 0 || v > lo { lo = v; }
+            }
+        }
+        i = i + 1;
+    }
+    lo
+}
+
+fn share_bounds(c: &mut Cc, from: usize, to: usize) {
+    let hi: i32 = name_hi(c, from);
+    let lo: i32 = name_lo(c, from);
+    if hi >= 0 { set_hi(c, to, hi); }
+    if lo >= 0 { set_lo(c, to, lo); }
+}
+
+fn copy_inv_eq(c: &mut Cc) {
+    let saved: usize = c.i;
+    c.i = c.inv_a;
+    while c.i + 2 < c.inv_b {
+        if cx::peek(c) != lex::kind_ident() {
+            cx::bump(c);
+        } else {
+            let left: usize = cx::intern_tok(c, c.i);
+            cx::bump(c);
+            if cx::eat(c, lex::kind_eqeq()) {
+                if cx::peek(c) == lex::kind_ident() {
+                    let right: usize = cx::intern_tok(c, c.i);
+                    cx::bump(c);
+                    share_bounds(c, left, right);
+                    share_bounds(c, right, left);
+                } else if cx::peek(c) == lex::kind_int() {
+                    let n: i32 = lit_val(c, c.i);
+                    cx::bump(c);
+                    if n >= 0 {
+                        set_lo(c, left, n);
+                        set_hi(c, left, n);
+                    }
+                }
+            }
+        }
+    }
+    c.i = saved;
+}
+
+fn apply_inv(c: &mut Cc) {
+    if c.inv_b <= c.inv_a { return; }
+    let saved: usize = c.i;
+    c.i = c.inv_a;
+    note_clause(c);
+    c.i = saved;
+    copy_inv_eq(c);
+}
+
 fn discharge_div(c: &mut Cc, hi1: i32, lo2: i32, hi2: i32, op: i32) -> i32 {
     if lo2 == 0 {
         c.rng_known = 0;
