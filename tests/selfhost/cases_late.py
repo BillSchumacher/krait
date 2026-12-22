@@ -249,6 +249,61 @@ def test_smt_array_contracts(tmp: pathlib.Path) -> None:
         raise AssertionError(f"expected K0320 for unequal array elements, got: {rejected.stderr}")
 
 
+def test_smt_float_contracts(tmp: pathlib.Path) -> None:
+    pos = write_file(
+        tmp / "flt_pos.kr",
+        "fn pos(x: f32) -> f32\n"
+        "    requires { x > 0.0 }\n"
+        "    ensures { x > 0.0 }\n"
+        "{ x }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    assert_ok(run_krait("check", pos), "float pos")
+    assert_ok(run_krait("check", pos, "--solver", "cvc5"), "float pos cvc5")
+
+    kept = write_file(
+        tmp / "flt_kept.kr",
+        "fn kept(x: f32) -> f32\n"
+        "    requires { x.is_finite() && x >= 0.0 }\n"
+        "    ensures { result >= 0.0 && result.is_finite() }\n"
+        "{ x }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    assert_ok(run_krait("check", kept), "float kept")
+
+    wide = write_file(
+        tmp / "flt_f64.kr",
+        "fn wide(x: f64) -> f64\n"
+        "    requires { x > 1.0 }\n"
+        "    ensures { result > 1.0 }\n"
+        "{ x }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    assert_ok(run_krait("check", wide), "float f64")
+
+    scaled = write_file(
+        tmp / "flt_scale.kr",
+        "fn scaled(x: f32) -> f32\n"
+        "    requires { x.is_finite() && x > 0.0 && x < 10.0 }\n"
+        "    ensures { result > 0.0 }\n"
+        "{ x * 2.0 }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    assert_ok(run_krait("check", scaled), "float scale")
+
+    bad = write_file(
+        tmp / "flt_bad.kr",
+        "fn pos(x: f32) -> f32\n"
+        "    requires { x > 0.0 }\n"
+        "    ensures { x > 1.0 }\n"
+        "{ x }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    rejected = run_krait("check", bad)
+    if rejected.returncode == 0 or "K0320" not in rejected.stderr:
+        raise AssertionError(f"expected K0320 for a weak float requires, got: {rejected.stderr}")
+
+
 def test_fnattrs_total_rtchk_specialize_grad(tmp: pathlib.Path) -> None:
     # #[total] rejects host IO/exec with K0305.
     bad_total = write_file(
