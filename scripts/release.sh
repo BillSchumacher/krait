@@ -34,9 +34,30 @@ echo "selfhost release ${VERSION} for ${TARGET}"
 "$KRAIT_BIN" release --out "$DIST" --target "$TARGET" --selfhost
 
 if [[ "${KRAIT_REQUIRE_STATIC:-}" == "1" ]]; then
-  if [[ -f "$DIST/krait-selfhost" ]]; then
-    require_static "$DIST/krait-selfhost"
+  shopt -s nullglob
+  archives=("$DIST"/krait-*-"${TARGET}".tar.gz "$DIST"/krait-selfhost-*-"${TARGET}".tar.gz)
+  if [[ ${#archives[@]} -eq 0 ]]; then
+    echo "release static check found no archives for ${TARGET}" >&2
+    exit 1
   fi
+  check_dir="$(mktemp -d)"
+  for archive in "${archives[@]}"; do
+    rm -rf "$check_dir"
+    mkdir -p "$check_dir"
+    tar -xzf "$archive" -C "$check_dir"
+    bin=""
+    if [[ -f "$check_dir/krait-selfhost" ]]; then
+      bin="$check_dir/krait-selfhost"
+    elif [[ -f "$check_dir/krait" ]]; then
+      bin="$check_dir/krait"
+    fi
+    if [[ -z "$bin" ]]; then
+      echo "release archive has no compiler binary: $archive" >&2
+      exit 1
+    fi
+    require_static "$bin"
+  done
+  rm -rf "$check_dir"
 fi
 
 echo "verifying SHA256SUMS"

@@ -6,6 +6,7 @@ mod emit;
 mod emit_ty;
 mod link;
 mod ll;
+mod ll_mod;
 mod rel;
 mod util;
 use cx::cc_new;
@@ -84,7 +85,7 @@ fn cmd_build() -> i32 {
     }
     if job.emit_llvm_direct == 1 {
         let llpath: str = if str_len(job.binp) > 0 { job.binp } else { with_dot_ll(job.path) };
-        if ll::emit_module(read_file(job.path), job.target, llpath) != 0 {
+        if ll_mod::emit_module(read_file(job.path), job.target, llpath, if job.unproved == 1 { 0 } else { 1 }) != 0 {
             eprint_k0901("direct llvm ir emission failed");
             return 1;
         }
@@ -93,7 +94,7 @@ fn cmd_build() -> i32 {
     }
     if job.emit_llvm == 1 && str_len(job.outc) == 0 {
         let llpath: str = if str_len(job.binp) > 0 { job.binp } else { with_dot_ll(job.path) };
-        if ll::emit_module(read_file(job.path), job.target, llpath) == 0 {
+        if ll_mod::emit_module(read_file(job.path), job.target, llpath, if job.unproved == 1 { 0 } else { 1 }) == 0 {
             print_pref("emitted ", llpath);
             return 0;
         }
@@ -211,7 +212,12 @@ fn cmd_axioms() -> i32 {
     if ready != 0 { return ready; }
     let mut c: Cc = cc_new();
     arm(&mut c, &job);
-    let _ = cc::compile_path(&mut c, job.path);
+    c.proved = 0;
+    let err: i32 = cc::compile_path(&mut c, job.path);
+    if err != 0 {
+        eprint_str(diag::build_line(&c));
+        return 1;
+    }
     print_str(diag::axioms_json(job.path, &c));
     0
 }

@@ -4,9 +4,9 @@
 
 **Phase 1 amendments (Bill, Dec 21, 2026):** MITNC means MIT No Claude (canonical MITNC-1.0, `LicenseRef-MITNC-1.0`). ARM64 Linux (`aarch64-unknown-linux-gnu`) is a first-class Phase 1 native target alongside x86-64 Linux and ARM64 macOS. The license is source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5).
 
-**Pre-release amendment:** Krait must be self-compiling before release. The Rust compiler remains the bootstrap host. Release requires a Krait compiler written in Krait that can compile itself.
+**Pre-release amendment:** Krait must be self-compiling before release. Release requires a Krait compiler written in Krait that can compile itself.
 
-**Release amendment (Bill, Dec 21, 2026):** `krait build --target` accepts Go-style aliases and emits static Linux executables with zero shared-library dependencies when a static CRT or `lld` path is available. Release archives are `dist/krait-<version>-<target>.tar.gz` plus `SHA256SUMS`. The Rust `crates/` bootstrap is retired only after the self-hosted compiler meets the checklist in `docs/RETIRING_RUST.md`.
+**Release amendment (Bill, Dec 21, 2026):** `krait build --target` accepts Go-style aliases and emits static Linux executables with zero shared-library dependencies when a static CRT or `lld` path is available. Release archives are `dist/krait-<version>-<target>.tar.gz` plus `SHA256SUMS`. The previous release's static `krait` binary is the bootstrap compiler. See `docs/RETIRING_RUST.md`.
 
 **Name:** Krait (final).
 
@@ -14,7 +14,7 @@
 
 **Repository:** public, `BillSchumacher/krait` (https://github.com/BillSchumacher/krait).
 
-**Host implementation language:** Rust.
+**Host implementation language:** Krait. The compiler lives in `selfhost/` and is bootstrapped from the previous release binary.
 
 **Syntax:** every code sample is illustrative. The grammar is fixed once Phase 1 starts, with a failing parser test for each construct (strict TDD).
 
@@ -65,7 +65,7 @@ The Rattle findings behind this list come from the public Rattle repository, the
 - Release code competitive with LLVM O3 on CPU, and GPU kernels that call vendor libraries (cuBLAS, cuDNN, Metal Performance Shaders) or are written in Krait.
 - Proved Python and C library boundaries.
 - Agent-friendly diagnostics in a stable JSON schema.
-- Self-compiling before release: a Krait compiler written in Krait that compiles Krait, including itself. Rust stays the bootstrap host that builds the first compiler.
+- Self-compiling before release: a Krait compiler written in Krait that compiles Krait, including itself. The previous release binary builds the next compiler.
 
 **Non-goals for v0**
 
@@ -95,7 +95,7 @@ The Rattle findings behind this list come from the public Rattle repository, the
 | NUMA / affinity / IPC | mbind, sched_setaffinity, shmget and fork excluded | NUMA placement, thread affinity, shared-memory segments and process spawning supported, with contracts on ownership of shared memory |
 | Atomics | Relaxed behaves like acquire/release | True Relaxed, Acquire, Release, AcqRel and SeqCst, with a C11-style memory model in the semantics |
 | Proof engine | AnTT (cubical type theory), designed for agent-written proofs; 50,000,000-step limit per declaration | Tier 1: SMT (Z3 and CVC5 behind one solver port, Z3 default) plus a decidable linear and shape solver. Tier 2: Krait-native proof checker, a small auditable kernel of Krait's own |
-| Bootstrap | 4–6 hours from source; trusts the Rust-built AnTT | Rust host builds the bootstrap compiler; release requires a self-compiling Krait compiler written in Krait |
+| Bootstrap | 4–6 hours from source; trusts the Rust-built AnTT | The previous static `krait` release builds the next self-compiling Krait compiler |
 | Targets | x86-64 Linux only | Phase 1: x86-64 Linux (`x86_64-unknown-linux-gnu`), aarch64 Linux (`aarch64-unknown-linux-gnu`), and aarch64 macOS (`aarch64-apple-darwin`). Later: x86-64 macOS (best effort); GPU via CUDA PTX and Metal |
 | License / status | Apache-2.0, unmaintained research preview | MITNC-1.0 (`LicenseRef-MITNC-1.0`, MIT No Claude), source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5), public repo `BillSchumacher/krait` |
 
@@ -610,7 +610,7 @@ MIR semantics define:
 
 ### 5.7 Implementation architecture (compiler codebase)
 
-- **Host language:** Rust.
+- **Host language:** Krait, in `selfhost/`.
 - **Clean architecture:**
   - `domain`: syntax, types, MIR semantics
   - `application`: use cases such as check, build and prove
@@ -652,7 +652,7 @@ All phases use strict TDD (a failing test before production code), clean archite
 
 **Self-hosting (required before release)**
 
-- Rust remains the bootstrap host. The first compiler is the existing Rust `krait` binary.
+- The previous release's static `krait` binary is the bootstrap compiler.
 - Stage 0: `str`, unit `enum`/`match`, file IO and print builtins, and a lexer written in Krait (`selfhost/lexer.kr`) compiled by the host.
 - Later stages: structs, growable buffers, modules, then parser, type checker, and codegen in Krait.
 - Stage 1 implementation notes: named structs support field access and literals; `Buf` is a linear growable byte buffer with `buf_new`, `buf_push`, `buf_len`, and `buf_byte`; `mod name;` loads `name.kr` beside the current file, inline `mod name { ... }` is also accepted, and `use name::item;` brings a module item into scope. Qualified calls use `name::item(...)`.
@@ -678,11 +678,11 @@ All phases use strict TDD (a failing test before production code), clean archite
 - Numerics: the self-hosted compiler accepts the host integer widths, `f16`, `bf16`, `fp8_e4m3`, `fp8_e5m2`, `f32`, `f64`, float literals, `for` loops over `0..N`, `to::<T>()` for those scalar types and `bool`, `is_finite()` / `is_nan()` on float types, borrowed `Tensor` values with multi-index access, raw pointers `*const T` / `*mut T`, `Simd<T, N>` (supporting `.cast::<T>()`), and `DeviceTensor<T, S, D>` (rejecting cross-device and host-vs-device mismatches with `K0201`). An `f64` value is emitted as C `double`, and an `i64` value is emitted as C `long long`. A float literal may initialize any of those float types; a named value of a different float type may not. `to::<T>()` converts by numeric value, so `3.9.to::<i32>()` is `3`. Proved builds reject unproved float binary operations inside `#[forbid_nan]` with `K0304` unless `requires` mentions `is_finite`. Calls to host IO builtins inside `#[gpu_kernel]` are rejected with `K0340`. `examples/forbid_nan_scale.kr`, `examples/dot_bf16.kr`, and `examples/matmul_bf16.kr` compile and their `main` functions return 0.
 - Enums and foreign calls: the self-hosted compiler accepts unit `enum` declarations, `Enum::Variant` literals, `match` arms with a variant or `_`, and `extern "C"` blocks. An extern function is emitted as a C prototype, and a call uses that symbol. `examples/gpu_dot.kr` checks.
 - Exit criteria: a Krait compiler written in Krait compiles itself, and that compiler can compile the same sources. Release does not ship until this loop works.
-- Bootstrap verification: `scripts/verify-selfhost-bootstrap.sh` runs stage0 → stage1 → stage2 → stage3. Stage 0 is `KRAIT_BIN` when that compiler is already built; otherwise the script builds the Rust host.
+- Bootstrap verification: `scripts/verify-selfhost-bootstrap.sh` runs stage0 → stage1 → stage2 → stage3. Stage 0 is `KRAIT_BIN`, the previous release compiler.
   - CI passes the previous static self-hosted release (`v0.1.7`) via `scripts/ci-bootstrap.sh` and does not invoke cargo.
   - Each stage after stage 0 is linked by the self-hosted driver, not by the shell script.
   - The check requires that stage2 and stage3 emit identical C for `selfhost/krait.kr`, then runs stage3 on `examples/add.kr` and `examples/type_error.kr`.
-- Rust retirement: the parity checklist in `docs/RETIRING_RUST.md` is complete (12/12, with direct LLVM IR emission, monomorphized generics, and Tier 3 features explicitly deferred post-retirement). `crates/` can now be removed, using the previous static `krait` release binary (`v0.1.7`) as the bootstrap compiler.
+- Rust retirement: the parity checklist in `docs/RETIRING_RUST.md` is complete (12/12, with direct LLVM IR emission, monomorphized generics, and Tier 3 features explicitly deferred post-retirement). `crates/` is removed. The previous static `krait` release binary (`v0.1.7`) is the bootstrap compiler.
 
 **Phase 3: autodiff, GPU and release optimization**
 
@@ -703,7 +703,7 @@ Bill locked these decisions on Dec 20, 2026. They are final for v1.
 | # | Decision | Locked choice |
 |---|---|---|
 | 1 | Language name | Krait |
-| 2 | Host implementation language | Rust for the bootstrap compiler; the released compiler is written in Krait and compiles itself |
+| 2 | Host implementation language | The released compiler is written in Krait and compiles itself; the previous release binary bootstraps the next one |
 | 3 | Phase 1 codegen backend | LLVM from the start, for both fast O0/O1 dev builds and O3 release builds, with compile-once generics and witness tables for fast incremental dev builds and selective monomorphization for hot kernels in release |
 | 4 | Tier 1 SMT solver | Both Z3 and CVC5 behind one solver port, Z3 as default |
 | 5 | Tier 2 deep proof engine | Krait-native proof checker: Krait's own small, auditable kernel |

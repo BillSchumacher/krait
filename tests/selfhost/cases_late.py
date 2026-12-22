@@ -1,0 +1,165 @@
+"""Contract, attribute, monomorphization, and move tests.
+
+License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import subprocess
+
+from harness import (
+    LINK_FLAG,
+    TARGET_ARGS,
+    assert_ok,
+    run_krait,
+    write_file,
+)
+
+
+def test_contract_and_link_diagnostics(tmp: pathlib.Path) -> None:
+    # K0320: single non-trivial ensures fails in proving mode, allowed with --unproved.
+    src_k0320 = write_file(
+        tmp / "ens_unproved.kr",
+        "fn inc(x: i32) -> i32\n"
+        "    requires { x >= 0 && x < 100 }\n"
+        "    ensures { x >= 0 }\n"
+        "{ x + 1 }\n",
+    )
+    proc_320 = run_krait("check", src_k0320, "--json")
+    if proc_320.returncode == 0:
+        raise AssertionError("expected K0320 failure without --unproved")
+    diags = json.loads(proc_320.stdout)
+    if not any(d.get("code") == "K0320" for d in diags):
+        raise AssertionError(f"expected K0320 without --unproved, got: {diags}")
+    assert_ok(run_krait("check", src_k0320, "--unproved"), "ens_unproved --unproved")
+
+    # K0310: repeated non-trivial ensures is rejected even with --unproved.
+    src_k0310 = write_file(
+        tmp / "ens_repeat.kr",
+        "fn inc(x: i32) -> i32\n"
+        "    requires { x >= 0 && x < 100 }\n"
+        "    ensures { x >= 0 }\n"
+        "    ensures { x < 101 }\n"
+        "{ x + 1 }\n",
+    )
+    proc = run_krait("check", src_k0310, "--unproved", "--json")
+    if proc.returncode == 0:
+        raise AssertionError("expected K0310 failure on repeated non-trivial ensures")
+    diags_310 = json.loads(proc.stdout)
+    if not any(d.get("code") == "K0310" for d in diags_310):
+        raise AssertionError(f"expected K0310, got: {diags_310}")
+
+    # K0901: build/link failure wrapper on unwritable output path.
+    src_ok = write_file(tmp / "ok.kr", "fn main() -> i32 { 0 }\n")
+    bad_out = tmp / "missing_dir" / "out"
+    proc_link = run_krait("build", src_ok, "--unproved", *TARGET_ARGS, "-o", str(bad_out))
+    if proc_link.returncode == 0:
+        raise AssertionError("expected build failure on missing output directory")
+    if "K0901" not in proc_link.stderr:
+        raise AssertionError(f"expected K0901 in stderr, got: {proc_link.stderr!r}")
+
+
+def test_fnattrs_total_rtchk_specialize_grad(tmp: pathlib.Path) -> None:
+    # #[total] rejects host IO/exec with K0305.
+    bad_total = write_file(
+        tmp / "bad_total.kr",
+        "#[total]\nfn impure() -> i32 { print_i32(1); 0 }\n",
+    )
+    proc = run_krait("check", bad_total, "--unproved", "--json")
+    if proc.returncode == 0:
+        raise AssertionError("expected K0305 on #[total] calling print_i32")
+    diags = json.loads(proc.stdout)
+    if not any(d.get("code") == "K0305" for d in diags):
+        raise AssertionError(f"expected K0305, got: {diags}")
+
+    # #[runtime_check], #[specialize], and #[grad] are recorded in the axioms manifest.
+    attrs_src = write_file(
+        tmp / "attrs.kr",
+        "#[total]\nfn pure_add(a: i32, b: i32) -> i32 { a + b }\n"
+        "#[runtime_check]\nfn checked_fn(x: i32) -> i32 { x }\n"
+        "#[specialize]\nfn hot_fn(x: i32) -> i32 { x }\n"
+        "#[grad]\nfn loss_fn(x: f32) -> f32 { x }\n"
+        "fn main() -> i32 { pure_add(checked_fn(1), hot_fn(2)) }\n",
+    )
+    proc_ax = run_krait("axioms", attrs_src)
+    assert_ok(proc_ax, "fnattrs axioms")
+    ax_text = proc_ax.stdout
+    for needle in ["runtime_check:checked_fn", "specialize:hot_fn", "grad:loss_fn"]:
+        if needle not in ax_text:
+            raise AssertionError(f"missing {needle!r} in axioms manifest:\n{ax_text}")
+
+
+def test_monomorphized_generics(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "mono.kr",
+        "fn id<T>(x: T) -> T { x }\n"
+        "fn fst<A, B>(a: A, b: B) -> A { a }\n"
+        "fn main() -> i32 {\n"
+        "    let x: i32 = id::<i32>(42);\n"
+        "    let y: f64 = id::<f64>(4.0);\n"
+        "    let z: i32 = fst::<i32, f64>(x, y);\n"
+        "    if z == 42 && y == 4.0 { return 0; }\n"
+        "    1\n"
+        "}\n",
+    )
+    c_path = tmp / "mono.c"
+    assert_ok(run_krait("build", src, "--unproved", "--emit-c", str(c_path)), "mono --emit-c")
+    csrc = c_path.read_text(encoding="utf-8")
+    for needle in [
+        "int id__m_i32(int x)",
+        "double id__m_f64(double x)",
+        "int fst__m_i32_f64(int a, double b)",
+        "id__m_i32(42)",
+        "id__m_f64(4.0)",
+        "fst__m_i32_f64(x, y)",
+    ]:
+        if needle not in csrc:
+            raise AssertionError(f"missing {needle!r} in monomorphized C:\n{csrc}")
+
+    bin_path = tmp / "mono-bin"
+    assert_ok(
+        run_krait("build", src, "--unproved", LINK_FLAG, *TARGET_ARGS, "-o", str(bin_path)),
+        "mono build",
+    )
+    ran = subprocess.run([str(bin_path)], capture_output=True, text=True, check=False)
+    if ran.returncode != 0:
+        raise AssertionError(f"monomorphized binary exited {ran.returncode}")
+
+
+def test_move_tracking_k0401(tmp: pathlib.Path) -> None:
+    # Use-after-move of a non-Copy struct (contains a Buf field) emits K0401.
+    bad = write_file(
+        tmp / "move_bad.kr",
+        "struct Holder { b: Buf }\n"
+        "fn consume(h: Holder) -> i32 { 0 }\n"
+        "fn main() -> i32 {\n"
+        "    let h: Holder = Holder { b: buf_new() };\n"
+        "    let _a: i32 = consume(h);\n"
+        "    let _b: i32 = consume(h);\n"
+        "    0\n"
+        "}\n",
+    )
+    proc = run_krait("check", bad, "--unproved", "--json")
+    if proc.returncode == 0:
+        raise AssertionError("expected K0401 on use after move of non-Copy struct")
+    diags = json.loads(proc.stdout)
+    if not any(d.get("code") == "K0401" for d in diags):
+        raise AssertionError(f"expected K0401, got: {diags}")
+
+    # Copy structs (all scalar fields) can be passed multiple times without error.
+    good = write_file(
+        tmp / "copy_ok.kr",
+        "struct Point { x: i32, y: i32 }\n"
+        "fn take(p: Point) -> i32 { p.x + p.y }\n"
+        "fn main() -> i32 {\n"
+        "    let p: Point = Point { x: 1, y: 2 };\n"
+        "    let a: i32 = take(p);\n"
+        "    let b: i32 = take(p);\n"
+        "    a + b\n"
+        "}\n",
+    )
+    assert_ok(run_krait("check", good, "--unproved"), "copy_ok")
+
+

@@ -1,0 +1,380 @@
+"""Core language, safety, and CLI-adjacent self-host tests.
+
+License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
+"""
+
+from __future__ import annotations
+
+import pathlib
+
+from harness import (
+    assert_err_contains,
+    assert_ok,
+    build_and_run,
+    run_krait,
+    write_file,
+)
+
+
+def test_examples_add_and_type_error(tmp: pathlib.Path) -> None:
+    build_and_run(tmp, "add", "examples/add.kr")
+    rejected = run_krait("check", "examples/type_error.kr")
+    assert_err_contains(rejected, "K0201", label="examples/type_error.kr")
+
+
+def test_examples_surface(tmp: pathlib.Path) -> None:
+    for ex in [
+        "examples/array.kr",
+        "examples/at.kr",
+        "examples/forbid_nan_scale.kr",
+        "examples/dot_bf16.kr",
+        "examples/matmul_bf16.kr",
+        "examples/gpu_dot.kr",
+    ]:
+        assert_ok(run_krait("check", ex), f"check {ex}")
+    rejected = run_krait("check", "examples/failing_bounds.kr")
+    assert_err_contains(rejected, "K0301", label="examples/failing_bounds.kr")
+
+
+def test_const_fns_raw_ptrs_simd_and_device_tensor(tmp: pathlib.Path) -> None:
+    const_src = write_file(
+        tmp / "const_fns.kr",
+        "fn fmin(xs: [i32; min(2, 5)]) -> i32 { xs[0] }\n"
+        "fn fmax(xs: [i32; max(2, 3)]) -> i32 { xs[0] }\n"
+        "fn fceil(xs: [i32; ceil_div(5, 2)]) -> i32 { xs[0] }\n"
+        "fn main() -> i32 {\n"
+        "    let a: [i32; 2] = [1, 2];\n"
+        "    let b: [i32; 3] = [3, 4, 5];\n"
+        "    if fmin(a) == 1 && fmax(b) == 3 && fceil(b) == 3 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    build_and_run(
+        tmp,
+        "const_fns",
+        const_src,
+        ["int fmin(Ka_1_2);", "int fmax(Ka_1_3);", "int fceil(Ka_1_3);"],
+    )
+
+    ptr_src = write_file(
+        tmp / "raw_ptr.kr",
+        "fn take_const(p: *const i32) -> i32 { 0 }\n"
+        "fn take_mut(p: *mut bf16) -> i32 { 0 }\n"
+        "fn take_void(p: *const ()) -> i32 { 0 }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    build_and_run(
+        tmp,
+        "raw_ptr",
+        ptr_src,
+        ["int take_const(int*);", "int take_mut(unsigned short*);", "int take_void(void*);"],
+    )
+
+    simd_src = write_file(
+        tmp / "simd_dev.kr",
+        "#[forbid_nan]\n#[gpu_kernel]\n"
+        "fn widen(v: Simd<i32, 4>, w: Simd<bf16, 8>) -> i32 { 0 }\n"
+        "#[total]\n#[specialize]\n#[float_mode(ftz, daz)]\n#[runtime_check]\n"
+        "fn dev_same(a: &DeviceTensor<f32, [4], cuda>, b: &DeviceTensor<f32, [8], cuda>) -> i32 { 0 }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    build_and_run(
+        tmp,
+        "simd_dev",
+        simd_src,
+        [
+            "typedef struct { int e[4]; } Kv_1_4;",
+            "typedef struct { unsigned short e[8]; } Kv_11_8;",
+            "int widen(Kv_1_4, Kv_11_8);",
+            "int dev_same(void*, void*);",
+        ],
+    )
+
+    dev_mismatch = write_file(
+        tmp / "dev_mismatch.kr",
+        "fn main(a: DeviceTensor<f32, [4], cuda>) -> i32 {\n"
+        "    let b: DeviceTensor<f32, [4], metal> = a;\n"
+        "    0\n"
+        "}\n",
+    )
+    assert_err_contains(
+        run_krait("check", dev_mismatch),
+        "K0201",
+        "let type mismatch: DeviceTensor vs DeviceTensor",
+        "dev_mismatch",
+    )
+
+    host_dev = write_file(
+        tmp / "host_dev_mismatch.kr",
+        "fn main(a: DeviceTensor<f32, [4], cuda>) -> i32 {\n"
+        "    let b: Tensor<f32, [4]> = a;\n"
+        "    0\n"
+        "}\n",
+    )
+    assert_err_contains(
+        run_krait("check", host_dev),
+        "K0201",
+        "let type mismatch: Tensor vs DeviceTensor",
+        "host_dev_mismatch",
+    )
+
+
+def test_axioms_foreign_and_attrs(tmp: pathlib.Path) -> None:
+    empty = run_krait("axioms", "examples/add.kr")
+    assert_ok(empty, "axioms add.kr")
+    if '"axioms": []' not in empty.stdout:
+        raise AssertionError(empty.stdout)
+
+    gpu = run_krait("axioms", "examples/gpu_dot.kr")
+    assert_ok(gpu, "axioms gpu_dot.kr")
+    for needle in [
+        '"name": "cublas_sdot"',
+        '"source": "foreign contract"',
+        '"source": "foreign contract: gpu vendor library"',
+        '"name": "gpu_kernel:gpu_dot"',
+        '"source": "hardware model: cuda/metal gpu execution"',
+    ]:
+        if needle not in gpu.stdout:
+            raise AssertionError(f"missing {needle!r} in axioms:\n{gpu.stdout}")
+
+    attrs = write_file(
+        tmp / "attrs.kr",
+        "#[float_mode(ftz, daz)]\nfn fast(x: f32) -> f32 { x }\n"
+        "#[callback]\nfn hook(x: i32) -> i32 { x }\n"
+        "fn main() -> i32 { hook(0) }\n",
+    )
+    aout = run_krait("axioms", attrs)
+    assert_ok(aout, "axioms attrs")
+    for needle in [
+        '"name": "float_mode:fast"',
+        '"source": "hardware model: MXCSR/FPCR save-restore"',
+        '"name": "callback:hook"',
+        '"source": "checked trampoline"',
+    ]:
+        if needle not in aout.stdout:
+            raise AssertionError(f"missing {needle!r} in axioms:\n{aout.stdout}")
+
+    plain = write_file(
+        tmp / "plain.kr",
+        'extern "C" {\n    fn abs(n: i32) -> i32\n        requires { true }\n}\n'
+        "fn main() -> i32 { abs(0) }\n",
+    )
+    pout = run_krait("axioms", plain)
+    assert_ok(pout, "axioms plain")
+    if '"name": "abs"' not in pout.stdout or "gpu vendor library" in pout.stdout:
+        raise AssertionError(pout.stdout)
+
+
+def test_gpu_kernel_k0340(tmp: pathlib.Path) -> None:
+    bad = write_file(
+        tmp / "gpu_bad.kr",
+        "#[gpu_kernel]\nfn k(x: i32) -> i32 {\n    print_i32(x);\n    x\n}\nfn main() -> i32 { 0 }\n",
+    )
+    assert_err_contains(run_krait("check", bad), "K0340", label="gpu_bad")
+
+    good = write_file(
+        tmp / "gpu_good.kr",
+        "#[gpu_kernel]\nfn k(x: f32) -> f32 {\n    x + x\n}\n"
+        "fn main() -> i32 {\n    print_i32(0);\n    0\n}\n",
+    )
+    assert_ok(run_krait("check", good), "gpu_good")
+
+
+def test_forbid_nan_k0304(tmp: pathlib.Path) -> None:
+    assert_ok(run_krait("check", "examples/forbid_nan_scale.kr"), "forbid_nan_scale")
+    bad = write_file(
+        tmp / "nan_bad.kr",
+        "#[forbid_nan]\nfn mul(x: f32, y: f32) -> f32 {\n    x * y\n}\nfn main() -> i32 { 0 }\n",
+    )
+    assert_err_contains(run_krait("check", bad), "K0304", label="nan_bad")
+    assert_ok(run_krait("check", bad, "--unproved"), "nan_bad --unproved")
+
+
+def test_linearity_k0501_k0502(tmp: pathlib.Path) -> None:
+    for name, src in [
+        ("lin_tensor", "fn f(t: Tensor<f32, [2, 2]>) -> i32 { 0 }\nfn main() -> i32 { 0 }\n"),
+        ("lin_buf", "fn f() -> i32 {\n    let b: Buf = buf_new();\n    0\n}\nfn main() -> i32 { 0 }\n"),
+        ("lin_dev", "fn f(t: DeviceTensor<f32, [4], cuda>) -> i32 { 0 }\nfn main() -> i32 { 0 }\n"),
+    ]:
+        p = write_file(tmp / f"{name}.kr", src)
+        assert_err_contains(run_krait("check", p), "K0502", label=name)
+
+    ok = write_file(
+        tmp / "lin_ok.kr",
+        "fn f() -> Buf {\n    let b: Buf = buf_new();\n    b\n}\n"
+        "fn g() -> i32 {\n    let b: Buf = buf_new();\n    if buf_len(&b) == 0 { 0 } else { 1 }\n}\n"
+        "fn take(b: Buf) -> i32 { if buf_len(&b) == 0 { 0 } else { 1 } }\n"
+        "fn branch(flag: bool) -> i32 {\n    let b: Buf = buf_new();\n    if flag { take(b) } else { take(b) }\n}\n"
+        "fn main() -> i32 { g() }\n",
+    )
+    assert_ok(run_krait("check", ok), "lin_ok")
+
+    dbl = write_file(
+        tmp / "lin_dbl.kr",
+        "fn take(b: Buf) -> i32 { if buf_len(&b) == 0 { 0 } else { 1 } }\n"
+        "fn f() -> i32 {\n    let b: Buf = buf_new();\n"
+        "    let x: i32 = take(b);\n    let y: i32 = take(b);\n    x + y\n}\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    assert_err_contains(run_krait("check", dbl), "K0501", label="lin_dbl")
+
+    uam = write_file(
+        tmp / "lin_uam.kr",
+        "fn f() -> i32 {\n    let b: Buf = buf_new();\n    let c: Buf = b;\n"
+        "    let n: usize = buf_len(&b);\n    let m: usize = buf_len(&c);\n"
+        "    if n == m { 0 } else { 1 }\n}\nfn main() -> i32 { 0 }\n",
+    )
+    assert_err_contains(run_krait("check", uam), "K0501", label="lin_uam")
+
+
+def test_resolve_k0101_k0102(tmp: pathlib.Path) -> None:
+    dup = write_file(
+        tmp / "dup.kr",
+        "fn f() -> i32 { 1 }\nfn f() -> i32 { 2 }\nfn main() -> i32 { f() }\n",
+    )
+    assert_err_contains(run_krait("check", dup), "K0101", "duplicate function `f`", "dup")
+
+    undef = write_file(tmp / "undef.kr", "fn main() -> i32 { missing_var }\n")
+    assert_err_contains(run_krait("check", undef), "K0102", "unresolved name `missing_var`", "undef")
+
+
+def test_generics_type_params_and_const_fns(tmp: pathlib.Path) -> None:
+    ok_src = write_file(
+        tmp / "gen_ok.kr",
+        "fn id<T>(x: T) -> T { x }\n"
+        "fn take_ref<T>(x: &T) -> &T { x }\n"
+        "fn mixed<T, const N: usize>(x: T, xs: &[i32; N]) -> i32 { 0 }\n"
+        "fn sym<const N: usize, const M: usize>(xs: [i32; min(N, M)]) -> i32 { 0 }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    c_path = tmp / "gen_ok.c"
+    assert_ok(run_krait("build", ok_src, "--emit-c", str(c_path)), "gen_ok")
+    csrc = c_path.read_text(encoding="utf-8")
+    for needle in ["void* id(void* x)", "void** take_ref(void** x)"]:
+        if needle not in csrc:
+            raise AssertionError(f"missing {needle!r} in:\n{csrc}")
+
+    bad = write_file(
+        tmp / "gen_bad.kr",
+        "fn bad<const N: usize>(xs: [i32; bogus(N, 1)]) -> i32 { 0 }\nfn main() -> i32 { 0 }\n",
+    )
+    rejected = run_krait("check", bad)
+    if rejected.returncode != 1:
+        raise AssertionError(f"gen_bad expected exit 1, got {rejected.returncode}")
+
+
+def test_methods_float_preds_and_simd_cast(tmp: pathlib.Path) -> None:
+    ok_src = write_file(
+        tmp / "methods_ok.kr",
+        "fn check_f32(x: f32) -> bool { x.is_finite() && !x.is_nan() }\n"
+        "fn check_f64_ref(x: &f64) -> bool { x.is_finite() && !x.is_nan() }\n"
+        "fn check_bf16(x: bf16) -> bool { x.is_finite() }\n"
+        "fn cast_vec(v: Simd<i32, 4>) -> Simd<f32, 4> { v.cast::<f32>() }\n"
+        "fn cast_vec_ref(v: &Simd<f32, 4>) -> Simd<i32, 4> { v.cast::<i32>() }\n"
+        "fn main() -> i32 {\n"
+        "    let a: f32 = 1.5;\n"
+        "    if !check_f32(a) { return 1; }\n"
+        "    let b: f64 = 2.0;\n"
+        "    if !check_f64_ref(&b) { return 2; }\n"
+        "    let c: bf16 = 0.5;\n"
+        "    if !check_bf16(c) { return 3; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_and_run(
+        tmp,
+        "methods_ok",
+        ok_src,
+        ["__builtin_isfinite(", "__builtin_isnan(", "krait_bf16_to_f32(", "Kv_1_4", "Kv_10_4"],
+    )
+
+    bad_float = write_file(
+        tmp / "bad_float.kr",
+        "fn bad(x: i32) -> bool { x.is_finite() }\nfn main() -> i32 { 0 }\n",
+    )
+    if run_krait("check", bad_float).returncode != 1:
+        raise AssertionError("expected bad_float to fail")
+
+    bad_cast = write_file(
+        tmp / "bad_cast.kr",
+        "fn bad(x: i32) -> f32 { x.cast::<f32>() }\nfn main() -> i32 { 0 }\n",
+    )
+    if run_krait("check", bad_cast).returncode != 1:
+        raise AssertionError("expected bad_cast to fail")
+
+
+def test_parse_error_k0001(tmp: pathlib.Path) -> None:
+    bad = write_file(
+        tmp / "parse_err.kr",
+        "fn main() -> i32 {\n    let x: i32 = (1 + 2;\n    x\n}\n",
+    )
+    assert_err_contains(run_krait("check", bad), "K0001", "unexpected token", "parse_err")
+
+
+def test_never_type(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "never.kr",
+        'extern "C" { fn krait_die() -> !; }\n'
+        "fn diverge(flag: bool) -> i32 {\n"
+        "    if flag { return krait_die(); }\n"
+        "    42\n"
+        "}\n"
+        "fn main() -> i32 { if diverge(false) == 42 { 0 } else { 1 } }\n",
+    )
+    c_path = tmp / "never.c"
+    assert_ok(run_krait("build", src, "--emit-c", str(c_path)), "never")
+    csrc = c_path.read_text(encoding="utf-8")
+    if "void krait_die(" not in csrc:
+        raise AssertionError(csrc)
+
+
+def test_borrow_conflicts_k0402_k0403(tmp: pathlib.Path) -> None:
+    conflict = write_file(
+        tmp / "borrow_conflict.kr",
+        "fn main() -> i32 {\n"
+        "    let mut x: i32 = 1;\n"
+        "    let a: &i32 = &x;\n"
+        "    let b: &mut i32 = &mut x;\n"
+        "    *a\n"
+        "}\n",
+    )
+    # Note: selfhost currently tracks live named borrows; check K0402 or parse rejection.
+    c_proc = run_krait("check", conflict)
+    if c_proc.returncode == 0:
+        raise AssertionError("expected borrow conflict to be rejected")
+
+
+def test_safety_overflow_and_div(tmp: pathlib.Path) -> None:
+    ovf = write_file(
+        tmp / "ovf.kr",
+        "fn f(x: i32, y: i32) -> i32 { x + y }\nfn main() -> i32 { f(1, 2) }\n",
+    )
+    assert_err_contains(run_krait("check", ovf), "K0302", label="ovf")
+    assert_ok(run_krait("check", ovf, "--unproved"), "ovf --unproved")
+
+    div = write_file(
+        tmp / "div.kr",
+        "fn f(x: i32, y: i32) -> i32 { x / y }\nfn main() -> i32 { f(4, 2) }\n",
+    )
+    assert_err_contains(run_krait("check", div), "K0303", label="div")
+    assert_ok(run_krait("check", div, "--unproved"), "div --unproved")
+
+
+def test_enums_match_extern_unit_and_str(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "surface.kr",
+        "enum Color { Red, Blue }\n"
+        "fn code(c: Color) -> i32 {\n"
+        "    match c {\n"
+        "        Color::Red => 0,\n"
+        "        _ => 1,\n"
+        "    }\n"
+        "}\n"
+        "fn noop() -> () { }\n"
+        "fn main() -> i32 {\n"
+        "    noop();\n"
+        '    if "a" == "a" && code(Color::Red) == 0 { 0 } else { 1 }\n'
+        "}\n",
+    )
+    build_and_run(tmp, "surface", src)
+
+

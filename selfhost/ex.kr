@@ -1,5 +1,6 @@
 // Check and emit expressions and statements for the self-host subset.
 mod arr;
+mod ex_stmt;
 mod bname;
 mod borrow;
 mod lit;
@@ -310,6 +311,9 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
     expect(c, lex::kind_lparen());
     emit_str(&mut c.out, "(");
     let fid: usize = lookup_fn(&c.tab, callee_name);
+    if c.last_is_fn != 2 && fid < buf_len(&c.tab.fn_tp_cnt) && buf_byte(&c.tab.fn_tp_cnt, fid) != 0 {
+        diag::mark_now(c, "K0201", "generic call needs explicit type arguments");
+    }
     tens::begin_bind(c, fid);
     let mut argc: u8 = 0;
     let mut going: i32 = 1;
@@ -448,7 +452,7 @@ fn emit_primary(c: &mut Cc) -> Ty {
     if peek(c) == lex::kind_ident() { return emit_ident_primary(c); }
     if peek(c) == lex::kind_int() { range::use_lit(c, c.i); lit::emit_tok(c, c.i); bump(c); return ty_i32(); }
     if peek(c) == lex::kind_float() { lit::emit_tok(c, c.i); bump(c); c.flt = 1; return tab::ty_f32(); }
-    if peek(c) == lex::kind_match() { return emit_match(c); }
+    if peek(c) == lex::kind_match() { return ex_stmt::emit_match(c); }
     if eat(c, lex::kind_true()) { emit_str(&mut c.out, "1"); return ty_bool(); }
     if eat(c, lex::kind_false()) { emit_str(&mut c.out, "0"); return ty_bool(); }
     if peek(c) == lex::kind_str() { lit::emit_str_lit(c, c.i); bump(c); return ty_str(); }
@@ -459,8 +463,8 @@ fn emit_primary(c: &mut Cc) -> Ty {
         emit_str(&mut c.out, ")");
         return t;
     }
-    if peek(c) == lex::kind_if() { return emit_if(c); }
-    if peek(c) == lex::kind_lbrace() { return emit_expr_block(c); }
+    if peek(c) == lex::kind_if() { return ex_stmt::emit_if(c); }
+    if peek(c) == lex::kind_lbrace() { return ex_stmt::emit_expr_block(c); }
     if peek(c) == lex::kind_lbracket() { return emit_array_lit(c); }
     fail(c);
     bump(c);
@@ -485,7 +489,7 @@ fn emit_ident_primary(c: &mut Cc) -> Ty {
         return tab::ty_enum(tab::enum_of_tag(&c.tab, name) as u8);
     }
     c.last_fn = name;
-    c.last_is_fn = 1;
+    if c.last_is_fn != 2 { c.last_is_fn = 1; }
     if is_builtin(&c.tab, name) {
         if c.cur_gpu == 1 && (
             tab::name_eq_lit(&c.tab, name, "print_i32")
@@ -539,6 +543,9 @@ fn emit_struct_lit(c: &mut Cc, name: usize) -> Ty {
         let fi: usize = c.i;
         expect(c, lex::kind_ident());
         expect(c, lex::kind_colon());
+        emit_str(&mut c.out, ".");
+        emit_cname(c, intern_tok(c, fi));
+        emit_str(&mut c.out, " = ");
         emit_sfield(c, sid as u8, intern_tok(c, fi));
         if eat(c, lex::kind_comma()) == false { going = 0; }
     }
@@ -556,337 +563,5 @@ fn emit_sfield(c: &mut Cc, sid: u8, fname: usize) {
     tens::emit_init(c, ft, got, piece);
 }
 fn emit_expr(c: &mut Cc) -> Ty { emit_or(c) }
-fn emit_if_tmp(c: &mut Cc, t: Ty) {
-    if t.kind == 0 || t.kind == 7 { emit_str(&mut c.out, "int"); } else { emit_ty(c, t); }
-}
-fn emit_if(c: &mut Cc) -> Ty {
-    expect(c, lex::kind_if());
-    let id: i32 = c.tmpn;
-    c.tmpn = c.tmpn + 1;
-    let saved: i32 = c.want_ret;
-    c.want_ret = 0;
-    let save: Buf = c.out;
-    c.out = buf_new();
-    c.no_struct = 1;
-    check(c, emit_expr(c), ty_bool());
-    c.no_struct = 0;
-    let cond_c: str = buf_str(&c.out);
-    c.out = buf_new();
-    let lin_before: Buf = borrow::clone_lin(&c.lin_used);
-    let t: Ty = emit_block_assign(c, id);
-    let lin_then: Buf = borrow::clone_lin(&c.lin_used);
-    let then_c: str = buf_str(&c.out);
-    let mut else_c: str = "";
-    let mut has_else: i32 = 0;
-    if eat(c, lex::kind_else()) {
-        has_else = 1;
-        c.lin_used = lin_before;
-        c.out = buf_new();
-        if peek(c) == lex::kind_if() {
-            emit_str(&mut c.out, "{ _if"); emit_usize(&mut c.out, id as usize); emit_str(&mut c.out, " = ");
-            check(c, t, emit_if(c));
-            emit_str(&mut c.out, "; }");
-        } else {
-            check(c, t, emit_block_assign(c, id));
-        }
-        let lin_else: Buf = borrow::clone_lin(&c.lin_used);
-        borrow::merge_lin(c, &lin_then, &lin_else);
-        else_c = buf_str(&c.out);
-    } else {
-        borrow::merge_lin(c, &lin_before, &lin_then);
-    }
-    c.out = save;
-    emit_str(&mut c.out, "({ "); emit_if_tmp(c, t); emit_str(&mut c.out, " _if"); emit_usize(&mut c.out, id as usize);
-    emit_str(&mut c.out, "; if ("); emit_str(&mut c.out, cond_c); emit_str(&mut c.out, ") "); emit_str(&mut c.out, then_c);
-    if has_else == 1 { emit_str(&mut c.out, " else "); emit_str(&mut c.out, else_c); }
-    emit_str(&mut c.out, " _if"); emit_usize(&mut c.out, id as usize); emit_str(&mut c.out, "; })");
-    c.want_ret = saved;
-    c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
-    t
-}
-fn emit_block_assign(c: &mut Cc, id: i32) -> Ty {
-    expect(c, lex::kind_lbrace());
-    emit_str(&mut c.out, "{");
-    emit_nl(&mut c.out);
-    let mut tail: Ty = ty_unit();
-    while peek(c) != lex::kind_rbrace() && peek(c) != lex::kind_eof() {
-        if peek(c) == lex::kind_let() {
-            emit_let(c);
-            tail = ty_unit();
-        } else if eat(c, lex::kind_return()) {
-            emit_str(&mut c.out, "return ");
-            if peek(c) != lex::kind_semi() { let _ = emit_expr(c); }
-            expect(c, lex::kind_semi());
-            emit_str(&mut c.out, ";");
-            emit_nl(&mut c.out);
-        } else if eat(c, lex::kind_while()) {
-            emit_str(&mut c.out, "while (");
-            c.no_struct = 1;
-            check(c, emit_expr(c), ty_bool());
-            c.no_struct = 0;
-            emit_str(&mut c.out, ") ");
-            range::drop_loop_writes(c);
-            let _ = emit_block(c);
-            tail = ty_unit();
-        } else if eat(c, lex::kind_for()) {
-            emit_for(c);
-            tail = ty_unit();
-        } else {
-            let save: Buf = c.out;
-            c.out = buf_new();
-            tail = emit_expr(c);
-            let mut assigned: i32 = 0;
-            if eat(c, lex::kind_eq()) {
-                let wrote: usize = c.br_root;
-                borrow::see_write(c);
-                emit_str(&mut c.out, " = ");
-                fit(c, tail, emit_store(c, tail));
-                range::wrote(c, wrote);
-                borrow::reset_lin(c, wrote);
-                expect(c, lex::kind_semi());
-                assigned = 1;
-                tail = ty_unit();
-            }
-            if assigned == 1 || peek(c) != lex::kind_rbrace() {
-                let _ = eat(c, lex::kind_semi());
-                emit_str(&mut c.out, ";");
-                emit_nl(&mut c.out);
-                let piece: str = buf_str(&c.out);
-                c.out = save;
-                emit_str(&mut c.out, piece);
-            } else {
-                let piece: str = buf_str(&c.out);
-                c.out = save;
-                emit_str(&mut c.out, "_if");
-                emit_usize(&mut c.out, id as usize);
-                emit_str(&mut c.out, " = ");
-                arr::emit_val(c, tail, piece);
-                emit_str(&mut c.out, ";");
-                emit_nl(&mut c.out);
-            }
-        }
-    }
-    expect(c, lex::kind_rbrace());
-    emit_str(&mut c.out, "}");
-    tail
-}
-fn emit_let(c: &mut Cc) {
-    let let_at: usize = c.i;
-    expect(c, lex::kind_let());
-    let _ = eat(c, lex::kind_mut());
-    let i: usize = c.i;
-    expect(c, lex::kind_ident());
-    let name: usize = intern_tok(c, i);
-    let mut annot: Ty = ty_err();
-    if eat(c, lex::kind_colon()) { annot = parse_type(c); }
-    expect(c, lex::kind_eq());
-    let save: Buf = c.out;
-    c.out = buf_new();
-    let saved_want: Ty = c.want;
-    c.want = annot;
-    c.br_root = 0;
-    let init: Ty = emit_expr(c);
-    if tab::is_move(&c.tab, init) && c.br_root != 0 && c.br_ref == 0 {
-        borrow::consume_lin(c, c.br_root);
-    }
-    c.want = saved_want;
-    borrow::bind_let(c, name, init.is_ref as i32);
-    let lin_ty: Ty = if annot.kind != 0 { annot } else { init };
-    borrow::note_lin(c, name, lin_ty);
-    range::note_let(c, name);
-    expect(c, lex::kind_semi());
-    let piece: str = buf_str(&c.out);
-    c.out = save;
-    if annot.kind != 0 {
-        c.tab.diag_let = 1;
-        c.tab.diag_at = let_at;
-        c.tab.diag_at_set = 1;
-        fit(c, annot, init);
-        c.tab.diag_let = 0;
-        c.tab.diag_at_set = 0;
-    }
-    let ty: Ty = if annot.kind != 0 { annot } else { init };
-    tens::emit_bind(c, ty, name, init, piece);
-    add_local(&mut c.tab, name, ty);
-}
-fn emit_expr_block(c: &mut Cc) -> Ty {
-    let saved_ret: i32 = c.want_ret;
-    c.want_ret = 0;
-    c.blk_expr = 1;
-    let t: Ty = emit_block(c);
-    c.want_ret = saved_ret;
-    c.blk_expr = 0;
-    t
-}
-fn emit_block(c: &mut Cc) -> Ty {
-    expect(c, lex::kind_lbrace());
-    let wrap: i32 = c.blk_expr;
-    c.blk_expr = 0;
-    if wrap == 1 { emit_str(&mut c.out, "({"); }
-    else { emit_str(&mut c.out, "{"); }
-    emit_nl(&mut c.out);
-    let mut tail: Ty = ty_unit();
-    while peek(c) != lex::kind_rbrace() && peek(c) != lex::kind_eof() {
-        if peek(c) == lex::kind_let() {
-            emit_let(c);
-            tail = ty_unit();
-        } else if eat(c, lex::kind_return()) {
-            emit_str(&mut c.out, "return ");
-            if peek(c) != lex::kind_semi() {
-                let saved_want: Ty = c.want; c.want = c.ret;
-                let save_ret: Buf = c.out; c.out = buf_new();
-                fit(c, c.ret, emit_expr(c));
-                let ret_piece: str = buf_str(&c.out); c.out = save_ret; c.want = saved_want;
-                arr::emit_val(c, c.ret, ret_piece);
-            }
-            expect(c, lex::kind_semi());
-            emit_str(&mut c.out, ";");
-            emit_nl(&mut c.out);
-        } else if eat(c, lex::kind_while()) {
-            emit_str(&mut c.out, "while (");
-            c.no_struct = 1;
-            check(c, emit_expr(c), ty_bool());
-            c.no_struct = 0;
-            emit_str(&mut c.out, ") ");
-            let saved_ret: i32 = c.want_ret;
-            c.want_ret = 0;
-            range::drop_loop_writes(c);
-            let _ = emit_block(c);
-            c.want_ret = saved_ret;
-            tail = ty_unit();
-        } else if eat(c, lex::kind_for()) {
-            emit_for(c);
-            tail = ty_unit();
-        } else {
-            tail = emit_stmt_expr(c);
-        }
-    }
-    expect(c, lex::kind_rbrace());
-    if wrap == 1 { emit_str(&mut c.out, "})"); }
-    else { emit_str(&mut c.out, "}"); }
-    emit_nl(&mut c.out);
-    tail
-}
-fn emit_stmt_expr(c: &mut Cc) -> Ty {
-    let save: Buf = c.out;
-    c.out = buf_new();
-    let saved_want: Ty = c.want;
-    if c.want_ret == 1 { c.want = c.ret; }
-    let t: Ty = emit_expr(c);
-    c.want = saved_want;
-    if eat(c, lex::kind_eq()) {
-        let wrote: usize = c.br_root;
-        borrow::see_write(c);
-        emit_str(&mut c.out, " = ");
-        fit(c, t, emit_store(c, t));
-        range::wrote(c, wrote);
-        borrow::reset_lin(c, wrote);
-        expect(c, lex::kind_semi());
-        emit_str(&mut c.out, ";");
-        emit_nl(&mut c.out);
-        let piece: str = buf_str(&c.out);
-        c.out = save;
-        emit_str(&mut c.out, piece);
-        return ty_unit();
-    }
-    let semi: bool = eat(c, lex::kind_semi());
-    emit_str(&mut c.out, ";");
-    emit_nl(&mut c.out);
-    let piece: str = buf_str(&c.out);
-    c.out = save;
-    if c.want_ret == 1 && semi == false && peek(c) == lex::kind_rbrace() && c.ret.kind != 7 {
-        emit_str(&mut c.out, "return ");
-        arr::emit_val(c, c.ret, piece);
-    } else { emit_str(&mut c.out, piece); }
-    t
-}
-fn emit_for(c: &mut Cc) {
-    let i: usize = c.i;
-    expect(c, lex::kind_ident());
-    let name: usize = intern_tok(c, i);
-    expect(c, lex::kind_in());
-    let save: Buf = c.out;
-    c.out = buf_new();
-    c.no_struct = 1;
-    let start_ty: Ty = emit_expr(c);
-    let start_c: str = buf_str(&c.out);
-    let start_zero: i32 = if c.rng_known == 1 && c.rng_lo == 0 && c.rng_hi == 0 { 1 } else { 0 };
-    expect(c, lex::kind_dotdot());
-    let mut end_name: usize = 0;
-    if peek(c) == lex::kind_ident() { end_name = intern_tok(c, c.i); }
-    c.out = buf_new();
-    let end_ty: Ty = emit_expr(c);
-    let end_c: str = buf_str(&c.out);
-    let end_known: i32 = c.rng_known;
-    let end_hi: i32 = c.rng_hi;
-    c.no_struct = 0;
-    c.out = save;
-    let saved_bounds: usize = range::bound_len(c);
-    range::note_loop(c, name, start_zero, end_known, end_hi, end_name);
-    emit_str(&mut c.out, "{ unsigned long ");
-    emit_cname(c, name);
-    emit_str(&mut c.out, " = ");
-    emit_str(&mut c.out, start_c);
-    emit_str(&mut c.out, "; while (");
-    emit_cname(c, name);
-    emit_str(&mut c.out, " < ");
-    emit_str(&mut c.out, end_c);
-    emit_str(&mut c.out, ") {");
-    emit_nl(&mut c.out);
-    add_local(&mut c.tab, name, tab::ty_usize());
-    range::drop_loop_writes(c);
-    let body_ty: Ty = emit_block(c);
-    range::keep_bounds(c, saved_bounds);
-    emit_cname(c, name);
-    emit_str(&mut c.out, " = ");
-    emit_cname(c, name);
-    emit_str(&mut c.out, " + 1; } }");
-    emit_nl(&mut c.out);
-}
-fn emit_match(c: &mut Cc) -> Ty {
-    expect(c, lex::kind_match());
-    let save: Buf = c.out;
-    c.out = buf_new();
-    c.no_struct = 1;
-    let scrut: Ty = emit_expr(c);
-    c.no_struct = 0;
-    let scrut_c: str = buf_str(&c.out);
-    expect(c, lex::kind_lbrace());
-    let id: i32 = c.tmpn;
-    c.tmpn = c.tmpn + 1;
-    let mut ty: Ty = ty_err();
-    let mut arms: Buf = buf_new();
-    let mut n: i32 = 0;
-    while peek(c) != lex::kind_rbrace() && peek(c) != lex::kind_eof() {
-        let mut tag: i32 = 0 - 1;
-        if peek(c) == lex::kind_ident() && tab::name_eq_lit(&c.tab, intern_tok(c, c.i), "_") { bump(c); }
-        else {
-            tag = tab::enum_tag(&c.tab, lit::emit_qname(c));
-            if tag < 0 || scrut.kind != 13 { fail(c); }
-        }
-        expect(c, lex::kind_fatarrow());
-        c.out = buf_new();
-        let arm: Ty = emit_expr(c);
-        if ty.kind == 0 { ty = arm; } else { fit(c, ty, arm); }
-        if n > 0 { emit_str(&mut arms, " else "); }
-        if tag >= 0 { emit_str(&mut arms, "if (_m"); emit_usize(&mut arms, id as usize); emit_str(&mut arms, " == "); emit_usize(&mut arms, tag as usize); emit_str(&mut arms, ") "); }
-        emit_str(&mut arms, "{ _r"); emit_usize(&mut arms, id as usize); emit_str(&mut arms, " = ");
-        let arm_piece: str = buf_str(&c.out);
-        let arm_hold: Buf = c.out;
-        c.out = buf_new();
-        arr::emit_val(c, arm, arm_piece);
-        emit_str(&mut arms, buf_str(&c.out));
-        c.out = arm_hold;
-        emit_str(&mut arms, "; }");
-        n = n + 1;
-        let _ = eat(c, lex::kind_comma());
-    }
-    expect(c, lex::kind_rbrace());
-    c.out = save;
-    emit_str(&mut c.out, "({ int _m"); emit_usize(&mut c.out, id as usize); emit_str(&mut c.out, " = "); emit_str(&mut c.out, scrut_c); emit_str(&mut c.out, "; ");
-    emit_ty(c, ty);
-    emit_str(&mut c.out, " _r"); emit_usize(&mut c.out, id as usize); emit_str(&mut c.out, ";");
-    emit_str(&mut c.out, buf_str(&arms));
-    emit_str(&mut c.out, " _r"); emit_usize(&mut c.out, id as usize); emit_str(&mut c.out, "; })");
-    ty
-}
+
+fn emit_block(c: &mut Cc) -> Ty { ex_stmt::emit_block(c) }

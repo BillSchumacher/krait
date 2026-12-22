@@ -2,9 +2,7 @@
 
 Krait is a verified systems language with machine-learning numerics built in. You write `.kr`. The compiler proves the shapes, the borrows, and the bounds, then hands you a binary.
 
-The Rust compiler in this repository already covers [Phases 1–3](docs/SPEC.md): a decidable shape solver, SMT proofs through Z3 and CVC5, an LLVM backend, SIMD and float modes, `mmap`, proved `cdylib` exports, reverse-mode autodiff, GPU lowering to PTX and Metal, and release monomorphization.
-
-The Krait compiler in [`selfhost/krait.kr`](selfhost/krait.kr) now compiles itself and links the C it emits. Rust stays the bootstrap host until that compiler matches it. The checklist is [docs/RETIRING_RUST.md](docs/RETIRING_RUST.md).
+The compiler in this repository is [`selfhost/krait.kr`](selfhost/krait.kr). It compiles itself, emits C, and links a native binary. Bootstrap starts from the previous release binary. The retirement checklist is [docs/RETIRING_RUST.md](docs/RETIRING_RUST.md).
 
 ```kr
 fn add(a: i32, b: i32) -> i32
@@ -46,11 +44,11 @@ It also cites the SMT, Hoare/Dijkstra, LLVM, numeric-format, `mmap`, autodiff, C
 
 ## Build
 
-Rust 1.83+, LLVM/Clang 18, Z3, and optionally CVC5.
+Clang, and a previous `krait` release binary. CI pins that bootstrap compiler at `v0.1.7`.
 
 ```bash
-cargo build --workspace
-cargo test --workspace
+KRAIT_BIN=./krait ./scripts/selfcompile.sh
+KRAIT_BIN=/tmp/krait-selfhost-bootstrap/stage3 ./scripts/test-selfhost.sh
 ```
 
 ## Commands
@@ -116,19 +114,12 @@ CI downloads the `v0.1.7` self-hosted binary across `linux-amd64`, `linux-arm64`
 
 ## Layout
 
-Dependencies point inward.
-
-- `krait-domain` — syntax, types, HIR, MIR
-- `krait-ports` — solver, backend, filesystem, and Tier 2 traits
-- `krait-application` — lexer, parser, types, borrow and linearity, verification conditions, check/build/test/axioms
-- `krait-adapters` — Z3, CVC5, LLVM, the incremental cache, and the Tier 2 stub
-- `krait-runtime` — allocator, mmap and SIGBUS, float state, atomics, NUMA and shared memory, FFI trampolines, and `exec` for the self-hosted driver
-- `krait-cli` — the `krait` binary
-- `selfhost/` — the Krait compiler, including `krait.kr` and `link.kr`
-- `scripts/selfcompile.sh` — the three-stage bootstrap from a `krait` binary; later stages emit the runtime ABI
+- `selfhost/` — the Krait compiler, including `krait.kr`, `link.kr`, and the runtime
+- `scripts/selfcompile.sh` — the bootstrap from a previous `krait` binary through a stage2/stage3 fixed point
+- `scripts/ci-bootstrap.sh` — download the pinned release binary, bootstrap, test, and package
+- `tests/selfhost/` — the standalone compiler suite
+- `examples/` — sample programs
 - `python/krait_runtime` — a thin ctypes wrapper over the proved C ABI
-
-Unit tests use in-memory fakes. Integration tests run real LLVM and Z3.
 
 ## In the tree
 
@@ -139,7 +130,6 @@ Unit tests use in-memory fakes. Integration tests run real LLVM and Z3.
 - `examples/dot_bf16.kr` — a proved `bf16` dot kernel exported as a stable C ABI `cdylib`
 - `examples/gpu_dot.kr` — a `#[gpu_kernel]` dot product with a cuBLAS contract
 - `examples/tiny_transformer.kr` — a tiny transformer-style trainer that prints `cpu_loss_decreased`
-- `selfhost/lexer.kr` — the stage-0 lexer, compiled by the Rust host
-- Stage 1: `struct` fields and literals, `Buf` (`buf_new`, `buf_push`, `buf_len`, `buf_byte`, `buf_str`), and `mod` / `use`
-- `selfhost/parser.kr`, `selfhost/typeck.kr`, `selfhost/codegen.kr` — parser, type checker, and C emitter for `examples/add.kr`
-- `selfhost/krait.kr` — the stage-6 compiler. `selfhost/link.kr` turns `--target` and `--static` into the `clang` arguments
+- `selfhost/krait.kr` — the compiler driver. `selfhost/link.kr` turns `--target` and `--static` into the `clang` arguments
+- `selfhost/runtime.kr` — the runtime linked into every self-hosted binary
+- `tests/selfhost/run.py` — the standalone suite run by `scripts/test-selfhost.sh`

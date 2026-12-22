@@ -39,17 +39,18 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   echo "darwin bootstrap with ${BIN} (${TARGET})"
   "$BIN" build selfhost/krait.kr --unproved --dynamic --target "$TARGET" --emit-c "$WORKDIR/stage1.c" -o "$WORKDIR/stage1"
   "$WORKDIR/stage1" build selfhost/krait.kr --unproved --dynamic --target "$TARGET" --emit-c "$WORKDIR/stage2.c" -o "$WORKDIR/stage2"
-  if cmp -s "$WORKDIR/stage1.c" "$WORKDIR/stage2.c"; then
-    echo "fixed-point: stage1 and stage2 emitted C are equivalent"
+  "$WORKDIR/stage2" build selfhost/krait.kr --unproved --dynamic --target "$TARGET" --emit-c "$WORKDIR/stage3.c" -o "$WORKDIR/stage3"
+  if cmp -s "$WORKDIR/stage2.c" "$WORKDIR/stage3.c"; then
+    echo "fixed-point: stage2 and stage3 emitted C are equivalent"
   else
-    echo "fixed-point check failed: stage1.c and stage2.c differ" >&2
-    diff -u "$WORKDIR/stage1.c" "$WORKDIR/stage2.c" | head -80 >&2 || true
+    echo "fixed-point check failed: stage2.c and stage3.c differ" >&2
+    diff -u "$WORKDIR/stage2.c" "$WORKDIR/stage3.c" | head -80 >&2 || true
     exit 1
   fi
-  echo "test selfhost suite with stage2"
-  KRAIT_BIN="$WORKDIR/stage2" KRAIT_TEST_LINK=--dynamic KRAIT_TARGET="$TARGET" "$ROOT/scripts/test-selfhost.sh"
-  echo "release with stage2"
-  KRAIT_BIN="$WORKDIR/stage2" \
+  echo "test selfhost suite with stage3"
+  KRAIT_BIN="$WORKDIR/stage3" KRAIT_TEST_LINK=--dynamic KRAIT_TARGET="$TARGET" "$ROOT/scripts/test-selfhost.sh"
+  echo "release with stage3"
+  KRAIT_BIN="$WORKDIR/stage3" \
     KRAIT_SELFHOST_RELEASE=1 \
     KRAIT_TARGET="$TARGET" \
     KRAIT_DIST="${KRAIT_DIST:-$WORKDIR/dist}" \

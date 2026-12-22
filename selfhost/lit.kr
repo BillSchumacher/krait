@@ -4,8 +4,10 @@ mod lex;
 mod tab;
 mod util;
 use cx::Cc;
+use cx::bump;
 use cx::eat;
 use cx::expect;
+use cx::peek;
 use cx::intern_tok;
 use cx::qualify;
 use cx::tok_start;
@@ -36,7 +38,18 @@ fn emit_qname(c: &mut Cc) -> usize {
     let i: usize = c.i;
     expect(c, lex::kind_ident());
     let mut name: usize = intern_tok(c, i);
-    if eat(c, lex::kind_coloncolon()) {
+    if peek(c) == lex::kind_coloncolon() && c.i + 1 < buf_len(&c.kinds) && buf_byte(&c.kinds, c.i + 1) == lex::kind_lt() {
+        bump(c);
+        bump(c);
+        let mut d: i32 = 1;
+        while d > 0 && peek(c) != lex::kind_eof() {
+            if eat(c, lex::kind_lt()) { d = d + 1; }
+            else if eat(c, lex::kind_gt()) { d = d - 1; }
+            else { bump(c); }
+        }
+        name = resolve_val(c, name);
+        c.last_is_fn = 2;
+    } else if eat(c, lex::kind_coloncolon()) {
         let j: usize = c.i;
         expect(c, lex::kind_ident());
         let right: usize = intern_tok(c, j);

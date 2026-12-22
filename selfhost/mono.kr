@@ -166,7 +166,159 @@ fn push_key(list_b: &mut Buf, list_off: &mut Buf, list_len: &mut Buf, key: str) 
     }
 }
 
+fn arg_is_param(src: str, arg_s: usize, arg_l: usize, tp_s: &Buf, tp_l: &Buf) -> bool {
+    let cnt: usize = buf_len(tp_s) / 4;
+    let mut i: usize = 0;
+    while i < cnt {
+        if slice_eq(src, arg_s, arg_l, read_u32(tp_s, i), read_u32(tp_l, i)) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn collect_generics(t: &Tokens, n: usize, gn_s: &mut Buf, gn_l: &mut Buf, gn_tpoff: &mut Buf, gn_tpcnt: &mut Buf, gn_pi: &mut Buf, gn_end: &mut Buf, tp_s: &mut Buf, tp_l: &mut Buf) {
+    let mut brace_depth: i32 = 0;
+    let mut i: usize = 0;
+    while i < n {
+        let k: u8 = tok_kind(t, i);
+        if k == lex::kind_lbrace() {
+            brace_depth = brace_depth + 1;
+        } else if k == lex::kind_rbrace() {
+            brace_depth = brace_depth - 1;
+        } else if brace_depth == 0 && k == lex::kind_fn() && i + 2 < n && tok_kind(t, i + 1) == lex::kind_ident() && tok_kind(t, i + 2) == lex::kind_lt() {
+            note_generic(t, n, i, gn_s, gn_l, gn_tpoff, gn_tpcnt, gn_pi, gn_end, tp_s, tp_l);
+        }
+        i = i + 1;
+    }
+}
+
+fn note_generic(t: &Tokens, n: usize, i: usize, gn_s: &mut Buf, gn_l: &mut Buf, gn_tpoff: &mut Buf, gn_tpcnt: &mut Buf, gn_pi: &mut Buf, gn_end: &mut Buf, tp_s: &mut Buf, tp_l: &mut Buf) {
+    let name_s: usize = tok_start(t, i + 1);
+    let name_l: usize = tok_len(t, i + 1);
+    let tpoff: usize = buf_len(tp_s) / 4;
+    let mut tpcnt: usize = 0;
+    let mut has_const: i32 = 0;
+    let mut j: usize = i + 3;
+    while j < n && tok_kind(t, j) != lex::kind_gt() && has_const == 0 {
+        if tok_kind(t, j) == lex::kind_const() {
+            has_const = 1;
+        } else {
+            if tok_kind(t, j) == lex::kind_ident() {
+                push_u32(tp_s, tok_start(t, j));
+                push_u32(tp_l, tok_len(t, j));
+                tpcnt = tpcnt + 1;
+            }
+            j = j + 1;
+        }
+    }
+    if has_const == 0 && tpcnt > 0 && j + 1 < n && tok_kind(t, j) == lex::kind_gt() && tok_kind(t, j + 1) == lex::kind_lparen() {
+        let pi: usize = j + 1;
+        let end_i: usize = find_body_end(t, pi);
+        if end_i > pi {
+            push_u32(gn_s, name_s);
+            push_u32(gn_l, name_l);
+            push_u32(gn_tpoff, tpoff);
+            push_u32(gn_tpcnt, tpcnt);
+            push_u32(gn_pi, pi);
+            push_u32(gn_end, end_i);
+        }
+    }
+}
+
+fn parse_targs(t: &Tokens, n: usize, start: usize, arg_s: &mut Buf, arg_l: &mut Buf) -> usize {
+    let mut j: usize = start;
+    let mut depth: i32 = 1;
+    let mut cur_s: usize = 0;
+    let mut cur_set: i32 = 0;
+    let mut cur_e: usize = 0;
+    while j < n && depth > 0 {
+        let kj: u8 = tok_kind(t, j);
+        if kj == lex::kind_lt() {
+            if cur_set == 0 { cur_s = tok_start(t, j); cur_set = 1; }
+            cur_e = tok_start(t, j) + tok_len(t, j);
+            depth = depth + 1;
+        } else if kj == lex::kind_gt() {
+            depth = depth - 1;
+            if depth == 0 {
+                if cur_set == 1 {
+                    push_u32(arg_s, cur_s);
+                    push_u32(arg_l, cur_e - cur_s);
+                }
+            } else {
+                cur_e = tok_start(t, j) + tok_len(t, j);
+            }
+        } else if kj == lex::kind_comma() && depth == 1 {
+            if cur_set == 1 {
+                push_u32(arg_s, cur_s);
+                push_u32(arg_l, cur_e - cur_s);
+                cur_set = 0;
+            }
+        } else {
+            if cur_set == 0 { cur_s = tok_start(t, j); cur_set = 1; }
+            cur_e = tok_start(t, j) + tok_len(t, j);
+        }
+        j = j + 1;
+    }
+    if depth != 0 { return 0; }
+    j
+}
+
+fn emit_clone(clones: &mut Buf, src: str, t: &Tokens, pi: usize, end_i: usize, want: usize, tp_s: &Buf, tp_l: &Buf, tpoff: usize, arg_s: &Buf, arg_l: &Buf, aoff: usize, mname: str) {
+    emit_nl(clones);
+    emit_str(clones, "fn ");
+    emit_str(clones, mname);
+    let mut p: usize = pi;
+    let mut prev_end: usize = tok_start(t, pi);
+    while p < end_i {
+        let ps: usize = tok_start(t, p);
+        let pl: usize = tok_len(t, p);
+        if ps > prev_end {
+            emit_slice(clones, src, prev_end, ps - prev_end);
+        }
+        let mut sub_idx: usize = want;
+        if tok_kind(t, p) == lex::kind_ident() {
+            let mut q: usize = 0;
+            while q < want && sub_idx == want {
+                if slice_eq(src, ps, pl, read_u32(tp_s, tpoff + q), read_u32(tp_l, tpoff + q)) {
+                    sub_idx = q;
+                }
+                q = q + 1;
+            }
+        }
+        if sub_idx < want {
+            emit_slice(clones, src, read_u32(arg_s, aoff + sub_idx), read_u32(arg_l, aoff + sub_idx));
+        } else {
+            emit_slice(clones, src, ps, pl);
+        }
+        prev_end = ps + pl;
+        p = p + 1;
+    }
+    emit_nl(clones);
+}
+
 fn specialize(src: str) -> str {
+    let mut cur: str = src;
+    let mut n: i32 = 0;
+    while n < 8 && has_turbofish(cur) {
+        let next: str = specialize_once(cur);
+        if str_len(next) == str_len(cur) {
+            let mut same: i32 = 1;
+            let mut k: usize = 0;
+            while k < str_len(cur) {
+                if str_byte(next, k) != str_byte(cur, k) { same = 0; }
+                k = k + 1;
+            }
+            if same == 1 { return cur; }
+        }
+        cur = next;
+        n = n + 1;
+    }
+    cur
+}
+
+fn specialize_once(src: str) -> str {
     if has_turbofish(src) == false {
         return src;
     }
@@ -183,48 +335,7 @@ fn specialize(src: str) -> str {
     let mut tp_s: Buf = buf_new();
     let mut tp_l: Buf = buf_new();
 
-    let mut brace_depth: i32 = 0;
-    let mut i: usize = 0;
-    while i < n {
-        let k: u8 = tok_kind(&t, i);
-        if k == lex::kind_lbrace() {
-            brace_depth = brace_depth + 1;
-        } else if k == lex::kind_rbrace() {
-            brace_depth = brace_depth - 1;
-        } else if brace_depth == 0 && k == lex::kind_fn() && i + 2 < n && tok_kind(&t, i + 1) == lex::kind_ident() && tok_kind(&t, i + 2) == lex::kind_lt() {
-            let name_s: usize = tok_start(&t, i + 1);
-            let name_l: usize = tok_len(&t, i + 1);
-            let tpoff: usize = buf_len(&tp_s) / 4;
-            let mut tpcnt: usize = 0;
-            let mut has_const: i32 = 0;
-            let mut j: usize = i + 3;
-            while j < n && tok_kind(&t, j) != lex::kind_gt() && has_const == 0 {
-                if tok_kind(&t, j) == lex::kind_const() {
-                    has_const = 1;
-                } else {
-                    if tok_kind(&t, j) == lex::kind_ident() {
-                        push_u32(&mut tp_s, tok_start(&t, j));
-                        push_u32(&mut tp_l, tok_len(&t, j));
-                        tpcnt = tpcnt + 1;
-                    }
-                    j = j + 1;
-                }
-            }
-            if has_const == 0 && tpcnt > 0 && j + 1 < n && tok_kind(&t, j) == lex::kind_gt() && tok_kind(&t, j + 1) == lex::kind_lparen() {
-                let pi: usize = j + 1;
-                let end_i: usize = find_body_end(&t, pi);
-                if end_i > pi {
-                    push_u32(&mut gn_s, name_s);
-                    push_u32(&mut gn_l, name_l);
-                    push_u32(&mut gn_tpoff, tpoff);
-                    push_u32(&mut gn_tpcnt, tpcnt);
-                    push_u32(&mut gn_pi, pi);
-                    push_u32(&mut gn_end, end_i);
-                }
-            }
-        }
-        i = i + 1;
-    }
+    collect_generics(&t, n, &mut gn_s, &mut gn_l, &mut gn_tpoff, &mut gn_tpcnt, &mut gn_pi, &mut gn_end, &mut tp_s, &mut tp_l);
 
     let gcnt: usize = buf_len(&gn_s) / 4;
     if gcnt == 0 {
@@ -241,7 +352,7 @@ fn specialize(src: str) -> str {
     let mut rewrote: i32 = 0;
 
     let mut pos: usize = 0;
-    i = 0;
+    let mut i: usize = 0;
     while i < n {
         let mut matched: i32 = 0;
         let prev_dot: bool = i > 0 && tok_kind(&t, i - 1) == lex::kind_dot();
@@ -259,43 +370,18 @@ fn specialize(src: str) -> str {
             if gidx < gcnt {
                 let want: usize = read_u32(&gn_tpcnt, gidx);
                 let aoff: usize = buf_len(&arg_s) / 4;
-                let mut acnt: usize = 0;
-                let mut j: usize = i + 3;
-                let mut depth: i32 = 1;
-                let mut cur_s: usize = 0;
-                let mut cur_set: i32 = 0;
-                let mut cur_e: usize = 0;
-                while j < n && depth > 0 {
-                    let kj: u8 = tok_kind(&t, j);
-                    if kj == lex::kind_lt() {
-                        if cur_set == 0 { cur_s = tok_start(&t, j); cur_set = 1; }
-                        cur_e = tok_start(&t, j) + tok_len(&t, j);
-                        depth = depth + 1;
-                    } else if kj == lex::kind_gt() {
-                        depth = depth - 1;
-                        if depth == 0 {
-                            if cur_set == 1 {
-                                push_u32(&mut arg_s, cur_s);
-                                push_u32(&mut arg_l, cur_e - cur_s);
-                                acnt = acnt + 1;
-                            }
-                        } else {
-                            cur_e = tok_start(&t, j) + tok_len(&t, j);
-                        }
-                    } else if kj == lex::kind_comma() && depth == 1 {
-                        if cur_set == 1 {
-                            push_u32(&mut arg_s, cur_s);
-                            push_u32(&mut arg_l, cur_e - cur_s);
-                            acnt = acnt + 1;
-                            cur_set = 0;
-                        }
-                    } else {
-                        if cur_set == 0 { cur_s = tok_start(&t, j); cur_set = 1; }
-                        cur_e = tok_start(&t, j) + tok_len(&t, j);
+                let j: usize = parse_targs(&t, n, i + 3, &mut arg_s, &mut arg_l);
+                let acnt: usize = (buf_len(&arg_s) / 4) - aoff;
+                let depth: i32 = if j == 0 { 1 } else { 0 };
+                let mut concrete: i32 = 1;
+                let mut ai: usize = 0;
+                while ai < acnt {
+                    if arg_is_param(src, read_u32(&arg_s, aoff + ai), read_u32(&arg_l, aoff + ai), &tp_s, &tp_l) {
+                        concrete = 0;
                     }
-                    j = j + 1;
+                    ai = ai + 1;
                 }
-                if depth == 0 && acnt == want && j < n && tok_kind(&t, j) == lex::kind_lparen() {
+                if concrete == 1 && depth == 0 && acnt == want && j < n && tok_kind(&t, j) == lex::kind_lparen() {
                     let mname: str = build_mangled(src, &t, cs, cl, &arg_s, &arg_l, aoff, acnt);
                     // Emit original bytes up to call identifier, then mangled name up to `(`.
                     emit_slice(&mut out, src, pos, cs - pos);
@@ -309,36 +395,7 @@ fn specialize(src: str) -> str {
                         let tpoff: usize = read_u32(&gn_tpoff, gidx);
                         let pi: usize = read_u32(&gn_pi, gidx);
                         let end_i: usize = read_u32(&gn_end, gidx);
-                        emit_nl(&mut clones);
-                        emit_str(&mut clones, "fn ");
-                        emit_str(&mut clones, mname);
-                        let mut p: usize = pi;
-                        let mut prev_end: usize = tok_start(&t, pi);
-                        while p < end_i {
-                            let ps: usize = tok_start(&t, p);
-                            let pl: usize = tok_len(&t, p);
-                            if ps > prev_end {
-                                emit_slice(&mut clones, src, prev_end, ps - prev_end);
-                            }
-                            let mut sub_idx: usize = want;
-                            if tok_kind(&t, p) == lex::kind_ident() {
-                                let mut q: usize = 0;
-                                while q < want && sub_idx == want {
-                                    if slice_eq(src, ps, pl, read_u32(&tp_s, tpoff + q), read_u32(&tp_l, tpoff + q)) {
-                                        sub_idx = q;
-                                    }
-                                    q = q + 1;
-                                }
-                            }
-                            if sub_idx < want {
-                                emit_slice(&mut clones, src, read_u32(&arg_s, aoff + sub_idx), read_u32(&arg_l, aoff + sub_idx));
-                            } else {
-                                emit_slice(&mut clones, src, ps, pl);
-                            }
-                            prev_end = ps + pl;
-                            p = p + 1;
-                        }
-                        emit_nl(&mut clones);
+                        emit_clone(&mut clones, src, &t, pi, end_i, want, &tp_s, &tp_l, tpoff, &arg_s, &arg_l, aoff, mname);
                     }
                 }
             }
