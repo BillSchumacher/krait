@@ -24,6 +24,8 @@ int krait_map_try_u8(unsigned long addr, unsigned long i);
 
 static int krait_map_scope;
 static int krait_map_faulted;
+static unsigned long krait_map_iter;
+static unsigned long krait_map_iter_addr;
 
 static void krait_map_on_fault(int sig) {
     (void)sig;
@@ -108,6 +110,33 @@ int krait_fault_leave(void) {
         krait_map_scope = krait_map_scope - 1;
     }
     return hit;
+}
+
+unsigned long krait_slice_iter(unsigned long addr) {
+    if (addr == 0 || addr != krait_map_addr) {
+        krait_map_iter_addr = 0;
+        krait_map_iter = 0;
+        return 0;
+    }
+    krait_map_iter_addr = addr;
+    krait_map_iter = 0;
+    return addr;
+}
+
+int krait_slice_next(void) {
+    int b;
+    if (krait_map_iter_addr == 0 || krait_map_iter_addr != krait_map_addr) {
+        return -1;
+    }
+    if (krait_map_iter >= krait_map_n) {
+        return -2;
+    }
+    b = krait_map_try_u8(krait_map_iter_addr, krait_map_iter);
+    if (b < 0) {
+        return -1;
+    }
+    krait_map_iter = krait_map_iter + 1;
+    return b;
 }
 
 int krait_slice_u8(unsigned long addr, unsigned long i) {

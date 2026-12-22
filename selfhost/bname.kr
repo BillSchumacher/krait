@@ -62,5 +62,7 @@ fn emit_low_name(c: &mut Cc, name: usize) {
     else if tab::name_eq_lit(&c.tab, name, "slice_u8") { emit_str(&mut c.out, "krait_slice_u8"); }
     else if tab::name_eq_lit(&c.tab, name, "fault_enter") { emit_str(&mut c.out, "krait_fault_enter"); }
     else if tab::name_eq_lit(&c.tab, name, "fault_leave") { emit_str(&mut c.out, "krait_fault_leave"); }
+    else if tab::name_eq_lit(&c.tab, name, "slice_iter") { emit_str(&mut c.out, "krait_slice_iter"); }
+    else if tab::name_eq_lit(&c.tab, name, "slice_next") { emit_str(&mut c.out, "krait_slice_next"); }
     else { emit_cname(c, name); }
 }
