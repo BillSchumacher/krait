@@ -233,7 +233,15 @@ fn scan_use(c: &mut Cc) {
 fn scan_fn(c: &mut Cc) {
     let i: usize = c.i;
     expect(c, lex::kind_ident());
-    let name: usize = qualify_def(c, intern_tok(c, i));
+    let raw: usize = intern_tok(c, i);
+    let name: usize = qualify_def(c, raw);
+    if tab::lookup_fn(&c.tab, name) < buf_len(&c.tab.fn_arity) {
+        let mut m: Buf = buf_new();
+        util::emit_str(&mut m, "duplicate function `");
+        util::emit_str(&mut m, cx::buf_name(c, raw));
+        util::emit_str(&mut m, "`");
+        diag::mark_now(c, "K0101", buf_str(&m));
+    }
     push_u32(&mut c.tab.fn_name, name);
     let cg_off: usize = buf_len(&c.tab.cg_names) / 4;
     let cg_cnt: usize = cx::parse_const_params(c);

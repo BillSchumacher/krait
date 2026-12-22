@@ -460,7 +460,11 @@ fn emit_ident_primary(c: &mut Cc) -> Ty {
     let fid: usize = lookup_fn(&c.tab, name);
     emit_fn_cname(c, name);
     if fid < buf_len(&c.tab.fn_arity) { return get_ty(&c.tab.fn_ret, fid); }
-    fail(c);
+    let mut m: Buf = buf_new();
+    emit_str(&mut m, "unresolved name `");
+    emit_str(&mut m, cx::buf_name(c, name));
+    emit_str(&mut m, "`");
+    diag::mark_now(c, "K0102", buf_str(&m));
     ty_err()
 }
 fn emit_fn_cname(c: &mut Cc, name: usize) {
