@@ -368,16 +368,46 @@ def test_async_cg_array_params(tmp: pathlib.Path) -> None:
     )
     assert_err_contains(run_krait("check", held, "--unproved"), "K0403")
 
-    ret = write_file(
+
+def test_async_cg_array_results(tmp: pathlib.Path) -> None:
+    src = write_file(
         tmp / "async_cg_array_ret.kr",
         "async fn id<const N: usize>(xs: [i32; N]) -> [i32; N] { xs }\n"
-        "fn main() -> i32 { 0 }\n",
+        "async fn head<const N: usize>(xs: &[i32; N]) -> &[i32; N] { xs }\n"
+        "async fn slot<const N: usize>(xs: &mut [i32; N]) -> &mut [i32; N] { xs }\n"
+        "fn main() -> i32 {\n"
+        "    let a: [i32; 2] = [3, 4];\n"
+        "    let fut: Future = id(a);\n"
+        "    let got: [i32; 2] = block_on(pin(fut));\n"
+        "    if got[0] != 3 { return 1; }\n"
+        "    if got[1] != 4 { return 2; }\n"
+        "    let lit: Future = id([5, 6]);\n"
+        "    let lit_got: [i32; 2] = block_on(pin(lit));\n"
+        "    if lit_got[0] != 5 { return 3; }\n"
+        "    let href: Future = head(&a);\n"
+        "    let seen: &[i32; 2] = block_on(pin(href));\n"
+        "    if seen[1] != 4 { return 4; }\n"
+        "    let mut b: [i32; 2] = [3, 4];\n"
+        "    let mfut: Future = slot(&mut b);\n"
+        "    let slot_ref: &mut [i32; 2] = block_on(pin(mfut));\n"
+        "    slot_ref[0] = 9;\n"
+        "    if b[0] != 9 { return 5; }\n"
+        "    0\n"
+        "}\n",
     )
-    assert_err_contains(
-        run_krait("check", ret, "--unproved"),
-        "K0201",
-        "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
+    build_and_run(tmp, "async_cg_array_ret", src, extra=["--unproved"])
+
+    held = write_file(
+        tmp / "async_cg_array_ret_hold.kr",
+        "async fn slot<const N: usize>(xs: &mut [i32; N]) -> &mut [i32; N] { xs }\n"
+        "fn main() -> i32 {\n"
+        "    let mut a: [i32; 2] = [3, 4];\n"
+        "    let fut: Future = slot(&mut a);\n"
+        "    a[0] = 8;\n"
+        "    block_on(pin(fut))[0]\n"
+        "}\n",
     )
+    assert_err_contains(run_krait("check", held, "--unproved"), "K0403")
 
 
 def test_async_slice_ref_params(tmp: pathlib.Path) -> None:

@@ -77,7 +77,7 @@ fn async_pointee_ok(ret: Ty) -> bool {
     p.kind == 2 || p.kind == 5 || p.kind == 6 || p.kind == 7 || p.kind == 8 || p.kind == 13
 }
 fn async_ret_ok(ret: Ty) -> bool {
-    if async_array_ref(ret) || async_simd_ref(ret) || async_tensor_ref(ret) || slice_ref(ret) || async_dev_ref(ret) { return true; }
+    if async_array_ref(ret) || async_simd_ref(ret) || async_tensor_ref(ret) || slice_ref(ret) || async_dev_ref(ret) || (ret.kind == 9 && ret.cg != 0 && (ret.is_ref == 0 || ret.is_ref == 1)) { return true; }
     if ret.is_ref == 1 { return async_pointee_ok(ret); }
     if ret.is_ref == 2 { return async_pointee_ok(ret); }
     if ret.is_ref != 0 { return false; }
