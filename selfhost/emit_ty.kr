@@ -462,19 +462,40 @@ fn emit_struct_def(c: &mut Cc, i: usize) {
     emit_nl_pre(c);
 }
 
+fn arr_ptr_ret(t: Ty) -> bool {
+    t.is_ref == 1 && t.kind == 9 && t.sid != 0 && t.cg == 0
+}
+fn emit_ret_head(c: &mut Cc, t: Ty) {
+    if arr_ptr_ret(t) {
+        emit_arr_elem(c, t);
+        emit_str(&mut c.out, " (*");
+        return;
+    }
+    emit_ty(c, t);
+    emit_str(&mut c.out, " ");
+}
+fn emit_ret_tail(c: &mut Cc, t: Ty) {
+    if arr_ptr_ret(t) == false { return; }
+    emit_str(&mut c.out, ")[");
+    emit_usize(&mut c.out, t.sid as usize);
+    emit_str(&mut c.out, "]");
+}
+
 fn emit_protos(c: &mut Cc) {
     let n: usize = buf_len(&c.tab.fn_arity);
     let mut i: usize = 0;
     while i < n {
         let save: Buf = c.out;
         c.out = buf_new();
-        emit_ty(c, get_ty(&c.tab.fn_ret, i));
-        emit_str(&mut c.out, " ");
+        let ret: Ty = get_ty(&c.tab.fn_ret, i);
+        emit_ret_head(c, ret);
         let nid: usize = read_u32(&c.tab.fn_name, i);
         emit_export_name(c, nid);
         emit_str(&mut c.out, "(");
         emit_proto_params(c, i);
-        emit_str(&mut c.out, ");");
+        emit_str(&mut c.out, ")");
+        emit_ret_tail(c, ret);
+        emit_str(&mut c.out, ";");
         emit_nl(&mut c.out);
         emit_str(&mut c.pre, buf_str(&c.out));
         if i < buf_len(&c.tab.fn_async) && buf_byte(&c.tab.fn_async, i) != 0 {
