@@ -105,16 +105,75 @@ fn emit_ty(c: &mut Cc, t: Ty) {
         emit_str(&mut c.out, "]");
         return;
     }
-    if t.is_ref == 1 {
-        if t.kind == 6 || t.kind == 5 { emit_str(&mut c.out, "void**"); }
+    if t.is_ref == 2 {
+        if t.kind == 5 || t.kind == 6 || t.kind == 7 || t.kind == 26 { emit_str(&mut c.out, "void*"); }
         else if t.kind == 8 { emit_sname(c, t.sid); emit_str(&mut c.out, "*"); }
+        else if t.kind == 9 { emit_arr_elem(c, t); emit_str(&mut c.out, "*"); }
+        else if t.kind == 12 { emit_scalar(c, t.elem); emit_str(&mut c.out, "*"); }
+        else if t.kind == 25 { emit_simd_ty(c, t); emit_str(&mut c.out, "*"); }
         else { emit_scalar_c(c, t.kind); emit_str(&mut c.out, "*"); }
         return;
     }
-    if t.kind == 5 || t.kind == 6 { emit_str(&mut c.out, "void*"); }
+    if t.is_ref == 1 {
+        if t.kind == 6 || t.kind == 5 { emit_str(&mut c.out, "void**"); }
+        else if t.kind == 26 { emit_str(&mut c.out, "void*"); }
+        else if t.kind == 8 { emit_sname(c, t.sid); emit_str(&mut c.out, "*"); }
+        else if t.kind == 25 { emit_simd_ty(c, t); emit_str(&mut c.out, "*"); }
+        else { emit_scalar_c(c, t.kind); emit_str(&mut c.out, "*"); }
+        return;
+    }
+    if t.kind == 5 || t.kind == 6 || t.kind == 26 { emit_str(&mut c.out, "void*"); }
     else if t.kind == 7 { emit_str(&mut c.out, "void"); }
     else if t.kind == 8 { emit_sname(c, t.sid); }
+    else if t.kind == 25 { emit_simd_ty(c, t); }
     else { emit_scalar_c(c, t.kind); }
+}
+
+fn emit_simd_ty(c: &mut Cc, t: Ty) {
+    let elem: u8 = tab::elem_kind(t.elem);
+    let mut i: usize = 0;
+    while i + 1 < buf_len(&c.simd_seen) {
+        if buf_byte(&c.simd_seen, i) == elem && buf_byte(&c.simd_seen, i + 1) == t.sid {
+            emit_str(&mut c.out, "Kv_");
+            emit_usize(&mut c.out, elem as usize);
+            emit_str(&mut c.out, "_");
+            emit_usize(&mut c.out, t.sid as usize);
+            return;
+        }
+        i = i + 2;
+    }
+    buf_push(&mut c.simd_seen, elem);
+    buf_push(&mut c.simd_seen, t.sid);
+    emit_str(&mut c.pre, "typedef struct { ");
+    let save0: Buf = c.out;
+    c.out = buf_new();
+    emit_scalar(c, elem);
+    emit_str(&mut c.pre, buf_str(&c.out));
+    c.out = save0;
+    emit_str(&mut c.pre, " e[");
+    let save1: Buf = c.out;
+    c.out = buf_new();
+    emit_usize(&mut c.out, t.sid as usize);
+    emit_str(&mut c.pre, buf_str(&c.out));
+    c.out = save1;
+    emit_str(&mut c.pre, "]; } Kv_");
+    let save2: Buf = c.out;
+    c.out = buf_new();
+    emit_usize(&mut c.out, elem as usize);
+    emit_str(&mut c.pre, buf_str(&c.out));
+    c.out = save2;
+    emit_str(&mut c.pre, "_");
+    let save3: Buf = c.out;
+    c.out = buf_new();
+    emit_usize(&mut c.out, t.sid as usize);
+    emit_str(&mut c.pre, buf_str(&c.out));
+    c.out = save3;
+    emit_str(&mut c.pre, ";");
+    emit_nl_pre(c);
+    emit_str(&mut c.out, "Kv_");
+    emit_usize(&mut c.out, elem as usize);
+    emit_str(&mut c.out, "_");
+    emit_usize(&mut c.out, t.sid as usize);
 }
 
 fn emit_scalar_c(c: &mut Cc, kind: u8) {
