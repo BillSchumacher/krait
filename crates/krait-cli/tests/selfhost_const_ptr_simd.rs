@@ -105,7 +105,7 @@ fn selfhost_supports_const_fns_raw_ptrs_simd_and_device_tensor() {
 
     write_src(
         "/tmp/krait-simd-dev.kr",
-        "#[forbid_nan]\n#[gpu_kernel]\nfn widen(v: Simd<i32, 4>, w: Simd<bf16, 8>) -> i32 { 0 }\n#[total]\n#[specialize]\n#[float_mode(ftz, daz)]\n#[runtime_check]\nfn dev_same(a: DeviceTensor<f32, [4], cuda>, b: DeviceTensor<f32, [8], cuda>) -> i32 { 0 }\nfn main() -> i32 { 0 }\n",
+        "#[forbid_nan]\n#[gpu_kernel]\nfn widen(v: Simd<i32, 4>, w: Simd<bf16, 8>) -> i32 { 0 }\n#[total]\n#[specialize]\n#[float_mode(ftz, daz)]\n#[runtime_check]\nfn dev_same(a: &DeviceTensor<f32, [4], cuda>, b: &DeviceTensor<f32, [8], cuda>) -> i32 { 0 }\nfn main() -> i32 { 0 }\n",
     );
     build_emit_run(
         &driver,

@@ -66,6 +66,10 @@ fn widef(t: Ty) -> bool {
     t.is_ref == 0 && (t.kind == 10 || t.kind == 14)
 }
 
+fn is_linear(t: Ty) -> bool {
+    t.is_ref == 0 && (t.kind == 6 || t.kind == 12 || t.kind == 26)
+}
+
 fn ty_ref(t: Ty, is_mut: u8) -> Ty {
     Ty { kind: t.kind, is_ref: 1, is_mut: is_mut, sid: t.sid, elem: t.elem, cg: t.cg }
 }

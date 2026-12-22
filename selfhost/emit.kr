@@ -68,6 +68,7 @@ fn emit_fn(c: &mut Cc) {
         let pn: usize = intern_tok(c, pi);
         arr::emit_decl(c, pty, pn);
         add_local(&mut c.tab, pn, pty);
+        borrow::note_lin(c, pn, pty);
         k = k + 1;
         if eat(c, lex::kind_comma()) == false { going = 0; }
     }
@@ -91,5 +92,6 @@ fn emit_fn(c: &mut Cc) {
     c.want_ret = 1;
     let _ = ex::emit_block(c);
     c.want_ret = 0;
+    borrow::finish_fn(c);
     c.tab.cg_cnt = 0;
 }
