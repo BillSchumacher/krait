@@ -477,3 +477,51 @@ fn emit_cast_open(c: &mut Cc, elem: u8) {
     emit_elem(c, elem);
     emit_str(&mut c.out, "*)(");
 }
+fn cg_array_val(t: Ty) -> bool {
+    t.is_ref == 0 && t.kind == 9 && t.cg != 0
+}
+fn emit_cap_ty(c: &mut Cc, cap: &mut Buf, t: Ty) {
+    let save: Buf = c.out;
+    c.out = buf_new();
+    emit_ty(c, t);
+    emit_str(cap, buf_str(&c.out));
+    c.out = save;
+}
+fn emit_async_cg_len(c: &mut Cc, cap: &mut Buf, at: Ty) {
+    let got: Ty = tab::ty_deref(at);
+    if got.sid != 0 {
+        emit_usize(cap, got.sid as usize);
+        return;
+    }
+    if got.cg != 0 {
+        let save: Buf = c.out;
+        c.out = buf_new();
+        emit_cname(c, range::len_name(c, got.cg));
+        emit_str(cap, buf_str(&c.out));
+        c.out = save;
+        return;
+    }
+    c.tab.err = 1;
+    emit_str(cap, "0");
+}
+fn emit_async_cg_ptr(c: &mut Cc, cap: &mut Buf, at: Ty, arg_piece: str, by_val: i32) {
+    let got: Ty = tab::ty_deref(at);
+    emit_str(cap, "(");
+    emit_cap_ty(c, cap, Ty { kind: 9, is_ref: 0, is_mut: 0, sid: 0, elem: tab::arr_elem(got), cg: 1 });
+    emit_str(cap, ")(");
+    if by_val != 0 && got.is_ref == 0 && got.kind == 9 && got.sid != 0 && got.cg == 0 {
+        emit_str(cap, "({ ");
+        emit_cap_ty(c, cap, got);
+        emit_str(cap, " _cg = ");
+        if str_len(arg_piece) > 0 && str_byte(arg_piece, 0) == 123 {
+            emit_str(cap, "(");
+            emit_cap_ty(c, cap, got);
+            emit_str(cap, ")");
+        }
+        emit_str(cap, arg_piece);
+        emit_str(cap, "; _cg.e; })");
+    } else {
+        emit_str(cap, arg_piece);
+    }
+    emit_str(cap, ")");
+}
