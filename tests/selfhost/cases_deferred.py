@@ -338,6 +338,35 @@ def test_slice_try_copy_and_fault_scope(tmp: pathlib.Path) -> None:
         )
 
 
+def test_slice_try_iter(tmp: pathlib.Path) -> None:
+    mapped = tmp / "iter.bin"
+    mapped.write_bytes(b"hello-map")
+    src = write_file(
+        tmp / "slice_iter.kr",
+        "fn main() -> i32 {\n"
+        f"    let path: str = \"{mapped}\";\n"
+        "    let opened: usize = map_open(path);\n"
+        "    if opened == 0 { return 1; }\n"
+        "    let slice: MappedSlice = map_slice();\n"
+        "    if slice_iter(slice) == 0 { return 2; }\n"
+        "    let mut n: i32 = 0;\n"
+        "    let mut b: i32 = slice_next();\n"
+        "    while b >= 0 {\n"
+        "        n = n + 1;\n"
+        "        b = slice_next();\n"
+        "    }\n"
+        "    if n != 9 { return 3; }\n"
+        "    if b != -2 { return 4; }\n"
+        "    if slice_iter(slice) == 0 { return 5; }\n"
+        "    if slice_next() != 104 { return 6; }\n"
+        "    if write_file(path, \"\") != 0 { return 7; }\n"
+        "    if slice_next() != -1 { return 8; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_and_run(tmp, "slice_iter", src, extra=["--unproved"])
+
+
 def test_llvm_file_module(tmp: pathlib.Path) -> None:
     write_file(tmp / "outer.kr", "fn one() -> i32 { 1 }\n")
     main = write_file(
