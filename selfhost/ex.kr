@@ -381,21 +381,28 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
 fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str) -> Ty {
     let ret: Ty = get_ty(&c.tab.fn_ret, fid);
     if tab::async_ret_ok(ret) == false || argc > 4 || async_params_ok(c, fid, argc) == 0 {
-        diag::mark_now(c, "K0201", "async fn needs i32 parameters and an i32, bool, or usize result");
+        diag::mark_now(c, "K0201", "async fn needs i32, bool, or usize parameters and an i32, bool, or usize result");
         return ty_err();
     }
     c.out = buf_new();
-    emit_str(&mut c.out, "krait_future_arm");
-    if ret.kind == 3 { emit_str(&mut c.out, "u"); }
-    if argc != 0 { emit_usize(&mut c.out, argc as usize); }
-    emit_str(&mut c.out, "(");
+    emit_str(&mut c.out, "krait_future_arm(krait_async_thunk_");
     emit_fn_cname(c, name);
+    emit_str(&mut c.out, ", ");
+    emit_usize(&mut c.out, argc as usize);
+    emit_async_arm_args(c, argc, args);
+    emit_str(&mut c.out, ")");
+    tab::ty_future_of(ret.kind)
+}
+fn emit_async_arm_args(c: &mut Cc, argc: u8, args: str) {
     if argc != 0 {
         emit_str(&mut c.out, ", ");
         emit_str(&mut c.out, args);
     }
-    emit_str(&mut c.out, ")");
-    tab::ty_future_of(ret.kind)
+    let mut k: u8 = argc;
+    while k < 4 {
+        emit_str(&mut c.out, ", 0");
+        k = k + 1;
+    }
 }
 fn finish_builtin(c: &mut Cc, callee_name: usize, argc: u8, last_at: Ty) -> Ty {
     if tab::name_eq_lit(&c.tab, callee_name, "block_on") {
@@ -424,7 +431,7 @@ fn async_params_ok(c: &Cc, fid: usize, argc: u8) -> i32 {
     let mut k: u8 = 0;
     while k < argc {
         let pty: Ty = get_ty(&c.tab.fn_ptys, off + k as usize);
-        if pty.kind != 1 || pty.is_ref != 0 { return 0; }
+        if tab::async_ret_ok(pty) == false { return 0; }
         k = k + 1;
     }
     1

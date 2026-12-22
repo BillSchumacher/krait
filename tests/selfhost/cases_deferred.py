@@ -407,13 +407,13 @@ def test_async_future_runs_on_block_on(tmp: pathlib.Path) -> None:
 def test_async_future_rejects_params_and_plain_block_on(tmp: pathlib.Path) -> None:
     params = write_file(
         tmp / "async_params.kr",
-        "async fn answer(n: usize) -> i32 { 1 }\n"
+        "async fn answer(n: str) -> i32 { 1 }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(
         run_krait("check", params, "--unproved"),
         "K0201",
-        "async fn needs i32 parameters",
+        "async fn needs i32, bool, or usize parameters",
     )
     plain = write_file(
         tmp / "async_plain.kr",
@@ -495,6 +495,22 @@ def test_async_future_bool_and_usize_results(tmp: pathlib.Path) -> None:
         "}\n",
     )
     build_and_run(tmp, "async_usize", wide, extra=["--unproved"])
+    mixed = write_file(
+        tmp / "async_mixed.kr",
+        "async fn pick(flag: bool, n: usize) -> usize {\n"
+        "    if flag { n } else { 0 as usize }\n"
+        "}\n"
+        "fn main() -> i32 {\n"
+        "    let mut n: usize = 2000000000 as usize;\n"
+        "    n = n + n;\n"
+        "    let fut: Future = pick(true, n);\n"
+        "    n = 1 as usize;\n"
+        "    let got: usize = block_on(pin(fut));\n"
+        "    let expect: usize = 2000000000 as usize;\n"
+        "    if got == expect + expect { 0 } else { 1 }\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_mixed", mixed, extra=["--unproved"])
     bad = write_file(
         tmp / "async_str.kr",
         "async fn name() -> str { \"x\" }\n"
@@ -503,7 +519,7 @@ def test_async_future_bool_and_usize_results(tmp: pathlib.Path) -> None:
     assert_err_contains(
         run_krait("check", bad, "--unproved"),
         "K0201",
-        "async fn needs i32 parameters",
+        "async fn needs i32, bool, or usize parameters",
     )
 
 

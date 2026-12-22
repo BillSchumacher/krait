@@ -26,6 +26,8 @@ use tab::add_local;
 use tab::clear_locals;
 use util::read_u32;
 use util::emit_str;
+use util::emit_nl;
+use util::emit_usize;
 
 fn emit_fn(c: &mut Cc) {
     range::clear_bounds(c);
@@ -105,8 +107,33 @@ fn emit_fn(c: &mut Cc) {
     finish_proofs(c, fid, ens_nontrue, body_a, body_b);
     c.want_ret = 0;
     borrow::finish_fn(c);
+    emit_async_thunk(c, name, fid);
     c.tab.cg_cnt = 0;
     c.tab.tp_cnt = 0;
+}
+fn emit_async_thunk(c: &mut Cc, name: usize, fid: usize) {
+    if fid >= buf_len(&c.tab.fn_async) || buf_byte(&c.tab.fn_async, fid) == 0 { return; }
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "static unsigned long krait_async_thunk_");
+    ex::emit_fn_cname(c, name);
+    emit_str(&mut c.out, "(void) { return (unsigned long)");
+    ex::emit_fn_cname(c, name);
+    emit_str(&mut c.out, "(");
+    let arity: usize = buf_byte(&c.tab.fn_arity, fid) as usize;
+    let off: usize = read_u32(&c.tab.fn_poff, fid);
+    let mut k: usize = 0;
+    while k < arity {
+        if k > 0 { emit_str(&mut c.out, ", "); }
+        let pty: Ty = get_ty(&c.tab.fn_ptys, off + k);
+        if pty.kind == 3 { emit_str(&mut c.out, "(unsigned long)"); }
+        else { emit_str(&mut c.out, "(int)"); }
+        emit_str(&mut c.out, "krait_future_arg(");
+        emit_usize(&mut c.out, k);
+        emit_str(&mut c.out, ")");
+        k = k + 1;
+    }
+    emit_str(&mut c.out, "); }");
+    emit_nl(&mut c.out);
 }
 
 fn take_contracts(c: &mut Cc) -> i32 {
