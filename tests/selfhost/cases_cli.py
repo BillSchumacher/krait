@@ -6,8 +6,10 @@ License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import subprocess
+import time
 
 from harness import (
     KRAIT,
@@ -202,6 +204,77 @@ def test_cli_opt_levels(tmp: pathlib.Path) -> None:
         raise AssertionError("optimized LLVM emission lost function definitions")
     if debug_ir == release_ir:
         raise AssertionError("debug and release LLVM IR should differ")
+
+
+def _object_mtimes(cache: pathlib.Path) -> dict[str, float]:
+    obj_dir = cache / "obj"
+    found = sorted(obj_dir.glob("*.o"))
+    if not found:
+        raise AssertionError(f"no cached objects in {obj_dir}")
+    return {path.name: path.stat().st_mtime for path in found}
+
+
+def test_object_cache_reuses_unchanged_functions(tmp: pathlib.Path) -> None:
+    src = tmp / "cache.kr"
+    cache = tmp / "obj-cache"
+    out = tmp / "cache-bin"
+
+    def build() -> None:
+        built = run_krait(
+            "build",
+            str(src),
+            "--unproved",
+            LINK_FLAG,
+            *TARGET_ARGS,
+            "--cache-dir",
+            str(cache),
+            "-o",
+            str(out),
+        )
+        assert_ok(built, "cached build")
+        ran = subprocess.run([str(out)], capture_output=True, text=True, check=False)
+        if ran.returncode != 0:
+            raise AssertionError(f"cached binary exited {ran.returncode}\n{ran.stderr}")
+
+    write_file(
+        src,
+        "fn add(a: i32, b: i32) -> i32 { a + b }\n"
+        "fn mul(a: i32, b: i32) -> i32 { a * b }\n"
+        "fn main() -> i32 {\n"
+        "    if add(2, 3) == 5 && mul(2, 3) == 6 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    build()
+    first = _object_mtimes(cache)
+    if len(first) < 3:
+        raise AssertionError(f"expected one object per function, got {sorted(first)}")
+    past = time.time() - 120
+    for name in first:
+        os.utime(cache / "obj" / name, (past, past))
+    build()
+    reused = _object_mtimes(cache)
+    if set(reused) != set(first):
+        raise AssertionError(f"unchanged rebuild replaced objects: {sorted(reused)}")
+    for name, mtime in reused.items():
+        if mtime > past + 1:
+            raise AssertionError(f"unchanged rebuild rewrote {name}")
+
+    write_file(
+        src,
+        "fn add(a: i32, b: i32) -> i32 { a + b }\n"
+        "fn mul(a: i32, b: i32) -> i32 { b * a }\n"
+        "fn main() -> i32 {\n"
+        "    if add(2, 3) == 5 && mul(2, 3) == 6 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    build()
+    edited = _object_mtimes(cache)
+    kept = [name for name in first if edited.get(name, 0) <= past + 1]
+    rebuilt = [name for name, mtime in edited.items() if mtime > past + 1]
+    if len(rebuilt) != 1:
+        raise AssertionError(f"one function edit rebuilt {rebuilt}")
+    if len(kept) < len(first) - 1:
+        raise AssertionError(f"one function edit kept {kept}")
 
 
 def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:

@@ -9,6 +9,7 @@ mod diag;
 mod emit;
 mod emit_ty;
 mod link;
+mod objcache;
 mod ll;
 mod ll_mod;
 mod rel;
@@ -141,7 +142,7 @@ fn cmd_test() -> i32 {
         eprint_line("test build failed");
         return 1;
     }
-    if link_user(cpath, bin, job.target, job.static_link, job.runtime, opt_level(&job)) != 0 {
+    if link_user(&c, cpath, bin, job.target, job.static_link, job.runtime, opt_level(&job)) != 0 {
         eprint_line("test build failed");
         return 1;
     }
@@ -208,7 +209,7 @@ fn release_build(bin: str, target: str) -> i32 {
     }
     let cpath: str = with_dot_c(bin);
     if write_file(cpath, emit_ty::finish(&mut c)) != 0 { return 1; }
-    if link_user(cpath, bin, target, 1, "", 3) != 0 {
+    if link_user(&c, cpath, bin, target, 1, "", 3) != 0 {
         eprint_line("release failed: link");
         return 1;
     }
@@ -291,7 +292,7 @@ fn emit_and_link(c: &mut Cc, job: &Job) -> i32 {
         let _ax: i32 = write_file(axioms_path(bin), diag::axioms_json(job.path, c));
         return 1;
     }
-    if link_user(cpath, bin, job.target, job.static_link, job.runtime, opt_level(job)) != 0 {
+    if link_user(c, cpath, bin, job.target, job.static_link, job.runtime, opt_level(job)) != 0 {
         eprint_k0901("linker step failed");
         return 2;
     }
@@ -347,7 +348,7 @@ fn legacy() -> i32 {
     if cc::compile_path(&mut c, path) != 0 { return 1; }
     if write_file(outp, emit_ty::finish(&mut c)) != 0 { return 1; }
     if str_len(binp) == 0 { return 0; }
-    link_user(outp, binp, target, static_link, runtime, 1)
+    link_user(&c, outp, binp, target, static_link, runtime, 1)
 }
 
 fn parse_from(from: usize) -> Job {
@@ -511,13 +512,17 @@ fn link_shared_user(cpath: str, bin: str, target: str, level: i32) -> i32 {
     link::link_shared(cpath, bin, target, "", "", level)
 }
 
-fn link_user(cpath: str, bin: str, target: str, static_link: i32, archive: str, level: i32) -> i32 {
+fn link_user(c: &Cc, cpath: str, bin: str, target: str, static_link: i32, archive: str, level: i32) -> i32 {
     let mut rtc: str = "";
     let mut rts: str = "";
     if str_len(archive) == 0 {
         rtc = with_rt(cpath);
         rts = link::runtime_asm(target);
         if emit_krait_runtime(rtc) != 0 { return 1; }
+    }
+    let objs: Buf = objcache::build(c, cpath, target, level);
+    if buf_len(&objs) != 0 {
+        return link::link_objs(&objs, bin, target, static_link, archive, rtc, rts, level);
     }
     link::link_c(cpath, bin, target, static_link, archive, rtc, rts, level)
 }
