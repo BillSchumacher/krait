@@ -150,12 +150,14 @@ fn scan_uses(c: &mut Cc) {
     }
 }
 
-fn scan_fban_attr(c: &mut Cc) {
+fn scan_attr(c: &mut Cc) {
     if eat(c, lex::kind_lbracket()) == false { return; }
     if peek(c) == lex::kind_ident() {
         let id: usize = intern_tok(c, c.i);
         if tab::name_eq_lit(&c.tab, id, "forbid_nan") {
             c.in_fban = 1;
+        } else if tab::name_eq_lit(&c.tab, id, "gpu_kernel") {
+            c.in_gpu = 1;
         }
     }
     while peek(c) != lex::kind_rbracket() && peek(c) != lex::kind_eof() {
@@ -183,7 +185,7 @@ fn skip_req_finite(c: &mut Cc) -> i32 {
 fn scan_items(c: &mut Cc) {
     while at_item_end(c) == false {
         if eat(c, lex::kind_hash()) {
-            scan_fban_attr(c);
+            scan_attr(c);
         } else if eat(c, lex::kind_use()) {
             scan_use(c);
         } else if eat(c, lex::kind_fn()) {
@@ -262,6 +264,8 @@ fn scan_fn(c: &mut Cc) {
     push_ty(&mut c.tab.fn_ret, ret);
     buf_push(&mut c.tab.fn_arity, arity);
     buf_push(&mut c.tab.fn_extern, c.in_extern);
+    buf_push(&mut c.tab.fn_gpu, c.in_gpu);
+    c.in_gpu = 0;
     let mut has_finite: i32 = 0;
     while peek(c) == lex::kind_requires() || peek(c) == lex::kind_ensures() {
         if eat(c, lex::kind_requires()) {
