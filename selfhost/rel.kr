@@ -65,7 +65,24 @@ fn scan_version(s: str) -> str {
     ""
 }
 
+fn trim_ver(s: str) -> str {
+    let n: usize = str_len(s);
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < n {
+        let ch: u8 = str_byte(s, i);
+        if ch == 10 || ch == 13 || ch == 32 || ch == 9 { return buf_str(&b); }
+        buf_push(&mut b, ch);
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
 fn cargo_version() -> str {
+    if file_ok("VERSION") == 1 {
+        let v: str = trim_ver(read_file("VERSION"));
+        if str_len(v) > 0 { return v; }
+    }
     scan_version(read_file("Cargo.toml"))
 }
 
@@ -146,7 +163,7 @@ fn eprint_line(s: str) {
 fn finish(out: str, target: str, stage: str, selfhost: i32) -> i32 {
     let version: str = cargo_version();
     if str_len(version) == 0 {
-        eprint_line("release failed: missing Cargo.toml version");
+        eprint_line("release failed: missing VERSION");
         return 1;
     }
     let host_name: str = archive_name(version, target, 0);

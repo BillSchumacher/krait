@@ -79,6 +79,9 @@ fn contains(s: str, needle: str) -> i32 {
 
 fn runtime_asm(target: str) -> str {
     let triple: str = canonical_target(target);
+    if apple_target(triple) == 1 {
+        return "selfhost/rt_darwin.c";
+    }
     if contains(target, "aarch64") == 1 || contains(triple, "aarch64") == 1 {
         return "selfhost/rt_arm64.s";
     }
@@ -95,7 +98,7 @@ fn link_c(c_path: str, bin_path: str, target: str, static_link: i32, runtime: st
         push_arg(&mut args, "-target");
         push_arg(&mut args, triple);
     }
-    if static_link != 0 {
+    if static_link != 0 && apple_target(triple) == 0 {
         push_arg(&mut args, "-static");
         push_arg(&mut args, "-fuse-ld=lld");
     }
