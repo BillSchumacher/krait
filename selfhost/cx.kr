@@ -122,6 +122,39 @@ fn eat(c: &mut Cc, kind: u8) -> bool {
 fn expect(c: &mut Cc, kind: u8) {
     if eat(c, kind) == false {
         c.tab.err = 1;
+        if c.tab.diag_set == 0 {
+            c.tab.diag_set = 1;
+            c.diag_file = c.path;
+            c.diag_fn = c.cur_name;
+            c.diag_tag = "K0001";
+            c.tab.diag_at = c.i;
+            c.tab.diag_at_set = 1;
+            let n: usize = buf_len(&c.starts) / 4;
+            if n == 0 {
+                c.tab.diag_line = 1;
+                c.tab.diag_col = 1;
+            } else {
+                let mut tok: usize = c.i;
+                if tok >= n { tok = n - 1; }
+                let pos: usize = tok_start(c, tok);
+                let mut line: usize = 1;
+                let mut col: usize = 1;
+                let mut i: usize = 0;
+                while i < pos && i < str_len(c.src) {
+                    if str_byte(c.src, i) == 10 {
+                        line = line + 1;
+                        col = 1;
+                    } else {
+                        col = col + 1;
+                    }
+                    i = i + 1;
+                }
+                c.tab.diag_line = line;
+                c.tab.diag_col = col;
+            }
+            c.tab.diag_msg = buf_new();
+            util::emit_str(&mut c.tab.diag_msg, "unexpected token");
+        }
     }
 }
 
