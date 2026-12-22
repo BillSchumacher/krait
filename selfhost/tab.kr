@@ -171,6 +171,7 @@ struct Tab {
     en_vcnt: Buf,
     en_vname: Buf,
     nest_tys: Buf,
+    fn_extern: Buf,
 }
 
 fn tab_new() -> Tab {
@@ -215,6 +216,7 @@ fn tab_new() -> Tab {
         en_vcnt: buf_new(),
         en_vname: buf_new(),
         nest_tys: buf_new(),
+        fn_extern: buf_new(),
     }
 }
 

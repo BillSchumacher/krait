@@ -187,12 +187,121 @@ fn build_line(c: &Cc) -> str {
     buf_str(&b)
 }
 
-fn axioms_json(path: str) -> str {
+fn has_sub(s: str, pat: str) -> bool {
+    let sn: usize = str_len(s);
+    let pn: usize = str_len(pat);
+    if pn > sn { return false; }
+    let mut i: usize = 0;
+    while i + pn <= sn {
+        let mut ok: i32 = 1;
+        let mut j: usize = 0;
+        while j < pn {
+            if str_byte(s, i + j) != str_byte(pat, j) { ok = 0; }
+            j = j + 1;
+        }
+        if ok == 1 { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn is_gpu_vendor(name: str) -> bool {
+    has_sub(name, "cublas") || has_sub(name, "cuda") || has_sub(name, "metal") || has_sub(name, "mps")
+}
+
+fn emit_axiom_fns(b: &mut Buf, c: &Cc, only_idx: usize, use_only: i32) {
+    emit_str(b, "[");
+    nl(b);
+    if use_only == 1 {
+        let id: usize = read_u32(&c.tab.fn_name, only_idx);
+        spaces(b, 8);
+        emit_str(b, "\"");
+        emit_str(b, buf_name(c, id));
+        emit_str(b, "\"");
+        nl(b);
+    } else {
+        let n: usize = buf_len(&c.tab.fn_extern);
+        let mut first: i32 = 1;
+        let mut i: usize = 0;
+        while i < n {
+            if buf_byte(&c.tab.fn_extern, i) == 0 {
+                if first == 0 {
+                    emit_str(b, ",");
+                    nl(b);
+                }
+                first = 0;
+                let id: usize = read_u32(&c.tab.fn_name, i);
+                spaces(b, 8);
+                emit_str(b, "\"");
+                emit_str(b, buf_name(c, id));
+                emit_str(b, "\"");
+            }
+            i = i + 1;
+        }
+        if first == 0 { nl(b); }
+    }
+    spaces(b, 6);
+    emit_str(b, "]");
+    nl(b);
+}
+
+fn emit_axiom_obj(b: &mut Buf, c: &Cc, name: str, source: str, idx: usize, use_only: i32, comma: i32) {
+    spaces(b, 4);
+    emit_str(b, "{");
+    nl(b);
+    field_str(b, 6, "name", name, 1);
+    field_str(b, 6, "source", source, 1);
+    spaces(b, 6);
+    emit_str(b, "\"functions\": ");
+    emit_axiom_fns(b, c, idx, use_only);
+    spaces(b, 4);
+    emit_str(b, "}");
+    if comma == 1 { emit_str(b, ","); }
+    nl(b);
+}
+
+fn axioms_json(path: str, c: &Cc) -> str {
+    let n: usize = buf_len(&c.tab.fn_extern);
+    let mut count: usize = 0;
+    let mut i: usize = 0;
+    while i < n {
+        if buf_byte(&c.tab.fn_extern, i) == 1 {
+            count = count + 1;
+            let nm: str = buf_name(c, read_u32(&c.tab.fn_name, i));
+            if is_gpu_vendor(nm) { count = count + 1; }
+        }
+        i = i + 1;
+    }
     let mut b: Buf = buf_new();
     emit_str(&mut b, "{");
     nl(&mut b);
     field_str(&mut b, 2, "artifact", path, 1);
-    field_raw(&mut b, 2, "axioms", "[]", 0);
+    if count == 0 {
+        field_raw(&mut b, 2, "axioms", "[]", 0);
+    } else {
+        spaces(&mut b, 2);
+        emit_str(&mut b, "\"axioms\": [");
+        nl(&mut b);
+        let mut emitted: usize = 0;
+        i = 0;
+        while i < n {
+            if buf_byte(&c.tab.fn_extern, i) == 1 {
+                let nm: str = buf_name(c, read_u32(&c.tab.fn_name, i));
+                emitted = emitted + 1;
+                let more1: i32 = if emitted < count { 1 } else { 0 };
+                emit_axiom_obj(&mut b, c, nm, "foreign contract", i, 0, more1);
+                if is_gpu_vendor(nm) {
+                    emitted = emitted + 1;
+                    let more2: i32 = if emitted < count { 1 } else { 0 };
+                    emit_axiom_obj(&mut b, c, nm, "foreign contract: gpu vendor library", i, 1, more2);
+                }
+            }
+            i = i + 1;
+        }
+        spaces(&mut b, 2);
+        emit_str(&mut b, "]");
+        nl(&mut b);
+    }
     emit_str(&mut b, "}");
     nl(&mut b);
     buf_str(&b)
