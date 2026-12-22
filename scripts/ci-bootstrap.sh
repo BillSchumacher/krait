@@ -37,8 +37,8 @@ STAGE3="${KRAIT_BOOTSTRAP_DIR:-/tmp/krait-selfhost-bootstrap}/stage3"
 echo "test selfhost suite with ${STAGE3}"
 KRAIT_BIN="$STAGE3" "$ROOT/scripts/test-selfhost.sh"
 
-echo "release with ${BIN}"
-KRAIT_BIN="$BIN" \
+echo "release with ${STAGE3}"
+KRAIT_BIN="$STAGE3" \
   KRAIT_SELFHOST_RELEASE=1 \
   KRAIT_TARGET="$TARGET" \
   KRAIT_DIST="${KRAIT_DIST:-$WORKDIR/dist}" \

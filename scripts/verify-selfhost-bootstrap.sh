@@ -8,13 +8,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-if [[ -n "${KRAIT_BIN:-}" && -x "${KRAIT_BIN}" ]]; then
-  STAGE0="$KRAIT_BIN"
-else
-  cargo build -p krait-cli
-  STAGE0="$ROOT/target/debug/krait"
+if [[ -z "${KRAIT_BIN:-}" || ! -x "${KRAIT_BIN}" ]]; then
+  echo "KRAIT_BIN must point to an executable krait bootstrap compiler" >&2
+  exit 1
 fi
 
-export KRAIT_BIN="$STAGE0"
+export KRAIT_BIN
 unset KRAIT_RUNTIME_LIB
 exec "$ROOT/scripts/selfcompile.sh"

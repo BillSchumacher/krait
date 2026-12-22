@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="$(awk -F'"' '/^version = / { print $2; exit }' "$ROOT/Cargo.toml")"
+VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 TAG="${KRAIT_RELEASE_TAG:-}"
 
 # workflow_dispatch on a branch sets GITHUB_REF_NAME to the branch.
@@ -24,8 +24,8 @@ if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 
 if [[ "${TAG#v}" != "$VERSION" ]]; then
-  echo "tag ${TAG} does not match Cargo.toml version ${VERSION}" >&2
+  echo "tag ${TAG} does not match VERSION ${VERSION}" >&2
   exit 1
 fi
 
-echo "release tag ${TAG} matches Cargo.toml ${VERSION}"
+echo "release tag ${TAG} matches VERSION ${VERSION}"

@@ -64,7 +64,7 @@ KRAIT_BIN=./krait ./scripts/selfcompile.sh
 
 CI's `selfhost` job does not install Rust. `scripts/ci-bootstrap.sh` downloads `krait-selfhost-0.1.4-linux-amd64.tar.gz` from the `v0.1.4` release, checks it against that release's `SHA256SUMS`, runs bootstrap verification, runs the standalone test suite (`scripts/test-selfhost.sh` / `tests/selfhost/run.py`) against `stage3`, and runs `scripts/release.sh` with `KRAIT_SELFHOST_RELEASE=1`.
 
-Override the pin with `KRAIT_BOOTSTRAP_TAG` when a newer release should become the bootstrap compiler. The `test` job still builds `crates/`.
+Override the pin with `KRAIT_BOOTSTRAP_TAG` when a newer release should become the bootstrap compiler.
 
 ## Self-hosted driver
 

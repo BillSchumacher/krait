@@ -1,5 +1,5 @@
-# Build Krait binaries on a v* tag and publish them to the GitHub Release.
-# Pull requests and branch pushes do not create releases.
+# Build Krait binaries on a v* tag and publish them to the GitHub Release
+# using the previous self-hosted static binary (no Rust/Cargo).
 #
 # Krait is licensed under MITNC-1.0 (LicenseRef-MITNC-1.0) and is
 # source-available (not OSI-approved open source).
@@ -25,41 +25,26 @@ jobs:
         include:
           - target: linux-amd64
             runner: ubuntu-latest
-            rust_target: x86_64-unknown-linux-musl
             require_static: "1"
           - target: linux-arm64
             runner: ubuntu-24.04-arm
-            rust_target: aarch64-unknown-linux-musl
             require_static: "1"
-          - target: darwin-arm64
-            runner: macos-latest
-            rust_target: aarch64-apple-darwin
-            require_static: "0"
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust_target }}
-      - name: Check tag matches Cargo.toml
+      - name: Check tag matches VERSION
         run: |
-          chmod +x scripts/check-release-tag.sh scripts/release.sh
+          chmod +x scripts/check-release-tag.sh scripts/ci-bootstrap.sh scripts/release.sh scripts/selfcompile.sh scripts/verify-selfhost-bootstrap.sh scripts/test-selfhost.sh
           ./scripts/check-release-tag.sh
       - name: Install Linux build tools
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang llvm lld z3 musl-tools
-      - name: Install macOS build tools
-        if: runner.os == 'macOS'
-        run: brew install z3
-      - name: Build static release archives
+          sudo apt-get install -y clang lld gcc libc6-dev
+      - name: Bootstrap and build static release archives
         env:
           KRAIT_TARGET: ${{ matrix.target }}
-          KRAIT_RUST_TARGET: ${{ matrix.rust_target }}
           KRAIT_REQUIRE_STATIC: ${{ matrix.require_static }}
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-        run: ./scripts/release.sh
+          KRAIT_DIST: ${{ github.workspace }}/dist
+        run: ./scripts/ci-bootstrap.sh
       - name: Upload target archives
         uses: actions/upload-artifact@v4
         with:
