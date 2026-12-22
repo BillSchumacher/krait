@@ -113,6 +113,12 @@ fn emit_fn(c: &mut Cc) {
     c.tab.tp_cnt = 0;
 }
 fn emit_async_restore(c: &mut Cc, pty: Ty) {
+    if tab::async_struct(pty) {
+        emit_str(&mut c.out, "(*(");
+        emit_ty(c, pty);
+        emit_str(&mut c.out, "*)");
+        return;
+    }
     if pty.is_ref == 2 {
         emit_str(&mut c.out, "(");
         emit_ty(c, pty);
@@ -137,6 +143,7 @@ fn emit_async_thunk_args(c: &mut Cc, fid: usize) {
         emit_str(&mut c.out, "krait_future_arg(");
         emit_usize(&mut c.out, k);
         emit_str(&mut c.out, ")");
+        if tab::async_struct(pty) { emit_str(&mut c.out, ")"); }
         if pty.is_ref == 0 && (tab::async_f32(pty.kind) || tab::async_f64(pty.kind)) { emit_str(&mut c.out, ")"); }
         k = k + 1;
     }
@@ -153,6 +160,18 @@ fn emit_async_thunk(c: &mut Cc, name: usize, fid: usize) {
         emit_str(&mut c.out, "(");
         emit_async_thunk_args(c, fid);
         emit_str(&mut c.out, "); return 0; }");
+        emit_nl(&mut c.out);
+        return;
+    }
+    if tab::async_struct(ret) {
+        emit_ty(c, ret);
+        emit_str(&mut c.out, " _kr = ");
+        ex::emit_fn_cname(c, name);
+        emit_str(&mut c.out, "(");
+        emit_async_thunk_args(c, fid);
+        emit_str(&mut c.out, "); return krait_async_keep(krait_async_box(&_kr, sizeof(");
+        emit_ty(c, ret);
+        emit_str(&mut c.out, "))); }");
         emit_nl(&mut c.out);
         return;
     }

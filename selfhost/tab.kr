@@ -58,7 +58,10 @@ fn async_ret_ok(ret: Ty) -> bool {
     if ret.is_ref != 0 { return false; }
     if ty_int(ret) { return true; }
     if floaty(ret) { return true; }
-    ret.kind == 2 || ret.kind == 5 || ret.kind == 6 || ret.kind == 7 || ret.kind == 13
+    ret.kind == 2 || ret.kind == 5 || ret.kind == 6 || ret.kind == 7 || ret.kind == 8 || ret.kind == 13
+}
+fn async_struct(t: Ty) -> bool {
+    t.is_ref == 0 && t.kind == 8
 }
 fn async_ptr(kind: u8) -> bool {
     kind == 5 || kind == 6
@@ -77,6 +80,7 @@ fn async_result_ty(fut: Ty) -> Ty {
         return Ty { kind: fut.elem, is_ref: 2, is_mut: fut.is_mut, sid: fut.sid, elem: 0, cg: 0 };
     }
     if fut.elem == 13 { return ty_enum(fut.sid); }
+    if fut.elem == 8 { return ty_struct(fut.sid); }
     let got: Ty = ty_elem(fut.elem);
     if async_ret_ok(got) { return got; }
     ty_i32()
