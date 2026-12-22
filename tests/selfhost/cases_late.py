@@ -138,6 +138,51 @@ def test_smt_mul_div_mod_contracts(tmp: pathlib.Path) -> None:
         raise AssertionError(f"expected K0320 for an unaligned remainder, got: {rejected.stderr}")
 
 
+def test_smt_forall_contracts(tmp: pathlib.Path) -> None:
+    bounded = write_file(
+        tmp / "forall.kr",
+        "fn allpos(n: i32) -> i32\n"
+        "    requires { n >= 0 && n < 4 }\n"
+        "    ensures { forall i in 0..4 { i >= 0 } }\n"
+        "{ n }\n"
+        "fn main() -> i32 { allpos(1) }\n",
+    )
+    assert_ok(run_krait("check", bounded), "forall")
+    assert_ok(run_krait("check", bounded, "--solver", "cvc5"), "forall cvc5")
+
+    named = write_file(
+        tmp / "forall_n.kr",
+        "fn below(n: i32) -> i32\n"
+        "    requires { n >= 1 && n < 8 }\n"
+        "    ensures { forall i in 0..n { i < n } }\n"
+        "{ n }\n"
+        "fn main() -> i32 { below(3) }\n",
+    )
+    assert_ok(run_krait("check", named), "forall n")
+
+    pair = write_file(
+        tmp / "forall_pair.kr",
+        "fn grid(n: i32) -> i32\n"
+        "    requires { n >= 1 && n < 4 }\n"
+        "    ensures { forall i in 0..n, j in 0..2 { i < n && j < 2 } }\n"
+        "{ n }\n"
+        "fn main() -> i32 { grid(2) }\n",
+    )
+    assert_ok(run_krait("check", pair), "forall pair")
+
+    bad = write_file(
+        tmp / "forall_bad.kr",
+        "fn allpos(n: i32) -> i32\n"
+        "    requires { n >= 0 }\n"
+        "    ensures { forall i in 0..4 { i > 0 } }\n"
+        "{ n }\n"
+        "fn main() -> i32 { allpos(1) }\n",
+    )
+    rejected = run_krait("check", bad)
+    if rejected.returncode == 0 or "K0320" not in rejected.stderr:
+        raise AssertionError(f"expected K0320 for a false forall, got: {rejected.stderr}")
+
+
 def test_fnattrs_total_rtchk_specialize_grad(tmp: pathlib.Path) -> None:
     # #[total] rejects host IO/exec with K0305.
     bad_total = write_file(

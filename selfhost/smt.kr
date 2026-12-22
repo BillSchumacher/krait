@@ -1,9 +1,11 @@
 // Tier 1 SMT discharge for integer `requires` / `ensures` contracts.
 // Z3 is the default solver; `--solver cvc5` selects CVC5. A goal is proved
 // only when the solver returns unsat for the negated verification condition.
-// Linear goals use QF_LIA. A goal that multiplies, divides, or takes a
-// remainder uses ALL, so `*`, `div`, and `mod` are available. SMT-LIB `div`
-// and `mod` match Krait `/` and `%` on non-negative operands.
+// Linear goals use QF_LIA. A goal that multiplies, divides, takes a
+// remainder, or uses `forall` uses ALL, so `*`, `div`, `mod`, and quantifiers
+// are available. SMT-LIB `div` and `mod` match Krait `/` and `%` on
+// non-negative operands. A bounded `forall i in lo..hi { body }` becomes
+// `(forall ((i Int)) (=> (and (>= i lo) (< i hi)) body))`.
 mod cx;
 mod lex;
 mod util;
@@ -104,9 +106,10 @@ fn tok_text(c: &Cc, i: usize) -> str {
 
 fn emit_smt_expr(c: &Cc, out: &mut Buf, a: usize, b: usize) -> i32 {
     // Translate a contract expression into SMT-LIB. Returns 0 if unsupported.
-    let mut i: usize = a;
-    let mut depth: i32 = 0;
-    // Find lowest-precedence operator outside parentheses: || then && then comparisons then + - then * / %.
+    if b > a && tok_at(c, a) == lex::kind_ident() && str_eq_lit(tok_text(c, a), "forall") {
+        return emit_forall(c, out, a, b);
+    }
+    // Find lowest-precedence operator outside parentheses and braces: || then && then comparisons then + - then * / %.
     let or_at: usize = find_bin(c, a, b, 1);
     if or_at < b {
         emit_str(out, "(or ");
@@ -171,8 +174,8 @@ fn find_bin(c: &Cc, a: usize, b: usize, level: i32) -> usize {
     while i > a {
         i = i - 1;
         let k: u8 = tok_at(c, i);
-        if k == lex::kind_rparen() { depth = depth + 1; }
-        else if k == lex::kind_lparen() { if depth > 0 { depth = depth - 1; } }
+        if k == lex::kind_rparen() || k == lex::kind_rbrace() { depth = depth + 1; }
+        else if k == lex::kind_lparen() || k == lex::kind_lbrace() { if depth > 0 { depth = depth - 1; } }
         else if depth == 0 {
             if level == 1 && k == lex::kind_oror() { return i; }
             if level == 2 && k == lex::kind_ampamp() { return i; }
@@ -251,6 +254,83 @@ fn declare_params(c: &Cc, out: &mut Buf, a: usize, b: usize) {
     }
 }
 
+fn range_has_forall(c: &Cc, a: usize, b: usize) -> bool {
+    let mut i: usize = a;
+    while i < b {
+        if tok_at(c, i) == lex::kind_ident() && str_eq_lit(tok_text(c, i), "forall") { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn bound_end(c: &Cc, i0: usize, b: usize, stop_a: u8, stop_b: u8) -> usize {
+    let mut i: usize = i0;
+    let mut depth: i32 = 0;
+    while i < b {
+        let k: u8 = tok_at(c, i);
+        if k == lex::kind_lparen() || k == lex::kind_lbrace() { depth = depth + 1; }
+        else if k == lex::kind_rparen() || k == lex::kind_rbrace() {
+            if depth > 0 { depth = depth - 1; }
+        } else if depth == 0 && (k == stop_a || k == stop_b) {
+            return i;
+        }
+        i = i + 1;
+    }
+    b
+}
+
+fn emit_forall(c: &Cc, out: &mut Buf, a: usize, b: usize) -> i32 {
+    if b <= a + 4 { return 0; }
+    if tok_at(c, b - 1) != lex::kind_rbrace() { return 0; }
+    let mut brace: usize = a + 1;
+    while brace < b && tok_at(c, brace) != lex::kind_lbrace() { brace = brace + 1; }
+    if brace >= b || brace + 1 >= b - 1 { return 0; }
+    emit_str(out, "(forall (");
+    let mut i: usize = a + 1;
+    while i < brace {
+        if tok_at(c, i) != lex::kind_ident() { return 0; }
+        emit_str(out, "(");
+        emit_str(out, tok_text(c, i));
+        emit_str(out, " Int)");
+        i = i + 1;
+        if i >= brace || tok_at(c, i) != lex::kind_in() { return 0; }
+        i = i + 1;
+        let skip_lo: usize = bound_end(c, i, brace, lex::kind_dotdot(), lex::kind_dotdot());
+        if skip_lo >= brace { return 0; }
+        i = bound_end(c, skip_lo + 1, brace, lex::kind_comma(), lex::kind_comma());
+        if i < brace && tok_at(c, i) == lex::kind_comma() { i = i + 1; }
+    }
+    emit_str(out, ") (=> (and true");
+    i = a + 1;
+    while i < brace {
+        if tok_at(c, i) != lex::kind_ident() { return 0; }
+        let name: str = tok_text(c, i);
+        i = i + 1;
+        if i >= brace || tok_at(c, i) != lex::kind_in() { return 0; }
+        i = i + 1;
+        let lo_b: usize = bound_end(c, i, brace, lex::kind_dotdot(), lex::kind_dotdot());
+        if lo_b >= brace || lo_b == i { return 0; }
+        let hi_a: usize = lo_b + 1;
+        let hi_b: usize = bound_end(c, hi_a, brace, lex::kind_comma(), lex::kind_comma());
+        if hi_b == hi_a { return 0; }
+        emit_str(out, " (and (>= ");
+        emit_str(out, name);
+        emit_str(out, " ");
+        if emit_smt_expr(c, out, i, lo_b) == 0 { return 0; }
+        emit_str(out, ") (< ");
+        emit_str(out, name);
+        emit_str(out, " ");
+        if emit_smt_expr(c, out, hi_a, hi_b) == 0 { return 0; }
+        emit_str(out, "))");
+        i = hi_b;
+        if i < brace && tok_at(c, i) == lex::kind_comma() { i = i + 1; }
+    }
+    emit_str(out, ") ");
+    if emit_smt_expr(c, out, brace + 1, b - 1) == 0 { return 0; }
+    emit_str(out, "))");
+    1
+}
+
 fn range_has_muldiv(c: &Cc, a: usize, b: usize) -> bool {
     let mut i: usize = a;
     while i < b {
@@ -263,7 +343,7 @@ fn range_has_muldiv(c: &Cc, a: usize, b: usize) -> bool {
 
 fn build_vc(c: &mut Cc, param_a: usize, param_b: usize, req_a: usize, req_b: usize, ens_a: usize, ens_b: usize, body_a: usize, body_b: usize) -> i32 {
     let mut q: Buf = buf_new();
-    if range_has_muldiv(c, req_a, req_b) || range_has_muldiv(c, ens_a, ens_b) || range_has_muldiv(c, body_a, body_b) {
+    if range_has_muldiv(c, req_a, req_b) || range_has_muldiv(c, ens_a, ens_b) || range_has_muldiv(c, body_a, body_b) || range_has_forall(c, req_a, req_b) || range_has_forall(c, ens_a, ens_b) || range_has_forall(c, body_a, body_b) {
         emit_str(&mut q, "(set-logic ALL)");
     } else {
         emit_str(&mut q, "(set-logic QF_LIA)");
