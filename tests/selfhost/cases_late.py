@@ -19,12 +19,24 @@ from harness import (
 
 
 def test_contract_and_link_diagnostics(tmp: pathlib.Path) -> None:
-    # K0320: single non-trivial ensures fails in proving mode, allowed with --unproved.
+    # SMT proves an ensures clause that follows from requires.
+    src_ok = write_file(
+        tmp / "ens_proved.kr",
+        "fn inc(x: i32) -> i32\n"
+        "    requires { x >= 0 && x < 100 }\n"
+        "    ensures { x >= 0 }\n"
+        "{ x + 1 }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    assert_ok(run_krait("check", src_ok), "ens_proved")
+    assert_ok(run_krait("check", src_ok, "--solver", "cvc5"), "ens_proved cvc5")
+
+    # K0320: an ensures clause the solver cannot prove is rejected.
     src_k0320 = write_file(
         tmp / "ens_unproved.kr",
         "fn inc(x: i32) -> i32\n"
         "    requires { x >= 0 && x < 100 }\n"
-        "    ensures { x >= 0 }\n"
+        "    ensures { x > 100 }\n"
         "{ x + 1 }\n",
     )
     proc_320 = run_krait("check", src_k0320, "--json")

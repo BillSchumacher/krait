@@ -1,0 +1,147 @@
+"""Deferred post-retirement compiler features.
+
+License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import subprocess
+
+from harness import (
+    LINK_FLAG,
+    TARGET_ARGS,
+    assert_err_contains,
+    assert_ok,
+    build_and_run,
+    run_krait,
+    write_file,
+)
+
+
+def test_specialize_and_grad(tmp: pathlib.Path) -> None:
+    spec = write_file(
+        tmp / "spec.kr",
+        "#[specialize]\nfn id<T>(x: T) -> T { x }\n"
+        "fn main() -> i32 { if id(3) == 3 { 0 } else { 1 } }\n",
+    )
+    build_and_run(tmp, "spec", spec, ["id_specialized_i32"], extra=["--unproved"])
+
+    grad = write_file(
+        tmp / "grad.kr",
+        "#[grad]\nfn sq(x: f32) -> f32 { x * x }\n"
+        "fn main() -> i32 {\n"
+        "    let g: f32 = sq_grad0(3.0);\n"
+        "    if g > 5.9 && g < 6.1 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    build_and_run(tmp, "grad", grad, ["sq_grad0"], extra=["--unproved"])
+    bad = write_file(tmp / "grad_bad.kr", "#[grad]\nfn bad(x: i32) -> i32 { x + 1 }\nfn main() -> i32 { 0 }\n")
+    assert_err_contains(run_krait("check", bad, "--unproved"), "K0330", "f32", "grad bad")
+
+
+def test_total_termination_and_prove(tmp: pathlib.Path) -> None:
+    spin = write_file(
+        tmp / "spin.kr",
+        "#[total]\nfn spin() -> i32 {\n    let mut i: i32 = 0;\n    while i < 3 { i = i + 1; }\n    i\n}\n"
+        "fn main() -> i32 { spin() }\n",
+    )
+    assert_err_contains(run_krait("check", spin, "--unproved"), "K0305", "termination", "total while")
+
+    proved = write_file(
+        tmp / "proved.kr",
+        "fn inc(x: i32) -> i32\n    requires { x >= 0 && x < 10 }\n    ensures { result == x + 1 }\n{ x + 1 }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    proc = run_krait("prove", proved, "--deep")
+    assert_ok(proc, "prove")
+    if "proved:" not in proc.stdout:
+        raise AssertionError(proc.stdout)
+
+
+def test_cdylib_gpu_and_tools(tmp: pathlib.Path) -> None:
+    lib = tmp / "libdot.so"
+    built = run_krait(
+        "build",
+        "examples/dot_bf16.kr",
+        "--crate-type",
+        "cdylib",
+        "-o",
+        str(lib),
+    )
+    assert_ok(built, "cdylib")
+    if not lib.is_file():
+        raise AssertionError("cdylib output missing")
+    kind = subprocess.run(["file", str(lib)], capture_output=True, text=True, check=False)
+    if "shared object" not in kind.stdout:
+        raise AssertionError(kind.stdout)
+
+    gpu_out = tmp / "gpu_dot"
+    gpu = run_krait("build", "examples/gpu_dot.kr", "--unproved", *TARGET_ARGS, "-o", str(gpu_out))
+    assert_ok(gpu, "gpu build")
+    ptx = pathlib.Path(str(gpu_out) + ".ptx")
+    metal = pathlib.Path(str(gpu_out) + ".metal")
+    ptx_text = ptx.read_text(encoding="utf-8") if ptx.is_file() else ""
+    metal_text = metal.read_text(encoding="utf-8") if metal.is_file() else ""
+    if "gpu_dot" not in ptx_text or "mul.f32" not in ptx_text:
+        raise AssertionError("missing PTX kernel body")
+    if "gpu_dot" not in metal_text or "a[0] * b[0]" not in metal_text:
+        raise AssertionError("missing Metal kernel body")
+
+    lsp = run_krait("lsp")
+    assert_ok(lsp, "lsp")
+    if "krait-lsp" not in lsp.stdout:
+        raise AssertionError(lsp.stdout)
+
+
+def test_async_map_and_locks(tmp: pathlib.Path) -> None:
+    async_src = write_file(
+        tmp / "async.kr",
+        "async fn answer() -> i32 { 7 }\nfn main() -> i32 { if answer() == 7 { 0 } else { 1 } }\n",
+    )
+    build_and_run(tmp, "async", async_src, extra=["--unproved"])
+
+    mapped = tmp / "mapped.bin"
+    mapped.write_bytes(b"hello-map")
+    map_src = write_file(
+        tmp / "map.kr",
+        "fn main() -> i32 {\n"
+        f"    let s: str = \"{mapped}\";\n"
+        "    let m: usize = map_open(s);\n"
+        "    if m == 0 { return 1; }\n"
+        "    if map_len() < 9 { return 2; }\n"
+        "    if map_try_u8(m, 0) != 104 { return 3; }\n"
+        "    if map_try_u8(m, 99) != -1 { return 4; }\n"
+        "    if write_file(s, \"\") != 0 { return 5; }\n"
+        "    if map_try_u8(m, 0) != -1 { return 6; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_and_run(tmp, "map", map_src, extra=["--unproved"])
+
+    locks = write_file(
+        tmp / "locks.kr",
+        "fn main() -> i32 {\n"
+        "    if lock_enter(1) != 0 { return 1; }\n"
+        "    if lock_enter(1) == 0 { return 2; }\n"
+        "    if lock_leave(1) != 0 { return 3; }\n"
+        "    if lock_enter(2) != 0 { return 4; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_and_run(tmp, "locks", locks, extra=["--unproved"])
+
+
+def test_llvm_file_module(tmp: pathlib.Path) -> None:
+    write_file(tmp / "outer.kr", "fn one() -> i32 { 1 }\n")
+    main = write_file(
+        tmp / "main.kr",
+        "mod outer;\nfn main() -> i32 { if outer::one() == 1 { 0 } else { 1 } }\n",
+    )
+    ll_path = tmp / "main.ll"
+    proc = run_krait("build", main, "--unproved", "--emit-llvm-direct", "-o", str(ll_path))
+    assert_ok(proc, "llvm module")
+    text = ll_path.read_text(encoding="utf-8")
+    if "define " not in text or "@main(" not in text:
+        raise AssertionError(text[:400])
+    _ = LINK_FLAG

@@ -331,6 +331,23 @@ fn fill_argv(data: usize, n: usize, arr: usize) {
     mem_store_usize(arr + ai * 8, 0);
 }
 
+fn lock_enter(level: i32) -> i32 {
+    let slot: usize = anchor() + 32;
+    let cur: usize = mem_load_usize(slot);
+    if (level as usize) <= cur { return 1; }
+    mem_store_usize(slot, level as usize);
+    0
+}
+
+fn lock_leave(level: i32) -> i32 {
+    let slot: usize = anchor() + 32;
+    let cur: usize = mem_load_usize(slot);
+    if cur != level as usize { return 1; }
+    if cur == 0 { return 0; }
+    mem_store_usize(slot, 0);
+    0
+}
+
 fn exec(path: str, args: &Buf) -> i32 {
     if path_bad(path) != 0 { return 127; }
     let pc: usize = cstr(path);

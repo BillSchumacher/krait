@@ -1,6 +1,7 @@
 // Compiler cursor and shared token helpers.
 mod lex;
 mod cx_ty;
+mod grad;
 mod mono;
 mod tab;
 mod util;
@@ -102,6 +103,14 @@ struct Cc {
     in_spec: u8,
     in_grad: u8,
     cur_total: u8,
+    solver: str,
+    vc: str,
+    req_a: usize,
+    req_b: usize,
+    ens_a: usize,
+    ens_b: usize,
+    param_a: usize,
+    param_b: usize,
 }
 
 fn peek(c: &Cc) -> u8 {
@@ -236,7 +245,7 @@ fn array_len(c: &Cc, tok: usize) -> i32 {
 
 fn load_tokens(c: &mut Cc, path: str) {
     c.path = path;
-    c.src = mono::specialize(read_file(path));
+    c.src = mono::specialize(grad::expand(read_file(path)));
     let toks: lex::Tokens = lex::tokenize(c.src);
     c.kinds = toks.kinds;
     c.starts = toks.starts;
@@ -371,5 +380,13 @@ fn cc_new() -> Cc {
         in_spec: 0,
         in_grad: 0,
         cur_total: 0,
+        solver: "",
+        vc: "",
+        req_a: 0,
+        req_b: 0,
+        ens_a: 0,
+        ens_b: 0,
+        param_a: 0,
+        param_b: 0,
     }
 }

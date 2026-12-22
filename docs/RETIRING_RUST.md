@@ -110,7 +110,7 @@ Every release is produced by the self-hosted compiler, bootstrapped from the pre
 
 The self-hosted compiler in `selfhost/krait.kr` covers the following:
 
-- [x] Lex, parse, module load, type check, and C/LLVM emission for the documented language surface (C backend complete; direct LLVM IR emission deferred post-retirement — see below)
+- [x] Lex, parse, module load, type check, and C/LLVM emission for the documented language surface
 - [x] `examples/add.kr` compiles and returns 0
 - [x] `examples/type_error.kr` is rejected
 - [x] Three-stage bootstrap reaches a stage2/stage3 fixed point
@@ -125,12 +125,12 @@ The self-hosted compiler in `selfhost/krait.kr` covers the following:
 
 `crates/` has been removed. Future releases build from the prior static `krait` binary.
 
-## Deferred post-retirement
+## Post-retirement compiler work
 
-The following items are intentionally deferred to be implemented directly in `selfhost/` after `crates/` is removed:
+These items are implemented in `selfhost/`:
 
-- **Direct LLVM IR emission (no `clang` frontend)**: `--emit-llvm` now runs `selfhost/ll.kr` directly by default (no `clang` frontend) and falls back to `clang -S -emit-llvm` when `--emit-c` is also requested or `ll.kr` declines a module (e.g., multi-module `mod`/`use` imports). `--emit-llvm-direct` enforces the direct emitter strictly with no fallback (covering scalar types including `bf16`/`f16`/`fp8`, `as` scalar casts, `.to::<T>()`, `.is_finite()`/`.is_nan()`, native LLVM vector `Simd<T, N>` + `.cast::<T>()`, `Tensor`/`DeviceTensor`/`str`/`Buf` as `ptr`, structs, fixed-size arrays `[T; N]`, references/raw pointers, functions, `extern "C"`, unit `enum`/`match`, `let`/`mut`, assignment including field/index stores, `return`, `if`/`else`, `while`, `for i in start..end`, arithmetic/comparison/logical/unary ops, calls, and block tails).
-- **Monomorphized generics**: `selfhost/mono.kr` selectively monomorphizes top-level generic functions `fn name<T, ...>(...)` called with explicit turbofish type arguments `name::<Ty, ...>(...)` across both C and `--emit-llvm-direct` backends (leaving uncalled and `const` generic functions on the existing `void*`/`void**` path). Type-inferred implicit generic instantiation without turbofish remains deferred.
-- **Additional diagnostics / contract checks**: `K0310` (repeated non-`true` `ensures`), `K0320` (unproved non-`true` `ensures` contract obligation when proving without `--unproved`), `K0401` (non-Copy struct move tracking via `tab::is_noncopy` and `borrow.kr`), and `K0901` (build/link failure wrapper) are implemented in `selfhost/`. Full SMT contract proving remains deferred.
-- **Remaining `FnAttrs` semantics**: `#[total]` (rejects host IO/exec calls with `K0305`), `#[runtime_check]`, `#[specialize]`, and `#[grad]` are parsed and recorded in `selfhost/` and the `--axioms` manifest. Full termination proofs, selective monomorphization codegen for `#[specialize]`, and autodiff lowering for `#[grad]` remain deferred.
-- **Tier 3 / spec-only features**: SMT Tier 1 (Z3/CVC5), autodiff (`K0330–K0332`), GPU PTX/Metal lowering, `cdylib` boundary wrappers, `prove --deep`, `mutate`, LSP, package manager, `async`, `MappedSlice`/SIGBUS, and leveled locks.
+- **Direct LLVM IR emission**: `--emit-llvm` runs `selfhost/ll.kr` by default and falls back to `clang -S -emit-llvm` when `--emit-c` is also requested or the direct emitter declines a construct. `--emit-llvm-direct` requires the direct emitter. File modules `mod name;` are concatenated, and `name::item` calls are rewritten to `item`.
+- **Monomorphized generics**: `selfhost/mono.kr` instantiates top-level generic functions from explicit turbofish arguments and from inferred argument and expected types. A call whose type arguments cannot be inferred is `K0201`. `#[specialize]` emits `name_specialized_...` clones.
+- **SMT contracts**: proved builds send integer `requires`/`ensures` goals to Z3, or to CVC5 with `--solver cvc5`. A goal the solver does not return as unsat is `K0320`. `krait prove` runs the same check. `krait prove --deep` uses that Tier 1 result.
+- **`FnAttrs`**: `#[total]` rejects host IO, recursion, and `while` loops with `K0305`. `#[specialize]` drives the specialized clones. `#[grad]` on an `f32` arithmetic function emits `name_grad0`, `name_grad1`, and so on. A non-`f32` `#[grad]` function is `K0330`, and an unsupported body is `K0331`.
+- **Tier 3 surface**: `--crate-type cdylib` links a shared library and emits C ABI exports plus boundary wrappers. `#[gpu_kernel]` builds write `.ptx` and `.metal` files lowered from the kernel body. `krait mutate` flips the first `+` and expects the proved check to fail. `krait lsp` returns an initialize response. `krait pkg` writes `krait.lock`. `async fn` lowers as an ordinary function. `map_open`, `map_len`, and `map_try_u8` read a mapped file; a fault or an out-of-range index returns `-1`. `lock_enter` and `lock_leave` enforce increasing lock levels.

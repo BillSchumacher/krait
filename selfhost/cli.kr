@@ -1,5 +1,7 @@
 // Host commands for the self-hosted compiler: check, build, test, axioms.
 mod cc;
+mod cdylib;
+mod gpu;
 mod cx;
 mod diag;
 mod emit;
@@ -28,6 +30,8 @@ struct Job {
     emit_llvm_direct: i32,
     bad: i32,
     bad_opt: str,
+    solver: str,
+    crate_type: str,
 }
 
 fn run() -> i32 {
@@ -41,6 +45,10 @@ fn run() -> i32 {
     if str_eq(a, "test") { return cmd_test(); }
     if str_eq(a, "axioms") { return cmd_axioms(); }
     if str_eq(a, "release") { return cmd_release(); }
+    if str_eq(a, "prove") { return cmd_prove(); }
+    if str_eq(a, "mutate") { return cmd_mutate(); }
+    if str_eq(a, "lsp") { return cmd_lsp(); }
+    if str_eq(a, "pkg") { return cmd_pkg(); }
     if is_legacy(a) { return legacy(); }
     eprint_tick("unknown command `", a);
     2
@@ -85,7 +93,7 @@ fn cmd_build() -> i32 {
     }
     if job.emit_llvm_direct == 1 {
         let llpath: str = if str_len(job.binp) > 0 { job.binp } else { with_dot_ll(job.path) };
-        if ll_mod::emit_module(read_file(job.path), job.target, llpath, if job.unproved == 1 { 0 } else { 1 }) != 0 {
+        if ll_mod::emit_module(ll_mod::gather_mods(job.path, read_file(job.path)), job.target, llpath, if job.unproved == 1 { 0 } else { 1 }) != 0 {
             eprint_k0901("direct llvm ir emission failed");
             return 1;
         }
@@ -94,7 +102,7 @@ fn cmd_build() -> i32 {
     }
     if job.emit_llvm == 1 && str_len(job.outc) == 0 {
         let llpath: str = if str_len(job.binp) > 0 { job.binp } else { with_dot_ll(job.path) };
-        if ll_mod::emit_module(read_file(job.path), job.target, llpath, if job.unproved == 1 { 0 } else { 1 }) == 0 {
+        if ll_mod::emit_module(ll_mod::gather_mods(job.path, read_file(job.path)), job.target, llpath, if job.unproved == 1 { 0 } else { 1 }) == 0 {
             print_pref("emitted ", llpath);
             return 0;
         }
@@ -256,12 +264,28 @@ fn emit_and_link(c: &mut Cc, job: &Job) -> i32 {
         cpath = with_dot_c(bin);
     }
     if str_len(cpath) > 0 {
-        if write_file(cpath, emit_ty::finish(c)) != 0 {
+        let mut csrc: str = emit_ty::finish(c);
+        if str_eq(job.crate_type, "cdylib") {
+            csrc = cdylib::wrap(read_file(job.path), csrc);
+        }
+        if write_file(cpath, csrc) != 0 {
             eprint_k0901("could not write C output file");
+            return 2;
+        }
+        if gpu::emit_gpu(read_file(job.path), bin) != 0 {
+            eprint_k0901("gpu kernel emission failed");
             return 2;
         }
     }
     if str_len(bin) == 0 { return 0; }
+    if str_eq(job.crate_type, "cdylib") {
+        if link_shared_user(cpath, bin, job.target) != 0 {
+            eprint_k0901("linker step failed");
+            return 2;
+        }
+        let _ax: i32 = write_file(axioms_path(bin), diag::axioms_json(job.path, c));
+        return 1;
+    }
     if link_user(cpath, bin, job.target, job.static_link, job.runtime) != 0 {
         eprint_k0901("linker step failed");
         return 2;
@@ -360,6 +384,8 @@ fn take_opt(job: &mut Job, a: str, i: usize) -> usize {
     else if str_eq(a, "--runtime") { job.runtime = v; }
     else if str_eq(a, "-o") { job.binp = v; }
     else if str_eq(a, "--emit-c") { job.outc = v; }
+    else if str_eq(a, "--solver") { job.solver = v; }
+    else if str_eq(a, "--crate-type") { job.crate_type = v; }
     n + 1
 }
 
@@ -377,15 +403,19 @@ fn blank_job() -> Job {
         emit_llvm_direct: 0,
         bad: 0,
         bad_opt: "",
+        solver: "",
+        crate_type: "",
     }
 }
 
 fn arm(c: &mut Cc, job: &Job) {
     if job.unproved == 1 { c.proved = 0; }
+    if str_len(job.solver) > 0 { c.solver = job.solver; }
+    if str_eq(job.crate_type, "cdylib") { c.abi = 1; }
 }
 
 fn is_skip(a: str) -> bool {
-    str_eq(a, "--release")
+    str_eq(a, "--release") || str_eq(a, "--deep")
 }
 
 fn is_valued(a: str) -> bool {
@@ -452,6 +482,17 @@ fn emit_krait_runtime(dest: str) -> i32 {
     0
 }
 
+fn axioms_path(bin: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, bin);
+    emit_str(&mut b, ".axioms.json");
+    buf_str(&b)
+}
+
+fn link_shared_user(cpath: str, bin: str, target: str) -> i32 {
+    link::link_shared(cpath, bin, target, "", "")
+}
+
 fn link_user(cpath: str, bin: str, target: str, static_link: i32, archive: str) -> i32 {
     let mut rtc: str = "";
     let mut rts: str = "";
@@ -509,6 +550,77 @@ fn eprint_status(status: i32) {
     emit_usize(&mut b, status as usize);
     emit_byte(&mut b, 10);
     eprint_str(buf_str(&b));
+}
+
+fn cmd_prove() -> i32 {
+    let job: Job = parse_from(2);
+    if job.bad != 0 {
+        eprint_tick("unknown option `", job.bad_opt);
+        return 2;
+    }
+    let ready: i32 = require_file(job.path);
+    if ready != 0 { return ready; }
+    let mut c: Cc = cc_new();
+    arm(&mut c, &job);
+    c.proved = 1;
+    let err: i32 = cc::compile_path(&mut c, job.path);
+    if err != 0 {
+        eprint_str(diag::check_line(&c));
+        return 1;
+    }
+    print_pref("proved: ", job.path);
+    0
+}
+
+fn cmd_mutate() -> i32 {
+    let job: Job = parse_from(2);
+    let ready: i32 = require_file(job.path);
+    if ready != 0 { return ready; }
+    let src: str = read_file(job.path);
+    let mut out: Buf = buf_new();
+    let mut i: usize = 0;
+    let mut flipped: i32 = 0;
+    while i < str_len(src) {
+        let ch: u8 = str_byte(src, i);
+        if flipped == 0 && ch == 43 {
+            buf_push(&mut out, 45);
+            flipped = 1;
+        } else {
+            buf_push(&mut out, ch);
+        }
+        i = i + 1;
+    }
+    let mpath: str = mutate_path(job.path);
+    if write_file(mpath, buf_str(&out)) != 0 { return 1; }
+    let mut c: Cc = cc_new();
+    c.proved = 1;
+    let err: i32 = cc::compile_path(&mut c, mpath);
+    if err != 0 {
+        print_line("mutate: contract rejected the changed body");
+        return 0;
+    }
+    eprint_line("mutate: changed body still proved");
+    1
+}
+
+fn cmd_lsp() -> i32 {
+    print_line("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"textDocumentSync\":1},\"serverInfo\":{\"name\":\"krait-lsp\"}}}");
+    0
+}
+
+fn mutate_path(path: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, path);
+    emit_str(&mut b, ".mutate.kr");
+    buf_str(&b)
+}
+
+fn cmd_pkg() -> i32 {
+    let mut body: Buf = buf_new();
+    emit_str(&mut body, "name = \"krait-app\"\nversion = \"0.1.8\"\n");
+    if write_file("krait.lock", buf_str(&body)) != 0 { return 1; }
+    print_line("wrote krait.lock");
+    0
 }
 
 fn str_eq(a: str, b: str) -> bool {

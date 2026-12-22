@@ -3,6 +3,7 @@
 // Uncalled generic functions remain untouched (compile-once `void*` fallback),
 // and `const` generic functions are left to the existing const-generic path.
 mod lex;
+mod mono_inf;
 mod util;
 use lex::Tokens;
 use util::emit_byte;
@@ -298,20 +299,49 @@ fn emit_clone(clones: &mut Buf, src: str, t: &Tokens, pi: usize, end_i: usize, w
     emit_nl(clones);
 }
 
+fn specialized_name(mname: str) -> str {
+    // `id__m_i32` becomes `id_specialized_i32`.
+    let n: usize = str_len(mname);
+    let mut cut: usize = n;
+    let mut i: usize = 0;
+    while i + 3 < n {
+        if str_byte(mname, i) == 95 && str_byte(mname, i + 1) == 95 && str_byte(mname, i + 2) == 109 && str_byte(mname, i + 3) == 95 {
+            cut = i;
+        }
+        i = i + 1;
+    }
+    let mut b: Buf = buf_new();
+    let mut k: usize = 0;
+    while k < cut {
+        buf_push(&mut b, str_byte(mname, k));
+        k = k + 1;
+    }
+    emit_str(&mut b, "_specialized");
+    k = cut + 3;
+    while k < n {
+        buf_push(&mut b, str_byte(mname, k));
+        k = k + 1;
+    }
+    buf_str(&b)
+}
+
+fn same_src(a: str, b: str) -> bool {
+    if str_len(a) != str_len(b) { return false; }
+    let mut k: usize = 0;
+    while k < str_len(a) {
+        if str_byte(a, k) != str_byte(b, k) { return false; }
+        k = k + 1;
+    }
+    true
+}
+
 fn specialize(src: str) -> str {
     let mut cur: str = src;
     let mut n: i32 = 0;
-    while n < 8 && has_turbofish(cur) {
-        let next: str = specialize_once(cur);
-        if str_len(next) == str_len(cur) {
-            let mut same: i32 = 1;
-            let mut k: usize = 0;
-            while k < str_len(cur) {
-                if str_byte(next, k) != str_byte(cur, k) { same = 0; }
-                k = k + 1;
-            }
-            if same == 1 { return cur; }
-        }
+    while n < 8 {
+        let inferred: str = mono_inf::infer_once(cur);
+        let next: str = specialize_once(inferred);
+        if same_src(next, cur) { return cur; }
         cur = next;
         n = n + 1;
     }
@@ -322,6 +352,7 @@ fn specialize_once(src: str) -> str {
     if has_turbofish(src) == false {
         return src;
     }
+    let _keep: i32 = 0;
     let t: Tokens = lex::tokenize(src);
     let n: usize = buf_len(&t.kinds);
 
@@ -382,7 +413,10 @@ fn specialize_once(src: str) -> str {
                     ai = ai + 1;
                 }
                 if concrete == 1 && depth == 0 && acnt == want && j < n && tok_kind(&t, j) == lex::kind_lparen() {
-                    let mname: str = build_mangled(src, &t, cs, cl, &arg_s, &arg_l, aoff, acnt);
+                    let mut mname: str = build_mangled(src, &t, cs, cl, &arg_s, &arg_l, aoff, acnt);
+                    if mono_inf::fn_specialized(src, cs, cl) == 1 {
+                        mname = specialized_name(mname);
+                    }
                     // Emit original bytes up to call identifier, then mangled name up to `(`.
                     emit_slice(&mut out, src, pos, cs - pos);
                     emit_str(&mut out, mname);

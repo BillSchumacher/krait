@@ -64,6 +64,7 @@ krait build examples/add.kr --target linux-amd64 --static -o /tmp/add
 krait release --out dist --target linux-amd64 --selfhost
 krait test examples/add.kr
 krait axioms examples/matmul_bf16.kr
+krait prove examples/add.kr
 krait build examples/dot_bf16.kr --crate-type cdylib -o /tmp/libkrait_dot_bf16.so
 python3 python/tests/test_bf16_kernel.py
 ```
@@ -72,6 +73,9 @@ python3 python/tests/test_bf16_kernel.py
 - `krait build` emits a native binary. Proved builds drop bounds and overflow checks that were discharged. `--unproved` and debug builds keep the checked panics, so safe code stays memory-safe.
 - `krait test` builds a `.kr` file and runs it. `main` returns `0` on success.
 - `krait axioms` prints the axiom manifest.
+- `krait prove` discharges integer `ensures` clauses with Z3, or with CVC5 when `--solver cvc5` is set. `krait prove --deep` uses that same Tier 1 check.
+- Generic calls may omit turbofish when the argument types or the expected type determine the type arguments. `#[specialize]` emits `name_specialized_...` clones. `#[grad]` on an `f32` arithmetic function emits scalar derivatives named `name_grad0`, `name_grad1`, and so on.
+- `map_open`, `map_len`, and `map_try_u8` read a mapped file. `map_try_u8` returns `-1` when the index is out of range or the mapping faults. `lock_enter` and `lock_leave` reject a lock level that is not higher than the level already held.
 - `krait build --target linux-amd64 --static` emits a self-contained static Linux binary. Go-style aliases (`linux-amd64`, `linux-arm64`, `darwin-arm64`) and musl triples are accepted.
 - `krait release` writes versioned archives and `SHA256SUMS` under `dist/`. The self-hosted compiler's `release` command does this without invoking `crates/`. See [docs/RETIRING_RUST.md](docs/RETIRING_RUST.md).
 - Push a `v*` tag that matches the workspace version. [`.github/workflows/release.yml`](.github/workflows/release.yml) builds `linux-amd64`, `linux-arm64`, and `darwin-arm64` and attaches them to a GitHub Release named with that tag. The notes are generated from the commits since the previous tag. The host archive includes `libkrait_runtime.a`.
@@ -90,7 +94,7 @@ krait build selfhost/krait.kr --unproved --static -o /tmp/kraitc
 /tmp/kraitc axioms examples/add.kr
 ```
 
-`selfhost/krait.kr` speaks the host commands: `krait check`, `krait build`, `krait test`, and `krait axioms`. It also accepts fixed-length arrays of the host scalar types, including by-value array parameters, array returns, whole-array assignment, struct array fields, nested arrays, arrays of structs, `[str; N]`, `[Buf; N]`, arrays of unit enums, and by-value const-generic array parameters, including array literals whose elements are calls, several `const` parameters, the host scalar types including `i64`, `f16`, `f64`, and `bf16`, `to::<T>()` between those scalar types, `for` loops, borrowed tensors, unit `enum` values, `match`, `extern "C"` blocks, inline `mod name { ... }` modules, the unit type `()`, identical string literals that share one object, references to array literals, arrays of references, proved `xs[0]` on `[T; N]`, `forall` in `requires` and as a bool expression, const-expression array lengths such as `N+1` and `N+M`, block expressions, and slice parameters `&[T]`, as in `examples/array.kr`, `examples/at.kr`, `examples/forbid_nan_scale.kr`, `examples/dot_bf16.kr`, `examples/matmul_bf16.kr`, and `examples/gpu_dot.kr`.
+`selfhost/krait.kr` speaks the host commands: `krait check`, `krait build`, `krait test`, `krait axioms`, and `krait prove`. It also accepts fixed-length arrays of the host scalar types, including by-value array parameters, array returns, whole-array assignment, struct array fields, nested arrays, arrays of structs, `[str; N]`, `[Buf; N]`, arrays of unit enums, and by-value const-generic array parameters, including array literals whose elements are calls, several `const` parameters, the host scalar types including `i64`, `f16`, `f64`, and `bf16`, `to::<T>()` between those scalar types, `for` loops, borrowed tensors, unit `enum` values, `match`, `extern "C"` blocks, inline `mod name { ... }` modules, the unit type `()`, identical string literals that share one object, references to array literals, arrays of references, proved `xs[0]` on `[T; N]`, `forall` in `requires` and as a bool expression, const-expression array lengths such as `N+1` and `N+M`, block expressions, and slice parameters `&[T]`, as in `examples/array.kr`, `examples/at.kr`, `examples/forbid_nan_scale.kr`, `examples/dot_bf16.kr`, `examples/matmul_bf16.kr`, and `examples/gpu_dot.kr`.
 
 `check` prints `ok: <file>` or `K0201 <file>:<line>: <message>`. An index that is not proved in range, including a constant index outside a literal length, is `K0301`. `build` prints `built <path>` or `K0201: <message>`. `test` prints `test ok: <file>`. `axioms` prints the JSON manifest. `--json` on `check` prints the same diagnostic object as the host.
 

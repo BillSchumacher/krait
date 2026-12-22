@@ -1,0 +1,288 @@
+// Tier 1 SMT discharge for integer `requires` / `ensures` contracts.
+// Z3 is the default solver; `--solver cvc5` selects CVC5. A goal is proved
+// only when the solver returns unsat for the negated verification condition.
+mod cx;
+mod lex;
+mod util;
+use cx::Cc;
+use util::emit_str;
+use util::emit_nl;
+
+fn solver_name(c: &Cc) -> str {
+    if str_len(c.solver) == 0 { return "z3"; }
+    c.solver
+}
+
+fn push_arg(args: &mut Buf, s: str) {
+    let mut i: usize = 0;
+    while i < str_len(s) {
+        buf_push(args, str_byte(s, i));
+        i = i + 1;
+    }
+    buf_push(args, 0);
+}
+
+fn quote(path: str) -> str {
+    let mut b: Buf = buf_new();
+    buf_push(&mut b, 39);
+    let mut i: usize = 0;
+    while i < str_len(path) {
+        let ch: u8 = str_byte(path, i);
+        if ch != 39 { buf_push(&mut b, ch); }
+        i = i + 1;
+    }
+    buf_push(&mut b, 39);
+    buf_str(&b)
+}
+
+fn run_solver(c: &Cc, smt: str, outp: str) -> str {
+    if write_file(smt, c.vc) != 0 { return ""; }
+    let solver: str = solver_name(c);
+    let mut cmd: Buf = buf_new();
+    if str_eq_lit(solver, "cvc5") {
+        emit_str(&mut cmd, "cvc5 --lang smt2 ");
+    } else {
+        emit_str(&mut cmd, "z3 -smt2 ");
+    }
+    emit_str(&mut cmd, quote(smt));
+    emit_str(&mut cmd, " > ");
+    emit_str(&mut cmd, quote(outp));
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-c");
+    push_arg(&mut args, buf_str(&cmd));
+    let _st: i32 = exec("/bin/sh", &args);
+    read_file(outp)
+}
+
+fn str_eq_lit(a: str, lit: str) -> bool {
+    if str_len(a) != str_len(lit) { return false; }
+    let mut i: usize = 0;
+    while i < str_len(a) {
+        if str_byte(a, i) != str_byte(lit, i) { return false; }
+        i = i + 1;
+    }
+    true
+}
+
+fn has_word(s: str, word: str) -> bool {
+    let n: usize = str_len(s);
+    let m: usize = str_len(word);
+    if m == 0 || m > n { return false; }
+    let mut i: usize = 0;
+    while i + m <= n {
+        let mut k: usize = 0;
+        let mut ok: i32 = 1;
+        while k < m {
+            if str_byte(s, i + k) != str_byte(word, k) { ok = 0; }
+            k = k + 1;
+        }
+        if ok == 1 { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn tok_at(c: &Cc, i: usize) -> u8 {
+    if i >= buf_len(&c.kinds) { return lex::kind_eof(); }
+    buf_byte(&c.kinds, i)
+}
+
+fn tok_text(c: &Cc, i: usize) -> str {
+    let s: usize = cx::tok_start(c, i);
+    let n: usize = cx::tok_len(c, i);
+    let mut b: Buf = buf_new();
+    let mut k: usize = 0;
+    while k < n {
+        buf_push(&mut b, str_byte(c.src, s + k));
+        k = k + 1;
+    }
+    buf_str(&b)
+}
+
+fn emit_smt_expr(c: &Cc, out: &mut Buf, a: usize, b: usize) -> i32 {
+    // Translate a contract expression into SMT-LIB. Returns 0 if unsupported.
+    let mut i: usize = a;
+    let mut depth: i32 = 0;
+    // Find lowest-precedence operator outside parentheses: || then && then comparisons then + -.
+    let or_at: usize = find_bin(c, a, b, 1);
+    if or_at < b {
+        emit_str(out, "(or ");
+        if emit_smt_expr(c, out, a, or_at) == 0 { return 0; }
+        emit_str(out, " ");
+        if emit_smt_expr(c, out, or_at + 1, b) == 0 { return 0; }
+        emit_str(out, ")");
+        return 1;
+    }
+    let and_at: usize = find_bin(c, a, b, 2);
+    if and_at < b {
+        emit_str(out, "(and ");
+        if emit_smt_expr(c, out, a, and_at) == 0 { return 0; }
+        emit_str(out, " ");
+        if emit_smt_expr(c, out, and_at + 1, b) == 0 { return 0; }
+        emit_str(out, ")");
+        return 1;
+    }
+    let cmp: usize = find_bin(c, a, b, 3);
+    if cmp < b {
+        let k: u8 = tok_at(c, cmp);
+        if k == lex::kind_ge() { emit_str(out, "(>= "); }
+        else if k == lex::kind_le() { emit_str(out, "(<= "); }
+        else if k == lex::kind_gt() { emit_str(out, "(> "); }
+        else if k == lex::kind_lt() { emit_str(out, "(< "); }
+        else if k == lex::kind_eqeq() { emit_str(out, "(= "); }
+        else { emit_str(out, "(distinct "); }
+        if emit_smt_expr(c, out, a, cmp) == 0 { return 0; }
+        emit_str(out, " ");
+        if emit_smt_expr(c, out, cmp + 1, b) == 0 { return 0; }
+        emit_str(out, ")");
+        return 1;
+    }
+    let add: usize = find_bin(c, a, b, 4);
+    if add < b {
+        if tok_at(c, add) == lex::kind_minus() { emit_str(out, "(- "); }
+        else { emit_str(out, "(+ "); }
+        if emit_smt_expr(c, out, a, add) == 0 { return 0; }
+        emit_str(out, " ");
+        if emit_smt_expr(c, out, add + 1, b) == 0 { return 0; }
+        emit_str(out, ")");
+        return 1;
+    }
+    emit_atom(c, out, a, b)
+}
+
+fn find_bin(c: &Cc, a: usize, b: usize, level: i32) -> usize {
+    let mut i: usize = b;
+    let mut depth: i32 = 0;
+    while i > a {
+        i = i - 1;
+        let k: u8 = tok_at(c, i);
+        if k == lex::kind_rparen() { depth = depth + 1; }
+        else if k == lex::kind_lparen() { if depth > 0 { depth = depth - 1; } }
+        else if depth == 0 {
+            if level == 1 && k == lex::kind_oror() { return i; }
+            if level == 2 && k == lex::kind_ampamp() { return i; }
+            if level == 3 && (k == lex::kind_ge() || k == lex::kind_le() || k == lex::kind_gt() || k == lex::kind_lt() || k == lex::kind_eqeq() || k == lex::kind_ne()) { return i; }
+            if level == 4 && (k == lex::kind_plus() || k == lex::kind_minus()) { return i; }
+        }
+    }
+    b
+}
+
+fn emit_atom(c: &Cc, out: &mut Buf, a: usize, b: usize) -> i32 {
+    if b <= a { return 0; }
+    if tok_at(c, a) == lex::kind_lparen() && tok_at(c, b - 1) == lex::kind_rparen() {
+        return emit_smt_expr(c, out, a + 1, b - 1);
+    }
+    if tok_at(c, a) == lex::kind_bang() {
+        emit_str(out, "(not ");
+        if emit_smt_expr(c, out, a + 1, b) == 0 { return 0; }
+        emit_str(out, ")");
+        return 1;
+    }
+    if tok_at(c, a) == lex::kind_minus() && b == a + 2 {
+        emit_str(out, "(- ");
+        if emit_smt_expr(c, out, a + 1, b) == 0 { return 0; }
+        emit_str(out, ")");
+        return 1;
+    }
+    if b != a + 1 { return 0; }
+    if tok_at(c, a) == lex::kind_int() {
+        emit_str(out, tok_text(c, a));
+        return 1;
+    }
+    if tok_at(c, a) == lex::kind_true() { emit_str(out, "true"); return 1; }
+    if tok_at(c, a) == lex::kind_false() { emit_str(out, "false"); return 1; }
+    if tok_at(c, a) == lex::kind_ident() {
+        emit_str(out, tok_text(c, a));
+        return 1;
+    }
+    0
+}
+
+fn mentions_result(c: &Cc, a: usize, b: usize) -> bool {
+    let mut i: usize = a;
+    while i < b {
+        if tok_at(c, i) == lex::kind_ident() && str_eq_lit(tok_text(c, i), "result") { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn body_expr(c: &Cc, a: usize, b: usize) -> i32 {
+    // `{ expr }` with no statements.
+    if b <= a + 1 { return 0; }
+    let mut i: usize = a;
+    while i < b {
+        let k: u8 = tok_at(c, i);
+        if k == lex::kind_let() || k == lex::kind_semi() || k == lex::kind_if() || k == lex::kind_while() || k == lex::kind_for() || k == lex::kind_return() {
+            return 0;
+        }
+        i = i + 1;
+    }
+    1
+}
+
+fn declare_params(c: &Cc, out: &mut Buf, a: usize, b: usize) {
+    let mut i: usize = a;
+    while i < b {
+        if tok_at(c, i) == lex::kind_ident() && i + 1 < b && tok_at(c, i + 1) == lex::kind_colon() {
+            emit_str(out, "(declare-const ");
+            emit_str(out, tok_text(c, i));
+            emit_str(out, " Int)");
+            emit_nl(out);
+        }
+        i = i + 1;
+    }
+}
+
+fn build_vc(c: &mut Cc, param_a: usize, param_b: usize, req_a: usize, req_b: usize, ens_a: usize, ens_b: usize, body_a: usize, body_b: usize) -> i32 {
+    let mut q: Buf = buf_new();
+    emit_str(&mut q, "(set-logic QF_LIA)");
+    emit_nl(&mut q);
+    declare_params(c, &mut q, param_a, param_b);
+    let need_result: bool = mentions_result(c, ens_a, ens_b);
+    if need_result {
+        if body_expr(c, body_a, body_b) == 0 { return 0; }
+        emit_str(&mut q, "(declare-const result Int)");
+        emit_nl(&mut q);
+    }
+    emit_str(&mut q, "(assert (not (=> (and true");
+    if req_b > req_a {
+        emit_str(&mut q, " ");
+        if emit_smt_expr(c, &mut q, req_a, req_b) == 0 { return 0; }
+    }
+    if need_result {
+        emit_str(&mut q, " (= result ");
+        if emit_smt_expr(c, &mut q, body_a, body_b) == 0 { return 0; }
+        emit_str(&mut q, ")");
+    }
+    emit_str(&mut q, ") ");
+    if emit_smt_expr(c, &mut q, ens_a, ens_b) == 0 { return 0; }
+    emit_str(&mut q, ")))");
+    emit_nl(&mut q);
+    emit_str(&mut q, "(check-sat)");
+    emit_nl(&mut q);
+    c.vc = buf_str(&q);
+    1
+}
+
+fn proved_unsat(c: &Cc) -> bool {
+    let mut smt: Buf = buf_new();
+    emit_str(&mut smt, c.path);
+    emit_str(&mut smt, ".");
+    emit_str(&mut smt, c.cur_name);
+    emit_str(&mut smt, ".smt2");
+    let smt_path: str = buf_str(&smt);
+    let mut outb: Buf = buf_new();
+    emit_str(&mut outb, smt_path);
+    emit_str(&mut outb, ".out");
+    let text: str = run_solver(c, smt_path, buf_str(&outb));
+    if has_word(text, "unsat") { return true; }
+    false
+}
+
+fn discharge(c: &mut Cc, param_a: usize, param_b: usize, req_a: usize, req_b: usize, ens_a: usize, ens_b: usize, body_a: usize, body_b: usize) -> bool {
+    if build_vc(c, param_a, param_b, req_a, req_b, ens_a, ens_b, body_a, body_b) == 0 { return false; }
+    proved_unsat(c)
+}
+

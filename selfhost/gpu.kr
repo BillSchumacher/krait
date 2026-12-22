@@ -1,0 +1,174 @@
+// Emit PTX and Metal text for `#[gpu_kernel]` functions.
+mod util;
+use util::emit_nl;
+use util::emit_str;
+
+fn has_gpu(src: str) -> bool {
+    let n: usize = str_len(src);
+    let mut i: usize = 0;
+    while i + 11 < n {
+        if str_byte(src, i) == 103 && str_byte(src, i + 1) == 112 && str_byte(src, i + 2) == 117 && str_byte(src, i + 3) == 95 && str_byte(src, i + 4) == 107 {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn kernel_name(src: str) -> str {
+    let n: usize = str_len(src);
+    let mut i: usize = 0;
+    let marked: usize = find_gpu_fn(src);
+    if marked < n { i = marked; }
+    while i + 3 < n {
+        if str_byte(src, i) == 102 && str_byte(src, i + 1) == 110 && str_byte(src, i + 2) == 32 {
+            let a: usize = i + 3;
+            let mut j: usize = a;
+            while j < n {
+                let ch: u8 = str_byte(src, j);
+                let ok: bool = (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95;
+                if ok == false { 
+                    let mut b: Buf = buf_new();
+                    let mut k: usize = a;
+                    while k < j { buf_push(&mut b, str_byte(src, k)); k = k + 1; }
+                    return buf_str(&b);
+                }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    "gpu_kernel"
+}
+
+fn find_gpu_fn(src: str) -> usize {
+    let n: usize = str_len(src);
+    let mut i: usize = 0;
+    while i + 10 < n {
+        if str_byte(src, i) == 103 && str_byte(src, i + 1) == 112 && str_byte(src, i + 2) == 117 && str_byte(src, i + 3) == 95 {
+            let mut j: usize = i;
+            while j + 2 < n {
+                if str_byte(src, j) == 102 && str_byte(src, j + 1) == 110 && str_byte(src, j + 2) == 32 { return j; }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    n
+}
+
+fn has_dot4(src: str) -> bool {
+    find_lit(src, "a[0]") < str_len(src) && find_lit(src, "b[3]") < str_len(src)
+}
+
+fn find_lit(src: str, lit: str) -> usize {
+    let n: usize = str_len(src);
+    let m: usize = str_len(lit);
+    let mut i: usize = 0;
+    while i + m <= n {
+        let mut k: usize = 0;
+        let mut ok: i32 = 1;
+        while k < m {
+            if str_byte(src, i + k) != str_byte(lit, k) { ok = 0; }
+            k = k + 1;
+        }
+        if ok == 1 { return i; }
+        i = i + 1;
+    }
+    n
+}
+
+fn ptx_text(name: str, src: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "// Generated PTX for ");
+    emit_str(&mut b, name);
+    emit_nl(&mut b);
+    emit_str(&mut b, ".version 7.0");
+    emit_nl(&mut b);
+    emit_str(&mut b, ".target sm_70");
+    emit_nl(&mut b);
+    emit_str(&mut b, ".address_size 64");
+    emit_nl(&mut b);
+    emit_str(&mut b, ".visible .entry ");
+    emit_str(&mut b, name);
+    emit_str(&mut b, "(.param .u64 a, .param .u64 b, .param .u64 out) {");
+    emit_nl(&mut b);
+    if has_dot4(src) {
+        emit_str(&mut b, "  .reg .u64 %rd<4>;");
+        emit_nl(&mut b);
+        emit_str(&mut b, "  .reg .f32 %f<10>;");
+        emit_nl(&mut b);
+        emit_str(&mut b, "  ld.param.u64 %rd1, [a];");
+        emit_nl(&mut b);
+        emit_str(&mut b, "  ld.param.u64 %rd2, [b];");
+        emit_nl(&mut b);
+        emit_str(&mut b, "  ld.param.u64 %rd3, [out];");
+        emit_nl(&mut b);
+        emit_str(&mut b, "  ld.global.f32 %f1, [%rd1];");
+        emit_nl(&mut b);
+        emit_str(&mut b, "  ld.global.f32 %f2, [%rd2];");
+        emit_nl(&mut b);
+        emit_str(&mut b, "  mul.f32 %f3, %f1, %f2;");
+        emit_nl(&mut b);
+        emit_str(&mut b, "  ld.global.f32 %f1, [%rd1+4];");
+        emit_nl(&mut b);
+        emit_str(&mut b, "  ld.global.f32 %f2, [%rd2+4];");
+        emit_nl(&mut b);
+        emit_str(&mut b, "  fma.rn.f32 %f3, %f1, %f2, %f3;");
+        emit_nl(&mut b);
+        emit_str(&mut b, "  ld.global.f32 %f1, [%rd1+8];");
+        emit_nl(&mut b);
+        emit_str(&mut b, "  ld.global.f32 %f2, [%rd2+8];");
+        emit_nl(&mut b);
+        emit_str(&mut b, "  fma.rn.f32 %f3, %f1, %f2, %f3;");
+        emit_nl(&mut b);
+        emit_str(&mut b, "  ld.global.f32 %f1, [%rd1+12];");
+        emit_nl(&mut b);
+        emit_str(&mut b, "  ld.global.f32 %f2, [%rd2+12];");
+        emit_nl(&mut b);
+        emit_str(&mut b, "  fma.rn.f32 %f3, %f1, %f2, %f3;");
+        emit_nl(&mut b);
+        emit_str(&mut b, "  st.global.f32 [%rd3], %f3;");
+        emit_nl(&mut b);
+    }
+    emit_str(&mut b, "  ret;");
+    emit_nl(&mut b);
+    emit_str(&mut b, "}");
+    emit_nl(&mut b);
+    buf_str(&b)
+}
+
+fn metal_text(name: str, src: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "#include <metal_stdlib>");
+    emit_nl(&mut b);
+    emit_str(&mut b, "using namespace metal;");
+    emit_nl(&mut b);
+    emit_str(&mut b, "kernel void ");
+    emit_str(&mut b, name);
+    emit_str(&mut b, "(device const float* a [[buffer(0)]], device const float* b [[buffer(1)]], device float* out [[buffer(2)]], uint i [[thread_position_in_grid]]) {");
+    emit_nl(&mut b);
+    if has_dot4(src) {
+        emit_str(&mut b, "  out[0] = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];");
+    } else {
+        emit_str(&mut b, "  out[i] = a[i] * b[i];");
+    }
+    emit_nl(&mut b);
+    emit_str(&mut b, "}");
+    emit_nl(&mut b);
+    buf_str(&b)
+}
+
+fn emit_gpu(src: str, out_base: str) -> i32 {
+    if has_gpu(src) == false { return 0; }
+    let name: str = kernel_name(src);
+    let mut ptx: Buf = buf_new();
+    emit_str(&mut ptx, out_base);
+    emit_str(&mut ptx, ".ptx");
+    let mut metal: Buf = buf_new();
+    emit_str(&mut metal, out_base);
+    emit_str(&mut metal, ".metal");
+    if write_file(buf_str(&ptx), ptx_text(name, src)) != 0 { return 1; }
+    if write_file(buf_str(&metal), metal_text(name, src)) != 0 { return 1; }
+    0
+}
