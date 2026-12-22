@@ -78,8 +78,9 @@ fn emit_fn(c: &mut Cc) {
         let pi: usize = c.i;
         expect(c, lex::kind_ident());
         expect(c, lex::kind_colon());
-        let pty: Ty = parse_type(c);
+        let mut pty: Ty = parse_type(c);
         let pn: usize = intern_tok(c, pi);
+        pty = slice_param(c, fid, pty, k);
         arr::emit_decl(c, pty, pn);
         add_local(&mut c.tab, pn, pty);
         borrow::note_lin(c, pn, pty);
@@ -111,6 +112,22 @@ fn emit_fn(c: &mut Cc) {
     emit_async_thunk(c, name, fid);
     c.tab.cg_cnt = 0;
     c.tab.tp_cnt = 0;
+}
+fn slice_param(c: &mut Cc, fid: usize, pty: Ty, k: u8) -> Ty {
+    if tab::slice_ref(pty) == false { return pty; }
+    let slices: usize = tab::slice_params(&c.tab, fid);
+    let total: usize = c.tab.cg_cnt;
+    if slices == 0 || total < slices { c.tab.err = 1; return pty; }
+    let off: usize = read_u32(&c.tab.fn_poff, fid);
+    let mut seen: usize = 0;
+    let mut i: u8 = 0;
+    while i < k {
+        if tab::slice_ref(tab::get_ty(&c.tab.fn_ptys, off + i as usize)) { seen = seen + 1; }
+        i = i + 1;
+    }
+    let mut out: Ty = pty;
+    out.cg = ((total - slices) + seen + 1) as u8;
+    out
 }
 fn emit_async_restore(c: &mut Cc, pty: Ty) {
     if tab::async_boxed(pty) {
@@ -146,6 +163,15 @@ fn emit_async_thunk_args(c: &mut Cc, fid: usize) {
         if tab::async_boxed(pty) { emit_str(&mut c.out, ")"); }
         if pty.is_ref == 0 && (tab::async_f32(pty.kind) || tab::async_f64(pty.kind)) { emit_str(&mut c.out, ")"); }
         k = k + 1;
+    }
+    let cg: usize = if fid < buf_len(&c.tab.fn_cg_cnt) { buf_byte(&c.tab.fn_cg_cnt, fid) as usize } else { 0 };
+    let mut g: usize = 0;
+    while g < cg {
+        if arity > 0 || g > 0 { emit_str(&mut c.out, ", "); }
+        emit_str(&mut c.out, "krait_future_arg(");
+        emit_usize(&mut c.out, arity + g);
+        emit_str(&mut c.out, ")");
+        g = g + 1;
     }
 }
 fn emit_async_thunk(c: &mut Cc, name: usize, fid: usize) {

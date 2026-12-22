@@ -12,6 +12,7 @@ use util::emit_str;
 use util::emit_nl;
 use util::emit_usize;
 use util::read_u32;
+use emit_ty::emit_cname;
 
 fn ts_off(c: &Cc, sid: usize) -> usize {
     let mut off: usize = 0;
@@ -361,9 +362,50 @@ fn bind_arg(c: &mut Cc, fid: usize, pty: Ty, at: Ty) {
         else { bind_len(c, pty.cg, got.sid as i32); }
         return;
     }
+    if tab::slice_ref(pty) {
+        bind_slice_len(c, fid, at);
+        return;
+    }
     if pty.kind == 12 {
         bind_tensor(c, fid, pty, at);
     }
+}
+fn bind_slice_len(c: &mut Cc, fid: usize, at: Ty) {
+    let slices: usize = tab::slice_params(&c.tab, fid);
+    let total: usize = if fid < buf_len(&c.tab.fn_cg_cnt) { buf_byte(&c.tab.fn_cg_cnt, fid) as usize } else { 0 };
+    if slices == 0 || total < slices { c.tab.err = 1; return; }
+    let mut i: usize = total - slices;
+    while i < total {
+        if i < buf_len(&c.cg_bind) / 4 && read_u32(&c.cg_bind, i) == 0 {
+            if at.sid != 0 { bind_len(c, (i + 1) as u8, at.sid as i32); }
+            else if at.cg != 0 { bind_fwd(c, (i + 1) as u8, at.cg); }
+            else { c.tab.err = 1; }
+            return;
+        }
+        i = i + 1;
+    }
+    c.tab.err = 1;
+}
+fn bind_fwd(c: &mut Cc, slot: u8, from: u8) {
+    if slot == 0 || from == 0 { c.tab.err = 1; return; }
+    let i: usize = (slot - 1) as usize;
+    if i >= buf_len(&c.cg_bind) / 4 { c.tab.err = 1; return; }
+    let mut out: Buf = buf_new();
+    let count: usize = buf_len(&c.cg_bind) / 4;
+    let mut k: usize = 0;
+    while k < count {
+        let v: usize = if k == i { 1000 + from as usize } else { read_u32(&c.cg_bind, k) };
+        util::push_u32(&mut out, v);
+        k = k + 1;
+    }
+    c.cg_bind = out;
+}
+fn emit_bound(c: &mut Cc, v: usize) {
+    if v >= 1000 {
+        emit_cname(c, slot_name(c, (v - 1000) as u8));
+        return;
+    }
+    emit_usize(&mut c.out, v);
 }
 
 fn bind_tensor(c: &mut Cc, fid: usize, pty: Ty, at: Ty) {
@@ -425,7 +467,7 @@ fn emit_binds(c: &mut Cc, argc: u8) {
         let v: usize = read_u32(&c.cg_bind, i);
         if v == 0 { c.tab.err = 1; }
         if argc > 0 || i > 0 { emit_str(&mut c.out, ", "); }
-        emit_usize(&mut c.out, v);
+        emit_bound(c, v);
         i = i + 1;
     }
     pop_saved_bind(c);

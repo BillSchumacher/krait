@@ -86,6 +86,7 @@ fn async_ref_ok(t: Ty) -> bool {
     if floaty(p) { return true; }
     if p.kind == 9 && t.sid != 0 && t.cg == 0 { return true; }
     if p.kind == 25 || p.kind == 12 || p.kind == 26 { return true; }
+    if slice_ref(t) { return true; }
     p.kind == 2 || p.kind == 5 || p.kind == 6 || p.kind == 7 || p.kind == 8 || p.kind == 13
 }
 fn async_param_ok(t: Ty) -> bool {
@@ -243,6 +244,37 @@ fn ty_compat(a: Ty, b: Ty) -> bool {
 
 fn slice_ty(t: Ty) -> bool {
     t.kind == 9 && t.sid == 0 && t.cg == 0
+}
+fn slice_ref(t: Ty) -> bool {
+    t.is_ref == 1 && slice_ty(t)
+}
+fn slice_params(t: &Tab, fid: usize) -> usize {
+    if fid >= buf_len(&t.fn_arity) { return 0; }
+    let arity: usize = buf_byte(&t.fn_arity, fid) as usize;
+    let off: usize = read_u32(&t.fn_poff, fid);
+    let mut n: usize = 0;
+    let mut k: usize = 0;
+    while k < arity {
+        if slice_ref(get_ty(&t.fn_ptys, off + k)) { n = n + 1; }
+        k = k + 1;
+    }
+    n
+}
+fn async_slots(t: &Tab, fid: usize) -> u8 {
+    let mut n: u8 = 0;
+    if fid < buf_len(&t.fn_arity) { n = buf_byte(&t.fn_arity, fid); }
+    if fid < buf_len(&t.fn_cg_cnt) { n = n + buf_byte(&t.fn_cg_cnt, fid); }
+    n
+}
+fn slice_len_lit(slot: u8) -> str {
+    if slot == 1 { return "_krait_slen1"; }
+    if slot == 2 { return "_krait_slen2"; }
+    if slot == 3 { return "_krait_slen3"; }
+    if slot == 4 { return "_krait_slen4"; }
+    if slot == 5 { return "_krait_slen5"; }
+    if slot == 6 { return "_krait_slen6"; }
+    if slot == 7 { return "_krait_slen7"; }
+    "_krait_slen8"
 }
 
 fn slice_arg(want: Ty, got: Ty) -> bool {

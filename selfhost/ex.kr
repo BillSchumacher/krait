@@ -374,6 +374,9 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
         if eat(c, lex::kind_comma()) == false { going = 0; }
     }
     expect(c, lex::kind_rparen());
+    if fid < buf_len(&c.tab.fn_async) && buf_byte(&c.tab.fn_async, fid) != 0 {
+        emit_async_lens(c, fid, &mut cap);
+    }
     tens::emit_binds(c, argc);
     emit_str(&mut c.out, ")");
     c.last_is_fn = 0;
@@ -391,7 +394,8 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
 }
 fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str) -> Ty {
     let ret: Ty = get_ty(&c.tab.fn_ret, fid);
-    if tab::async_ret_ok(ret) == false || argc > 4 || async_params_ok(c, fid, argc) == 0 {
+    let slots: u8 = tab::async_slots(&c.tab, fid);
+    if tab::async_ret_ok(ret) == false || argc > 4 || slots > 4 || async_params_ok(c, fid, argc) == 0 {
         diag::mark_now(c, "K0201", "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters and an integer, bool, float, enum, unit, raw pointer, struct, array, SIMD, mapped slice, str, or Buf result");
         return ty_err();
     }
@@ -399,10 +403,26 @@ fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str) -
     emit_str(&mut c.out, "krait_future_arm(krait_async_thunk_");
     emit_fn_cname(c, name);
     emit_str(&mut c.out, ", ");
-    emit_usize(&mut c.out, argc as usize);
-    emit_async_arm_args(c, argc, args);
+    emit_usize(&mut c.out, slots as usize);
+    emit_async_arm_args(c, slots, args);
     emit_str(&mut c.out, ")");
     tab::ty_future_of(ret)
+}
+fn emit_async_lens(c: &mut Cc, fid: usize, cap: &mut Buf) {
+    let cg: usize = if fid < buf_len(&c.tab.fn_cg_cnt) { buf_byte(&c.tab.fn_cg_cnt, fid) as usize } else { 0 };
+    let arity: usize = if fid < buf_len(&c.tab.fn_arity) { buf_byte(&c.tab.fn_arity, fid) as usize } else { 0 };
+    let mut g: usize = 0;
+    while g < cg {
+        if arity > 0 || g > 0 { emit_str(cap, ", "); }
+        let v: usize = if g < buf_len(&c.cg_bind) / 4 { read_u32(&c.cg_bind, g) } else { 0 };
+        if v == 0 { c.tab.err = 1; }
+        let save: Buf = c.out;
+        c.out = buf_new();
+        tens::emit_bound(c, v);
+        emit_str(cap, buf_str(&c.out));
+        c.out = save;
+        g = g + 1;
+    }
 }
 fn emit_async_arm_args(c: &mut Cc, argc: u8, args: str) {
     if argc != 0 {

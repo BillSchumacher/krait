@@ -309,6 +309,7 @@ fn scan_fn(c: &mut Cc) {
     buf_push(&mut c.tab.fn_grad, c.in_grad);
     c.in_grad = 0;
     buf_push(&mut c.tab.fn_async, c.in_async);
+    note_slice_lens(c, poff, arity);
     if c.in_async != 0 {
         check_async_sig(c, poff, arity, ret);
     }
@@ -329,8 +330,36 @@ fn scan_fn(c: &mut Cc) {
     c.tab.tp_cnt = 0;
 }
 
+fn note_slice_lens(c: &mut Cc, poff: usize, arity: u8) {
+    let mut k: u8 = 0;
+    let mut extra: u8 = 0;
+    while k < arity {
+        let pty: Ty = get_ty(&c.tab.fn_ptys, poff + k as usize);
+        if tab::slice_ref(pty) {
+            extra = extra + 1;
+            let slot: u8 = (c.tab.cg_cnt as u8) + extra;
+            push_u32(&mut c.tab.cg_names, intern_lit(&mut c.tab, tab::slice_len_lit(slot)));
+        }
+        k = k + 1;
+    }
+    if extra == 0 { return; }
+    c.tab.cg_cnt = c.tab.cg_cnt + extra as usize;
+    let n: usize = buf_len(&c.tab.fn_cg_cnt);
+    if n == 0 { return; }
+    let mut out: Buf = buf_new();
+    let mut i: usize = 0;
+    while i + 1 < n {
+        buf_push(&mut out, buf_byte(&c.tab.fn_cg_cnt, i));
+        i = i + 1;
+    }
+    buf_push(&mut out, c.tab.cg_cnt as u8);
+    c.tab.fn_cg_cnt = out;
+}
+
 fn check_async_sig(c: &mut Cc, poff: usize, arity: u8, ret: Ty) {
-    if tab::async_ret_ok(ret) == false || arity > 4 {
+    let fid: usize = buf_len(&c.tab.fn_arity);
+    let slots: u8 = if fid == 0 { arity } else { tab::async_slots(&c.tab, fid - 1) };
+    if tab::async_ret_ok(ret) == false || arity > 4 || slots > 4 {
         diag::mark_now(c, "K0201", "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters and an integer, bool, float, enum, unit, raw pointer, struct, array, SIMD, mapped slice, str, or Buf result");
         return;
     }
