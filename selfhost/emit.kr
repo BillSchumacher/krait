@@ -39,6 +39,10 @@ fn emit_fn(c: &mut Cc) {
     if fid < buf_len(&c.tab.fn_gpu) {
         c.cur_gpu = buf_byte(&c.tab.fn_gpu, fid);
     }
+    c.cur_fban = 0;
+    if fid < buf_len(&c.tab.fn_fban) {
+        c.cur_fban = buf_byte(&c.tab.fn_fban, fid);
+    }
     clear_locals(&mut c.tab);
     cx::skip_const_params(c);
     if fid < buf_len(&c.tab.fn_cg_cnt) {

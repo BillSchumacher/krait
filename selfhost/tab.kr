@@ -186,6 +186,7 @@ struct Tab {
     dev_ids: Buf,
     fn_extern: Buf,
     fn_gpu: Buf,
+    fn_fban: Buf,
 }
 
 fn tab_new() -> Tab {
@@ -233,6 +234,7 @@ fn tab_new() -> Tab {
         dev_ids: buf_new(),
         fn_extern: buf_new(),
         fn_gpu: buf_new(),
+        fn_fban: buf_new(),
     }
 }
 

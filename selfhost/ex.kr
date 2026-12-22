@@ -157,6 +157,9 @@ fn fold_bin(c: &mut Cc, lhs_ty: Ty, op: i32, tok: usize, add: i32) -> Ty {
     let rkn: i32 = c.rng_known; let rlo: i32 = c.rng_lo; let rhi: i32 = c.rng_hi;
     c.out = buf_new();
     if tab::floaty(lhs_ty) && tab::floaty(rhs_ty) {
+        if c.proved == 1 && c.cur_fban == 1 {
+            diag::mark_now(c, "K0304", "float operation under #[forbid_nan] is not proved NaN-free");
+        }
         if tab::widef(lhs_ty) && tab::widef(rhs_ty) && (lhs_ty.kind == 14 || rhs_ty.kind == 14) { lhs_ty = tab::ty_f64(); }
     } else {
         check(c, lhs_ty, rhs_ty);

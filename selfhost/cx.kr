@@ -89,6 +89,8 @@ struct Cc {
     in_extern: u8,
     in_gpu: u8,
     cur_gpu: u8,
+    in_fban: u8,
+    cur_fban: u8,
 }
 
 fn peek(c: &Cc) -> u8 {
@@ -723,5 +725,7 @@ fn cc_new() -> Cc {
         in_extern: 0,
         in_gpu: 0,
         cur_gpu: 0,
+        in_fban: 0,
+        cur_fban: 0,
     }
 }
