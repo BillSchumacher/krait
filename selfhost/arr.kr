@@ -12,6 +12,7 @@ use tab::Ty;
 use util::emit_str;
 use util::emit_usize;
 use util::emit_byte;
+use util::read_u32;
 
 fn elem_of(t: Ty) -> u8 {
     tab::arr_elem(t)
@@ -479,6 +480,26 @@ fn emit_cast_open(c: &mut Cc, elem: u8) {
 }
 fn cg_array_val(t: Ty) -> bool {
     t.is_ref == 0 && t.kind == 9 && t.cg != 0
+}
+fn cg_array_ret(t: Ty) -> bool {
+    t.kind == 9 && t.cg != 0 && (t.is_ref == 0 || t.is_ref == 1)
+}
+fn resolve_async_cg_ret(c: &mut Cc, ret: Ty) -> Ty {
+    if cg_array_ret(ret) == false { return ret; }
+    let idx: usize = (ret.cg - 1) as usize;
+    if idx >= buf_len(&c.cg_bind) / 4 {
+        c.tab.err = 1;
+        return ret;
+    }
+    let v: usize = read_u32(&c.cg_bind, idx);
+    if v < 1 || v > 255 {
+        c.tab.err = 1;
+        return ret;
+    }
+    let mut out: Ty = ret;
+    out.sid = v as u8;
+    out.cg = 0;
+    out
 }
 fn emit_cap_ty(c: &mut Cc, cap: &mut Buf, t: Ty) {
     let save: Buf = c.out;

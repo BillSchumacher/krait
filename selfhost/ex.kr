@@ -374,8 +374,10 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
         if eat(c, lex::kind_comma()) == false { going = 0; }
     }
     expect(c, lex::kind_rparen());
+    let mut fut_ret: Ty = ty_err();
     if fid < buf_len(&c.tab.fn_async) && buf_byte(&c.tab.fn_async, fid) != 0 {
         emit_async_lens(c, fid, &mut cap);
+        fut_ret = arr::resolve_async_cg_ret(c, get_ty(&c.tab.fn_ret, fid));
     }
     let mut len_piece: Buf = buf_new();
     let slice_ret: i32 = slice_ret_call(c, fid);
@@ -391,7 +393,7 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
     if fid >= buf_len(&c.tab.fn_arity) { fail(c); return ty_err(); }
     if buf_byte(&c.tab.fn_arity, fid) != argc { fail(c); }
     if fid < buf_len(&c.tab.fn_async) && buf_byte(&c.tab.fn_async, fid) != 0 {
-        return emit_async_future(c, callee_name, fid, argc, buf_str(&cap), buf_str(&len_piece));
+        return emit_async_future(c, callee_name, fid, argc, buf_str(&cap), buf_str(&len_piece), fut_ret);
     }
     let ret: Ty = get_ty(&c.tab.fn_ret, fid);
     if slice_ret != 0 { tens::wrap_slice_ret(c, buf_str(&len_piece)); }
@@ -402,10 +404,9 @@ fn slice_ret_call(c: &Cc, fid: usize) -> i32 {
     if tab::slice_ref(get_ty(&c.tab.fn_ret, fid)) { return 1; }
     0
 }
-fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str, len_piece: str) -> Ty {
-    let ret: Ty = get_ty(&c.tab.fn_ret, fid);
+fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str, len_piece: str, ret: Ty) -> Ty {
     let slots: u8 = tab::async_slots(&c.tab, fid);
-    if tab::async_ret_ok(ret) == false || argc > 4 || slots > 4 || async_params_ok(c, fid, argc) == 0 {
+    if tab::async_ret_ok(ret) == false || arr::cg_array_ret(ret) || argc > 4 || slots > 4 || async_params_ok(c, fid, argc) == 0 {
         diag::mark_now(c, "K0201", "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters and an integer, bool, float, enum, unit, raw pointer, struct, array, SIMD, mapped slice, str, or Buf result");
         return ty_err();
     }

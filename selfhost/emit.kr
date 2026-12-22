@@ -204,6 +204,21 @@ fn emit_async_thunk(c: &mut Cc, name: usize, fid: usize) {
         emit_nl(&mut c.out);
         return;
     }
+    if arr::cg_array_val(ret) {
+        emit_ty(c, ret);
+        emit_str(&mut c.out, " _kr = ");
+        ex::emit_fn_cname(c, name);
+        emit_str(&mut c.out, "(");
+        emit_async_thunk_args(c, fid);
+        emit_str(&mut c.out, "); return krait_async_keep(krait_async_box(_kr, (unsigned long)krait_future_arg(");
+        let arity: usize = buf_byte(&c.tab.fn_arity, fid) as usize;
+        emit_usize(&mut c.out, arity + (ret.cg as usize) - 1);
+        emit_str(&mut c.out, ") * sizeof(");
+        emit_ty::emit_arr_elem(c, ret);
+        emit_str(&mut c.out, "))); }");
+        emit_nl(&mut c.out);
+        return;
+    }
     emit_str(&mut c.out, "return ");
     if ret.is_ref == 0 && tab::async_f32(ret.kind) { emit_str(&mut c.out, "krait_f32_bits("); }
     else if ret.is_ref == 0 && tab::async_f64(ret.kind) { emit_str(&mut c.out, "krait_f64_bits("); }
