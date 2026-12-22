@@ -209,6 +209,14 @@ fn cmd_axioms() -> i32 {
     0
 }
 
+fn eprint_k0901(msg: str) {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "K0901: build/link failed: ");
+    emit_str(&mut b, msg);
+    emit_nl(&mut b);
+    eprint_str(buf_str(&b));
+}
+
 fn emit_and_link(c: &mut Cc, job: &Job) -> i32 {
     let mut bin: str = job.binp;
     let mut cpath: str = job.outc;
@@ -217,8 +225,14 @@ fn emit_and_link(c: &mut Cc, job: &Job) -> i32 {
         if str_len(cpath) == 0 {
             cpath = with_dot_c(llpath);
         }
-        if write_file(cpath, emit_ty::finish(c)) != 0 { return 2; }
-        if link::emit_llvm(cpath, llpath, job.target) != 0 { return 2; }
+        if write_file(cpath, emit_ty::finish(c)) != 0 {
+            eprint_k0901("could not write intermediate C file");
+            return 2;
+        }
+        if link::emit_llvm(cpath, llpath, job.target) != 0 {
+            eprint_k0901("LLVM IR emission failed");
+            return 2;
+        }
         print_pref("emitted ", llpath);
         return 0;
     }
@@ -229,10 +243,14 @@ fn emit_and_link(c: &mut Cc, job: &Job) -> i32 {
         cpath = with_dot_c(bin);
     }
     if str_len(cpath) > 0 {
-        if write_file(cpath, emit_ty::finish(c)) != 0 { return 2; }
+        if write_file(cpath, emit_ty::finish(c)) != 0 {
+            eprint_k0901("could not write C output file");
+            return 2;
+        }
     }
     if str_len(bin) == 0 { return 0; }
     if link_user(cpath, bin, job.target, job.static_link, job.runtime) != 0 {
+        eprint_k0901("linker step failed");
         return 2;
     }
     1

@@ -2,6 +2,7 @@
 mod arr;
 mod borrow;
 mod cx;
+mod diag;
 mod emit_ty;
 mod ex;
 mod lex;
@@ -89,9 +90,20 @@ fn emit_fn(c: &mut Cc) {
     expect(c, lex::kind_rparen());
     emit_str(&mut c.out, ") ");
     if eat(c, lex::kind_arrow()) { let _ = parse_type(c); }
+    let mut ens_nontrue: i32 = 0;
     while peek(c) == lex::kind_requires() || peek(c) == lex::kind_ensures() {
         if eat(c, lex::kind_requires()) { range::take_requires(c); }
-        else if eat(c, lex::kind_ensures()) { cx::skip_braces(c); }
+        else if eat(c, lex::kind_ensures()) {
+            let is_triv: i32 = check_ensures_true(c);
+            if is_triv == 0 {
+                if ens_nontrue >= 1 {
+                    diag::mark_now(c, "K0310", "repeated non-trivial ensures clause");
+                } else if c.proved == 1 {
+                    diag::mark_now(c, "K0320", "unproved ensures contract obligation");
+                }
+                ens_nontrue = ens_nontrue + 1;
+            }
+        }
     }
     c.want_ret = 1;
     let _ = ex::emit_block(c);
@@ -99,4 +111,35 @@ fn emit_fn(c: &mut Cc) {
     borrow::finish_fn(c);
     c.tab.cg_cnt = 0;
     c.tab.tp_cnt = 0;
+}
+
+fn check_ensures_true(c: &mut Cc) -> i32 {
+    if eat(c, lex::kind_lbrace()) == false {
+        return 0;
+    }
+    let mut depth: i32 = 1;
+    let mut count: i32 = 0;
+    let mut only_true: i32 = 0;
+    while depth > 0 && peek(c) != lex::kind_eof() {
+        let k: u8 = peek(c);
+        if k == lex::kind_lbrace() {
+            depth = depth + 1;
+            count = count + 1;
+            cx::bump(c);
+        } else if k == lex::kind_rbrace() {
+            depth = depth - 1;
+            if depth > 0 { count = count + 1; }
+            cx::bump(c);
+        } else if depth == 1 && (k == lex::kind_semi() || k == lex::kind_comma()) {
+            cx::bump(c);
+        } else {
+            if depth == 1 && count == 0 && k == lex::kind_true() {
+                only_true = 1;
+            }
+            count = count + 1;
+            cx::bump(c);
+        }
+    }
+    if count == 1 && only_true == 1 { return 1; }
+    0
 }
