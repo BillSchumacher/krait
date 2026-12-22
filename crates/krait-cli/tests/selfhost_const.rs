@@ -1,3 +1,5 @@
+mod common;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -7,25 +9,7 @@ fn repo_root() -> PathBuf {
 
 #[test]
 fn selfhost_compiles_const_generic_array_length() {
-    let driver = PathBuf::from("/tmp/krait-selfhost-const-cc");
-    let built = Command::new(env!("CARGO_BIN_EXE_krait"))
-        .current_dir(repo_root())
-        .args([
-            "build",
-            "selfhost/krait.kr",
-            "--unproved",
-            "--static",
-            "-o",
-            driver.to_str().unwrap(),
-        ])
-        .output()
-        .expect("build selfhost compiler");
-    assert!(
-        built.status.success(),
-        "stdout={} stderr={}",
-        String::from_utf8_lossy(&built.stdout),
-        String::from_utf8_lossy(&built.stderr)
-    );
+    let driver = common::selfhost_driver();
 
     let bin = PathBuf::from("/tmp/krait-at-bin");
     let ran_build = Command::new(&driver)
