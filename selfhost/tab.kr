@@ -41,6 +41,7 @@ fn ty_simd(lanes: u8, elem: u8) -> Ty { Ty { kind: 25, is_ref: 0, is_mut: 0, sid
 fn ty_dev_tensor(sid: u8, elem: u8, dev: u8) -> Ty { Ty { kind: 26, is_ref: 0, is_mut: 0, sid: sid, elem: elem, cg: dev } }
 fn ty_param(slot: u8) -> Ty { Ty { kind: 27, is_ref: 0, is_mut: 0, sid: slot, elem: 0, cg: 0 } }
 fn ty_never() -> Ty { Ty { kind: 28, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
+fn ty_mapped(sealed: u8) -> Ty { Ty { kind: 29, is_ref: 0, is_mut: 0, sid: sealed, elem: 0, cg: 0 } }
 
 fn elem_kind(elem: u8) -> u8 {
     if elem == 0 { return 1; }
@@ -612,6 +613,10 @@ fn builtin_low(t: &Tab, name: usize) -> Ty {
     if name_eq_lit(t, name, "map_seal") { return ty_usize(); }
     if name_eq_lit(t, name, "map_sealed") { return ty_i32(); }
     if name_eq_lit(t, name, "map_u8") { return ty_i32(); }
+    if name_eq_lit(t, name, "map_slice") { return ty_mapped(0); }
+    if name_eq_lit(t, name, "slice_len") { return ty_usize(); }
+    if name_eq_lit(t, name, "slice_try_u8") { return ty_i32(); }
+    if name_eq_lit(t, name, "slice_seal") { return ty_mapped(1); }
     ty_err()
 }
 

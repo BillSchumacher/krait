@@ -102,6 +102,10 @@ fn push_ty(out: &mut Buf, c: &Cc, t: Ty) {
     else if t.kind == 26 { emit_str(out, "DeviceTensor"); }
     else if t.kind == 27 { emit_str(out, "T"); }
     else if t.kind == 28 { emit_str(out, "!"); }
+    else if t.kind == 29 {
+        if t.sid == 0 { emit_str(out, "MappedSlice"); }
+        else { emit_str(out, "SealedSlice"); }
+    }
     else { push_scalar(out, t.kind); }
 }
 

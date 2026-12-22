@@ -18,6 +18,7 @@ static int krait_map_fd = -1;
 static int krait_map_sealed;
 static sigjmp_buf krait_map_jmp;
 static volatile sig_atomic_t krait_map_armed;
+unsigned long krait_map_seal(void);
 
 static void krait_map_on_fault(int sig) {
     (void)sig;
@@ -66,6 +67,24 @@ unsigned long krait_map_open(void *s) {
 
 unsigned long krait_map_len(void) {
     return krait_map_n;
+}
+
+unsigned long krait_map_slice(void) {
+    return krait_map_addr;
+}
+
+unsigned long krait_slice_len(unsigned long addr) {
+    if (addr == 0 || addr != krait_map_addr) {
+        return 0;
+    }
+    return krait_map_n;
+}
+
+unsigned long krait_slice_seal(unsigned long addr) {
+    if (addr == 0 || addr != krait_map_addr) {
+        return 0;
+    }
+    return krait_map_seal();
 }
 
 int krait_map_try_u8(unsigned long addr, unsigned long i) {

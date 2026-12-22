@@ -143,6 +143,38 @@ fn emit_decl(c: &mut Cc, t: Ty, name: usize) {
     emit_cname(c, name);
 }
 
+fn finish_mapped(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str, idx: Ty) -> Ty {
+    if inner.sid == 0 {
+        diag::mark_now(c, "K0201", "MappedSlice indexing requires a sealed mapping");
+        return tab::ty_err();
+    }
+    if idx.is_ref != 0 || (idx.kind != 1 && idx.kind != 3 && idx.kind != 4) {
+        c.tab.err = 1;
+        return tab::ty_err();
+    }
+    c.out = buf_new();
+    emit_str(&mut c.out, "((unsigned char)({ unsigned long _mi");
+    emit_usize(&mut c.out, c.tmpn as usize);
+    c.tmpn = c.tmpn + 1;
+    emit_str(&mut c.out, " = (unsigned long)(");
+    emit_str(&mut c.out, idx_c);
+    emit_str(&mut c.out, "); if (_mi");
+    emit_usize(&mut c.out, (c.tmpn - 1) as usize);
+    emit_str(&mut c.out, " >= krait_map_len()) krait_panic_bounds(); ");
+    emit_str(&mut c.out, "int _mv = krait_map_u8(");
+    if base.is_ref == 1 {
+        emit_str(&mut c.out, "*(");
+        emit_str(&mut c.out, base_c);
+        emit_str(&mut c.out, ")");
+    } else {
+        emit_str(&mut c.out, base_c);
+    }
+    emit_str(&mut c.out, ", _mi");
+    emit_usize(&mut c.out, (c.tmpn - 1) as usize);
+    emit_str(&mut c.out, "); if (_mv < 0) krait_panic_bounds(); _mv; }))");
+    tab::ty_u8()
+}
+
 fn finish_index(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str, idx: Ty, known: i32, lo: i32, hi: i32) -> Ty {
     let lt_set: i32 = c.rng_lt_set;
     let lt: usize = c.rng_lt;

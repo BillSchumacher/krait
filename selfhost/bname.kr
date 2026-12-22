@@ -54,5 +54,9 @@ fn emit_low_name(c: &mut Cc, name: usize) {
     else if tab::name_eq_lit(&c.tab, name, "map_seal") { emit_str(&mut c.out, "krait_map_seal"); }
     else if tab::name_eq_lit(&c.tab, name, "map_sealed") { emit_str(&mut c.out, "krait_map_sealed_now"); }
     else if tab::name_eq_lit(&c.tab, name, "map_u8") { emit_str(&mut c.out, "krait_map_u8"); }
+    else if tab::name_eq_lit(&c.tab, name, "map_slice") { emit_str(&mut c.out, "krait_map_slice"); }
+    else if tab::name_eq_lit(&c.tab, name, "slice_len") { emit_str(&mut c.out, "krait_slice_len"); }
+    else if tab::name_eq_lit(&c.tab, name, "slice_try_u8") { emit_str(&mut c.out, "krait_map_try_u8"); }
+    else if tab::name_eq_lit(&c.tab, name, "slice_seal") { emit_str(&mut c.out, "krait_slice_seal"); }
     else { emit_cname(c, name); }
 }

@@ -421,6 +421,9 @@ fn emit_index(c: &mut Cc, base: Ty) -> Ty {
     }
     expect(c, lex::kind_rbracket());
     c.br_root = place;
+    if inner.kind == 29 {
+        return arr::finish_mapped(c, base, inner, base_c, i0, idx);
+    }
     arr::finish_index(c, base, inner, base_c, i0, idx, known, lo, hi)
 }
 fn emit_tensor_index(c: &mut Cc, inner: Ty, base_c: str, i0: str, idx: Ty) -> Ty {
