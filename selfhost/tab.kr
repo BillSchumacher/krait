@@ -65,7 +65,7 @@ fn ty_future_of(ret: Ty) -> Ty {
         let mark: u8 = if ret.is_mut != 0 { 3 } else { 1 };
         return Ty { kind: 30, is_ref: 0, is_mut: ret.elem, sid: ret.sid, elem: ret.kind, cg: mark };
     }
-    let held: u8 = if async_array(ret) || async_simd(ret) || (ret.is_ref == 0 && ret.kind == 12) || (ret.is_ref == 0 && slice_ty(ret)) { ret.elem } else { ret.is_mut };
+    let held: u8 = if ret.is_ref == 2 && (ret.kind == 9 || ret.kind == 25 || ret.kind == 12) { if ret.is_mut != 0 { ret.elem + 128 } else { ret.elem } } else if async_array(ret) || async_simd(ret) || (ret.is_ref == 0 && ret.kind == 12) || (ret.is_ref == 0 && slice_ty(ret)) { ret.elem } else { ret.is_mut };
     let mark: u8 = if async_array(ret) || async_simd(ret) || (ret.is_ref == 0 && ret.kind == 12) || (ret.is_ref == 0 && slice_ty(ret)) { 0 } else { ret.is_ref };
     Ty { kind: 30, is_ref: 0, is_mut: held, sid: ret.sid, elem: ret.kind, cg: mark }
 }
@@ -74,7 +74,7 @@ fn async_pointee_ok(ret: Ty) -> bool {
     let p: Ty = ty_deref(ret);
     if ty_int(p) { return true; }
     if floaty(p) { return true; }
-    p.kind == 2 || p.kind == 5 || p.kind == 6 || p.kind == 7 || p.kind == 8 || p.kind == 13
+    p.kind == 2 || p.kind == 5 || p.kind == 6 || p.kind == 7 || p.kind == 8 || p.kind == 9 || p.kind == 12 || p.kind == 13 || p.kind == 25
 }
 fn async_ret_ok(ret: Ty) -> bool {
     if async_array_ref(ret) || async_simd_ref(ret) || async_tensor_ref(ret) || slice_ref(ret) || async_dev_ref(ret) || (ret.is_ref == 0 && slice_ty(ret)) || (ret.kind == 9 && ret.cg != 0 && (ret.is_ref == 0 || ret.is_ref == 1)) { return true; }
@@ -166,6 +166,11 @@ fn async_result_ty(fut: Ty) -> Ty {
         return Ty { kind: 12, is_ref: 1, is_mut: mutab, sid: fut.sid, elem: fut.is_mut, cg: 0 };
     }
     if fut.cg == 2 {
+        if fut.elem == 9 || fut.elem == 25 || fut.elem == 12 {
+            let mutab: u8 = if fut.is_mut >= 128 { 1 } else { 0 };
+            let held: u8 = if fut.is_mut >= 128 { fut.is_mut - 128 } else { fut.is_mut };
+            return Ty { kind: fut.elem, is_ref: 2, is_mut: mutab, sid: fut.sid, elem: held, cg: 0 };
+        }
         return Ty { kind: fut.elem, is_ref: 2, is_mut: fut.is_mut, sid: fut.sid, elem: 0, cg: 0 };
     }
     let mut got: Ty = async_plain_ty(fut);
@@ -183,21 +188,17 @@ fn adopt_async_ret(annot: Ty, init: Ty) -> Ty {
     if annot.cg == 0 && init.cg != 0 && annot.elem == init.elem { return init; }
     annot
 }
-
 fn elem_kind(elem: u8) -> u8 {
     if elem == 0 { return 1; }
     elem
 }
-
 fn ty_elem(elem: u8) -> Ty {
     Ty { kind: elem_kind(elem), is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 }
 }
-
 fn elem_ok(kind: u8) -> bool {
     if kind == 2 || ty_int(ty_elem(kind)) { return true; }
     floaty(ty_elem(kind))
 }
-
 fn floaty(t: Ty) -> bool {
     t.is_ref == 0 && (t.kind == 10 || t.kind == 11 || t.kind == 14 || t.kind == 22 || t.kind == 23 || t.kind == 24)
 }
@@ -298,7 +299,7 @@ fn ty_compat(a: Ty, b: Ty) -> bool {
 }
 
 fn slice_ty(t: Ty) -> bool {
-    t.kind == 9 && t.sid == 0 && t.cg == 0
+    t.is_ref != 2 && t.kind == 9 && t.sid == 0 && t.cg == 0
 }
 fn slice_ref(t: Ty) -> bool {
     t.is_ref == 1 && slice_ty(t)

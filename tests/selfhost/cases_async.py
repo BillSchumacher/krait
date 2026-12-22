@@ -287,14 +287,15 @@ def test_async_tensor_ref_params(tmp: pathlib.Path) -> None:
 
     ptr_arr = write_file(
         tmp / "async_tensor_ref_ptr_arr.kr",
-        "async fn id(p: *const [i32; 2]) -> i32 { 0 }\n"
-        "fn main() -> i32 { 0 }\n",
+        "async fn id(p: *mut [u8; 2]) -> *mut [u8; 2] { p }\n"
+        "fn main() -> i32 {\n"
+        "    let p: *mut [u8; 2] = 0 as *mut [u8; 2];\n"
+        "    let fut: Future = id(p);\n"
+        "    let got: *mut [u8; 2] = block_on(pin(fut));\n"
+        "    if as_addr(got) == as_addr(p) { 0 } else { 1 }\n"
+        "}\n",
     )
-    assert_err_contains(
-        run_krait("check", ptr_arr, "--unproved"),
-        "K0201",
-        "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
-    )
+    build_and_run(tmp, "async_tensor_ref_ptr_arr", ptr_arr, extra=["--unproved"])
 
 
 def test_async_tensor_params_and_results(tmp: pathlib.Path) -> None:
@@ -538,6 +539,54 @@ def test_async_byval_slices(tmp: pathlib.Path) -> None:
         "    let a: [u8; 2] = [3, 4];\n"
         "    let fut: Future = first(a);\n"
         "    block_on(pin(fut))\n"
+        "}\n",
+    )
+    assert_err_contains(run_krait("check", bad, "--unproved"), "K0201")
+
+
+def test_async_raw_ptr_aggregates(tmp: pathlib.Path) -> None:
+    plain = write_file(
+        tmp / "slice_ptr.kr",
+        "fn id(p: *const [u8]) -> *const [u8] { p }\n"
+        "fn main() -> i32 {\n"
+        "    let p: *const [u8] = 0 as *const [u8];\n"
+        "    let got: *const [u8] = id(p);\n"
+        "    if as_addr(got) == as_addr(p) { 0 } else { 1 }\n"
+        "}\n",
+    )
+    build_and_run(tmp, "slice_ptr", plain, extra=["--unproved"])
+
+    src = write_file(
+        tmp / "async_raw_ptr_agg.kr",
+        "async fn slice_id(p: *const [u8]) -> *const [u8] { p }\n"
+        "async fn simd_id(p: *mut Simd<i32, 4>) -> *mut Simd<i32, 4> { p }\n"
+        "async fn tensor_id(p: *const Tensor<i32, [2]>) -> *const Tensor<i32, [2]> { p }\n"
+        "fn main() -> i32 {\n"
+        "    let s: *const [u8] = 0 as *const [u8];\n"
+        "    let sf: Future = slice_id(s);\n"
+        "    let sg: *const [u8] = block_on(pin(sf));\n"
+        "    if as_addr(sg) != as_addr(s) { return 1; }\n"
+        "    let v: *mut Simd<i32, 4> = 0 as *mut Simd<i32, 4>;\n"
+        "    let vf: Future = simd_id(v);\n"
+        "    let vg: *mut Simd<i32, 4> = block_on(pin(vf));\n"
+        "    if as_addr(vg) != as_addr(v) { return 2; }\n"
+        "    let t: *const Tensor<i32, [2]> = 0 as *const Tensor<i32, [2]>;\n"
+        "    let tf: Future = tensor_id(t);\n"
+        "    let tg: *const Tensor<i32, [2]> = block_on(pin(tf));\n"
+        "    if as_addr(tg) != as_addr(t) { return 3; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_raw_ptr_agg", src, extra=["--unproved"])
+
+    bad = write_file(
+        tmp / "async_raw_ptr_agg_bad.kr",
+        "async fn id(p: *const [u8; 2]) -> *const [u8; 2] { p }\n"
+        "fn main() -> i32 {\n"
+        "    let p: *const [i32; 2] = 0 as *const [i32; 2];\n"
+        "    let fut: Future = id(p);\n"
+        "    block_on(pin(fut));\n"
+        "    0\n"
         "}\n",
     )
     assert_err_contains(run_krait("check", bad, "--unproved"), "K0201")
