@@ -9,8 +9,10 @@ import pathlib
 
 from harness import (
     assert_err_contains,
+    assert_ok,
     build_and_run,
     build_simd_and_run,
+    build_tensor_and_run,
     run_krait,
     write_file,
 )
@@ -152,6 +154,58 @@ def test_async_simd_ref_params(tmp: pathlib.Path) -> None:
     ret = write_file(
         tmp / "async_simd_ref_ret.kr",
         "async fn id(v: &Simd<i32, 4>) -> &Simd<i32, 4> { v }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    assert_err_contains(
+        run_krait("check", ret, "--unproved"),
+        "K0201",
+        "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
+    )
+
+
+def test_async_tensor_ref_params(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "async_tensor_ref.kr",
+        "extern \"C\" {\n"
+        "    fn seed_tensor() -> &Tensor<i32, [2]>\n"
+        "    fn seed_tensor_mut() -> &mut Tensor<i32, [2]>\n"
+        "}\n"
+        "async fn first(t: &Tensor<i32, [2]>) -> i32 { t[0] }\n"
+        "async fn bump(t: &mut Tensor<i32, [2]>) -> i32 { t[0] = 9; t[0] }\n"
+        "fn main() -> i32 {\n"
+        "    let t: &Tensor<i32, [2]> = seed_tensor();\n"
+        "    let fut: Future = first(t);\n"
+        "    if block_on(pin(fut)) != 7 { return 1; }\n"
+        "    let m: &mut Tensor<i32, [2]> = seed_tensor_mut();\n"
+        "    let bumped: Future = bump(m);\n"
+        "    if block_on(pin(bumped)) == 9 { 0 } else { 2 }\n"
+        "}\n",
+    )
+    build_tensor_and_run(tmp, "async_tensor_ref", src)
+
+    held = write_file(
+        tmp / "async_tensor_ref_hold.kr",
+        "extern \"C\" { fn seed_tensor_mut() -> &mut Tensor<i32, [2]> }\n"
+        "async fn bump(t: &mut Tensor<i32, [2]>) -> i32 { t[0] = 9; t[0] }\n"
+        "fn main() -> i32 {\n"
+        "    let t: &mut Tensor<i32, [2]> = seed_tensor_mut();\n"
+        "    let fut: Future = bump(t);\n"
+        "    t[0] = 8;\n"
+        "    block_on(pin(fut))\n"
+        "}\n",
+    )
+    assert_err_contains(run_krait("check", held, "--unproved"), "K0403")
+
+    dev = write_file(
+        tmp / "async_dev_tensor_ref.kr",
+        "async fn tag(t: &DeviceTensor<f32, [4], cuda>) -> i32 { 0 }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    assert_ok(run_krait("check", dev, "--unproved"), "async device tensor ref")
+
+    ret = write_file(
+        tmp / "async_tensor_ref_ret.kr",
+        "async fn id(t: &Tensor<i32, [2]>) -> &Tensor<i32, [2]> { t }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(
