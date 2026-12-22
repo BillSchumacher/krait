@@ -33,6 +33,10 @@ cd "$ROOT"
 echo "bootstrap with ${BIN}"
 KRAIT_BIN="$BIN" "$ROOT/scripts/verify-selfhost-bootstrap.sh"
 
+STAGE3="${KRAIT_BOOTSTRAP_DIR:-/tmp/krait-selfhost-bootstrap}/stage3"
+echo "test selfhost suite with ${STAGE3}"
+KRAIT_BIN="$STAGE3" "$ROOT/scripts/test-selfhost.sh"
+
 echo "release with ${BIN}"
 KRAIT_BIN="$BIN" \
   KRAIT_SELFHOST_RELEASE=1 \
