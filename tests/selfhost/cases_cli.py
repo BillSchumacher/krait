@@ -433,3 +433,74 @@ def test_pkg_resolves_path_dependencies(tmp: pathlib.Path) -> None:
     missing = _pkg(tmp)
     if missing.returncode == 0 or "cannot resolve dependencies" not in missing.stderr:
         raise AssertionError(missing.stderr)
+
+
+def test_pkg_resolves_registry_dependencies(tmp: pathlib.Path) -> None:
+    core = tmp / "registry" / "core" / "0.3.0"
+    leaf = tmp / "registry" / "leaf" / "0.1.0"
+    util = tmp / "deps" / "util"
+    core.mkdir(parents=True)
+    leaf.mkdir(parents=True)
+    util.mkdir(parents=True)
+    (leaf / "krait.toml").write_text('name = "leaf"\nversion = "0.1.0"\n', encoding="utf-8")
+    (core / "krait.toml").write_text(
+        'name = "core"\nversion = "0.3.0"\n\n[dependencies]\nleaf = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    (util / "krait.toml").write_text(
+        'name = "util"\nversion = "0.2.0"\n\n[dependencies]\ncore = "0.3.0"\n',
+        encoding="utf-8",
+    )
+    (tmp / "krait.toml").write_text(
+        'name = "app"\nversion = "1.0.0"\nregistry = "registry"\n\n'
+        '[dependencies]\nutil = "deps/util"\ncore = "0.3.0"\n',
+        encoding="utf-8",
+    )
+    proc = _pkg(tmp)
+    assert_ok(proc, "pkg registry")
+    lock = (tmp / "krait.lock").read_text(encoding="utf-8")
+    for needle in (
+        'package = "util"',
+        'package = "core"',
+        'package_version = "0.3.0"',
+        'package_path = "registry/core/0.3.0"',
+        'package = "leaf"',
+        'package_version = "0.1.0"',
+        'package_path = "registry/leaf/0.1.0"',
+    ):
+        if needle not in lock:
+            raise AssertionError(lock)
+    if lock.count('package = "core"') != 1:
+        raise AssertionError(lock)
+
+    (tmp / "krait.toml").write_text(
+        'name = "app"\nversion = "1.0.0"\nregistry = "registry"\n\n[dependencies]\ncore = "9.9.9"\n',
+        encoding="utf-8",
+    )
+    missing_ver = _pkg(tmp)
+    if missing_ver.returncode == 0 or "cannot resolve dependencies" not in missing_ver.stderr:
+        raise AssertionError(missing_ver.stderr)
+
+    (tmp / "krait.toml").write_text(
+        'name = "app"\nversion = "1.0.0"\n\n[dependencies]\ncore = "0.3.0"\n',
+        encoding="utf-8",
+    )
+    no_reg = _pkg(tmp)
+    if no_reg.returncode == 0 or "missing registry" not in no_reg.stderr:
+        raise AssertionError(no_reg.stderr)
+
+    other = tmp / "registry" / "core" / "0.4.0"
+    other.mkdir(parents=True)
+    (other / "krait.toml").write_text('name = "core"\nversion = "0.4.0"\n', encoding="utf-8")
+    (util / "krait.toml").write_text(
+        'name = "util"\nversion = "0.2.0"\n\n[dependencies]\ncore = "0.4.0"\n',
+        encoding="utf-8",
+    )
+    (tmp / "krait.toml").write_text(
+        'name = "app"\nversion = "1.0.0"\nregistry = "registry"\n\n'
+        '[dependencies]\nutil = "deps/util"\ncore = "0.3.0"\n',
+        encoding="utf-8",
+    )
+    conflict = _pkg(tmp)
+    if conflict.returncode == 0 or "dependency version conflict" not in conflict.stderr:
+        raise AssertionError(conflict.stderr)
