@@ -330,6 +330,16 @@ fn scan_fn(c: &mut Cc) {
     c.tab.tp_cnt = 0;
 }
 
+fn slice_len_lit(slot: u8) -> str {
+    if slot == 1 { return "_krait_slen1"; }
+    if slot == 2 { return "_krait_slen2"; }
+    if slot == 3 { return "_krait_slen3"; }
+    if slot == 4 { return "_krait_slen4"; }
+    if slot == 5 { return "_krait_slen5"; }
+    if slot == 6 { return "_krait_slen6"; }
+    if slot == 7 { return "_krait_slen7"; }
+    "_krait_slen8"
+}
 fn note_slice_lens(c: &mut Cc, poff: usize, arity: u8) {
     let mut k: u8 = 0;
     let mut extra: u8 = 0;
@@ -338,7 +348,7 @@ fn note_slice_lens(c: &mut Cc, poff: usize, arity: u8) {
         if tab::slice_ref(pty) {
             extra = extra + 1;
             let slot: u8 = (c.tab.cg_cnt as u8) + extra;
-            push_u32(&mut c.tab.cg_names, intern_lit(&mut c.tab, tab::slice_len_lit(slot)));
+            push_u32(&mut c.tab.cg_names, intern_lit(&mut c.tab, slice_len_lit(slot)));
         }
         k = k + 1;
     }
