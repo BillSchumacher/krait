@@ -245,6 +245,9 @@ fn emit_preamble(c: &mut Cc) {
     emit_decl(c, "int krait_map_unlock(void);");
     emit_decl(c, "int krait_map_advise(int);");
     emit_decl(c, "void* krait_read_direct(void*);");
+    emit_decl(c, "unsigned long krait_map_seal(void);");
+    emit_decl(c, "int krait_map_sealed_now(void);");
+    emit_decl(c, "int krait_map_u8(unsigned long, unsigned long);");
     emit_decl(c, "static float krait_bf16_to_f32(unsigned short x) { union { unsigned int u; float f; } v; v.u = ((unsigned int)x) << 16; return v.f; }");
     emit_decl(c, "static unsigned short krait_f32_to_bf16(float x) { union { unsigned int u; float f; } v; v.f = x; return (unsigned short)(v.u >> 16); }");
     emit_decl(c, "static float krait_f16_to_f32(unsigned short x) { unsigned int s = ((unsigned int)x & 32768u) << 16; unsigned int e = ((unsigned int)x >> 10) & 31u; unsigned int m = (unsigned int)x & 1023u; union { unsigned int u; float f; } v; if (e == 0) { v.u = s; if (m != 0) { e = 113; while ((m & 1024u) == 0) { m = m << 1; e = e - 1; } v.u = s | (e << 23) | ((m & 1023u) << 13); } } else if (e == 31) { v.u = s | 2139095040u | (m << 13); } else { v.u = s | ((e + 112u) << 23) | (m << 13); } return v.f; }");
