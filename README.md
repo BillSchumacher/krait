@@ -106,7 +106,7 @@ From a release tarball:
 KRAIT_BIN=./krait ./scripts/selfcompile.sh
 ```
 
-CI downloads the `v0.1.5` self-hosted binary across `linux-amd64`, `linux-arm64`, and `darwin-arm64`, runs bootstrap verification and the standalone test suite, plus `scripts/release.sh`, without cargo:
+CI downloads the `v0.1.6` self-hosted binary across `linux-amd64`, `linux-arm64`, and `darwin-arm64`, runs bootstrap verification and the standalone test suite, plus `scripts/release.sh`, without cargo:
 
 ```bash
 ./scripts/ci-bootstrap.sh
