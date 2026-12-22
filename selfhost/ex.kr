@@ -493,7 +493,7 @@ fn wrap_block_on_result(c: &mut Cc, got: Ty) {
     if got.is_ref == 0 && got.kind == 3 { return; }
     let call: str = buf_str(&c.out);
     c.out = buf_new();
-    if got.is_ref == 2 {
+    if got.is_ref != 0 {
         emit_str(&mut c.out, "(");
         emit_ty(c, got);
         emit_str(&mut c.out, ")");

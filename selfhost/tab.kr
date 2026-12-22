@@ -57,7 +57,7 @@ fn async_pointee_ok(ret: Ty) -> bool {
     p.kind == 2 || p.kind == 5 || p.kind == 6 || p.kind == 7 || p.kind == 8 || p.kind == 13
 }
 fn async_ret_ok(ret: Ty) -> bool {
-    if ret.is_ref == 1 { return false; }
+    if ret.is_ref == 1 { return async_pointee_ok(ret); }
     if ret.is_ref == 2 { return async_pointee_ok(ret); }
     if ret.is_ref != 0 { return false; }
     if ty_int(ret) { return true; }
@@ -107,10 +107,7 @@ fn async_f32(kind: u8) -> bool {
 fn async_f64(kind: u8) -> bool {
     kind == 14
 }
-fn async_result_ty(fut: Ty) -> Ty {
-    if fut.cg == 2 {
-        return Ty { kind: fut.elem, is_ref: 2, is_mut: fut.is_mut, sid: fut.sid, elem: 0, cg: 0 };
-    }
+fn async_plain_ty(fut: Ty) -> Ty {
     if fut.elem == 13 { return ty_enum(fut.sid); }
     if fut.elem == 8 { return ty_struct(fut.sid); }
     if fut.elem == 9 { return Ty { kind: 9, is_ref: 0, is_mut: 0, sid: fut.sid, elem: fut.is_mut, cg: 0 }; }
@@ -119,6 +116,17 @@ fn async_result_ty(fut: Ty) -> Ty {
     let got: Ty = ty_elem(fut.elem);
     if async_ret_ok(got) { return got; }
     ty_i32()
+}
+fn async_result_ty(fut: Ty) -> Ty {
+    if fut.cg == 2 {
+        return Ty { kind: fut.elem, is_ref: 2, is_mut: fut.is_mut, sid: fut.sid, elem: 0, cg: 0 };
+    }
+    let mut got: Ty = async_plain_ty(fut);
+    if fut.cg == 1 {
+        got.is_ref = 1;
+        got.is_mut = fut.is_mut;
+    }
+    got
 }
 fn adopt_async_ret(annot: Ty, init: Ty) -> Ty {
     if annot.kind != 30 && annot.kind != 31 { return annot; }
