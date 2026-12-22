@@ -241,6 +241,8 @@ fn parse_type(c: &mut Cc) -> Ty {
     if name_eq_lit(&c.tab, id, "Tensor") { t = parse_tensor(c); }
     if name_eq_lit(&c.tab, id, "Simd") { t = parse_simd(c); }
     if name_eq_lit(&c.tab, id, "DeviceTensor") { t = parse_dev_tensor(c); }
+    let tps: u8 = tab::tp_slot(&c.tab, id);
+    if tps > 0 { t = tab::ty_param(tps); }
     let sid: usize = lookup_struct(&c.tab, q);
     if sid < buf_len(&c.tab.st_fcnt) {
         t = ty_struct(sid as u8);
@@ -530,16 +532,18 @@ fn parse_catom(c: &mut Cc) -> i32 {
         let b: i32 = parse_cadd(c);
         if aslot != 0 { c.cg_infer = aslot; }
         expect(c, lex::kind_rparen());
-        if c.cg_infer != 0 { return 0; }
         if name_eq_lit(&c.tab, name, "min") {
+            if c.cg_infer != 0 { return 0; }
             if a < b { return a; }
             return b;
         }
         if name_eq_lit(&c.tab, name, "max") {
+            if c.cg_infer != 0 { return 0; }
             if a > b { return a; }
             return b;
         }
         if name_eq_lit(&c.tab, name, "ceil_div") {
+            if c.cg_infer != 0 { return 0; }
             if b <= 0 { c.tab.err = 1; return 0; }
             let mut q: i32 = a / b;
             if a % b != 0 { q = q + 1; }
@@ -560,19 +564,27 @@ fn parse_const_params(c: &mut Cc) -> usize {
         return 0;
     }
     let mut n: usize = 0;
+    let mut tp: usize = 0;
     let mut going: i32 = 1;
     while going == 1 && peek(c) != lex::kind_gt() && peek(c) != lex::kind_eof() {
-        expect(c, lex::kind_const());
-        let i: usize = c.i;
-        expect(c, lex::kind_ident());
-        util::push_u32(&mut c.tab.cg_names, intern_tok(c, i));
-        expect(c, lex::kind_colon());
-        let t: usize = c.i;
-        expect(c, lex::kind_ident());
-        if name_eq_lit(&c.tab, intern_tok(c, t), "usize") == false {
-            c.tab.err = 1;
+        if eat(c, lex::kind_const()) {
+            let i: usize = c.i;
+            expect(c, lex::kind_ident());
+            util::push_u32(&mut c.tab.cg_names, intern_tok(c, i));
+            expect(c, lex::kind_colon());
+            let t: usize = c.i;
+            expect(c, lex::kind_ident());
+            if name_eq_lit(&c.tab, intern_tok(c, t), "usize") == false {
+                c.tab.err = 1;
+            }
+            n = n + 1;
+        } else {
+            let ti: usize = c.i;
+            expect(c, lex::kind_ident());
+            util::push_u32(&mut c.tab.tp_names, intern_tok(c, ti));
+            tp = tp + 1;
+            c.tab.tp_cnt = tp;
         }
-        n = n + 1;
         if eat(c, lex::kind_comma()) == false { going = 0; }
     }
     expect(c, lex::kind_gt());
