@@ -73,6 +73,71 @@ def test_contract_and_link_diagnostics(tmp: pathlib.Path) -> None:
         raise AssertionError(f"expected K0901 in stderr, got: {proc_link.stderr!r}")
 
 
+def test_smt_mul_div_mod_contracts(tmp: pathlib.Path) -> None:
+    ident = write_file(
+        tmp / "ident.kr",
+        "fn ident(k: i32) -> i32\n"
+        "    requires { k >= 0 }\n"
+        "    ensures { result == k }\n"
+        "{ k }\n"
+        "fn main() -> i32 { ident(4) }\n",
+    )
+    assert_ok(run_krait("check", ident), "ident")
+
+    aligned = write_file(
+        tmp / "aligned.kr",
+        "fn aligned(k: i32) -> i32\n"
+        "    requires { k >= 0 && k % 32 == 0 }\n"
+        "    ensures { result % 32 == 0 }\n"
+        "{ k }\n"
+        "fn main() -> i32 { aligned(64) }\n",
+    )
+    assert_ok(run_krait("check", aligned), "aligned")
+    assert_ok(run_krait("check", aligned, "--solver", "cvc5"), "aligned cvc5")
+
+    twice = write_file(
+        tmp / "twice.kr",
+        "fn twice(x: i32) -> i32\n"
+        "    requires { x >= 0 && x < 10 }\n"
+        "    ensures { result == x * 2 }\n"
+        "{ x * 2 }\n"
+        "fn main() -> i32 { twice(3) }\n",
+    )
+    assert_ok(run_krait("check", twice), "twice")
+
+    prod = write_file(
+        tmp / "prod.kr",
+        "fn prod(x: i32, y: i32) -> i32\n"
+        "    requires { x >= 0 && y >= 0 && x < 10 && y < 10 }\n"
+        "    ensures { result == x * y }\n"
+        "{ x * y }\n"
+        "fn main() -> i32 { prod(3, 4) }\n",
+    )
+    assert_ok(run_krait("check", prod), "prod")
+
+    half = write_file(
+        tmp / "half.kr",
+        "fn half(x: i32) -> i32\n"
+        "    requires { x >= 0 && x < 20 && x % 2 == 0 }\n"
+        "    ensures { result * 2 == x }\n"
+        "{ x / 2 }\n"
+        "fn main() -> i32 { half(8) }\n",
+    )
+    assert_ok(run_krait("check", half), "half")
+
+    bad = write_file(
+        tmp / "bad_mod.kr",
+        "fn aligned(k: i32) -> i32\n"
+        "    requires { k >= 0 }\n"
+        "    ensures { result % 32 == 0 }\n"
+        "{ k }\n"
+        "fn main() -> i32 { aligned(64) }\n",
+    )
+    rejected = run_krait("check", bad)
+    if rejected.returncode == 0 or "K0320" not in rejected.stderr:
+        raise AssertionError(f"expected K0320 for an unaligned remainder, got: {rejected.stderr}")
+
+
 def test_fnattrs_total_rtchk_specialize_grad(tmp: pathlib.Path) -> None:
     # #[total] rejects host IO/exec with K0305.
     bad_total = write_file(
