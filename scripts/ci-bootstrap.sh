@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Download the previous static self-hosted krait and use it as the only
-# compiler for bootstrap verification and release packaging.
-# This script does not invoke cargo or crates/.
+# compiler for bootstrap verification, testing, and release packaging.
+# Supports linux-amd64, linux-arm64, and darwin-arm64 without cargo or crates/.
 # License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available (not OSI-approved open source).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-TAG="${KRAIT_BOOTSTRAP_TAG:-v0.1.4}"
+TAG="${KRAIT_BOOTSTRAP_TAG:-v0.1.5}"
 VERSION="${TAG#v}"
 TARGET="${KRAIT_TARGET:-linux-amd64}"
 ASSET="krait-selfhost-${VERSION}-${TARGET}.tar.gz"
@@ -22,7 +22,11 @@ cd "$WORKDIR"
 echo "downloading ${ASSET} from ${TAG}"
 curl -fsSL -o SHA256SUMS "${BASE}/SHA256SUMS"
 curl -fsSL -o "$ASSET" "${BASE}/${ASSET}"
-grep -F " ${ASSET}" SHA256SUMS | sha256sum -c -
+if command -v sha256sum >/dev/null 2>&1; then
+  grep -F " ${ASSET}" SHA256SUMS | sha256sum -c -
+else
+  grep -F " ${ASSET}" SHA256SUMS | shasum -a 256 -c -
+fi
 
 tar -xzf "$ASSET"
 test -f krait-selfhost
@@ -30,6 +34,29 @@ chmod +x krait-selfhost
 BIN="$WORKDIR/krait-selfhost"
 
 cd "$ROOT"
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  echo "darwin bootstrap with ${BIN} (${TARGET})"
+  "$BIN" build selfhost/krait.kr --unproved --dynamic --target "$TARGET" --emit-c "$WORKDIR/stage1.c" -o "$WORKDIR/stage1"
+  "$WORKDIR/stage1" build selfhost/krait.kr --unproved --dynamic --target "$TARGET" --emit-c "$WORKDIR/stage2.c" -o "$WORKDIR/stage2"
+  if cmp -s "$WORKDIR/stage1.c" "$WORKDIR/stage2.c"; then
+    echo "fixed-point: stage1 and stage2 emitted C are equivalent"
+  else
+    echo "fixed-point check failed: stage1.c and stage2.c differ" >&2
+    diff -u "$WORKDIR/stage1.c" "$WORKDIR/stage2.c" | head -80 >&2 || true
+    exit 1
+  fi
+  echo "test selfhost suite with stage2"
+  KRAIT_BIN="$WORKDIR/stage2" KRAIT_TEST_LINK=--dynamic KRAIT_TARGET="$TARGET" "$ROOT/scripts/test-selfhost.sh"
+  echo "release with stage2"
+  KRAIT_BIN="$WORKDIR/stage2" \
+    KRAIT_SELFHOST_RELEASE=1 \
+    KRAIT_TARGET="$TARGET" \
+    KRAIT_DIST="${KRAIT_DIST:-$WORKDIR/dist}" \
+    "$ROOT/scripts/release.sh"
+  exit 0
+fi
+
 echo "bootstrap with ${BIN}"
 KRAIT_BIN="$BIN" "$ROOT/scripts/verify-selfhost-bootstrap.sh"
 
