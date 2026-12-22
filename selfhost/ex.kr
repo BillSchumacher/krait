@@ -192,8 +192,25 @@ fn emit_cast(c: &mut Cc) -> Ty {
     t
 }
 fn emit_unary(c: &mut Cc) -> Ty {
-    if eat(c, lex::kind_bang()) { emit_str(&mut c.out, "!"); let t: Ty = emit_unary(c); check(c, t, ty_bool()); c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0; return ty_bool(); }
-    if eat(c, lex::kind_minus()) { emit_str(&mut c.out, "-"); let t: Ty = emit_unary(c); c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0; return t; }
+    if eat(c, lex::kind_bang()) {
+        let save_bang: Buf = c.out; c.out = buf_new();
+        let t: Ty = emit_unary(c);
+        let piece_bang: str = buf_str(&c.out); c.out = save_bang;
+        emit_str(&mut c.out, "!");
+        emit_str(&mut c.out, piece_bang);
+        check(c, t, ty_bool());
+        c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
+        return ty_bool();
+    }
+    if eat(c, lex::kind_minus()) {
+        let save_neg: Buf = c.out; c.out = buf_new();
+        let t: Ty = emit_unary(c);
+        let piece_neg: str = buf_str(&c.out); c.out = save_neg;
+        emit_str(&mut c.out, "-");
+        emit_str(&mut c.out, piece_neg);
+        c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
+        return t;
+    }
     if eat(c, lex::kind_amp()) {
         let mut m: u8 = 0;
         if eat(c, lex::kind_mut()) { m = 1; }
@@ -230,6 +247,15 @@ fn emit_dot(c: &mut Cc, base: Ty) -> Ty {
         if tab::name_eq_lit(&c.tab, id, "to") {
             return emit_to(c, base);
         }
+        if tab::name_eq_lit(&c.tab, id, "cast") {
+            return emit_cast_method(c, base);
+        }
+        if tab::name_eq_lit(&c.tab, id, "is_finite") {
+            return emit_float_pred(c, base, 0);
+        }
+        if tab::name_eq_lit(&c.tab, id, "is_nan") {
+            return emit_float_pred(c, base, 1);
+        }
     }
     emit_field(c, base)
 }
@@ -243,6 +269,24 @@ fn emit_to(c: &mut Cc, base: Ty) -> Ty {
     expect(c, lex::kind_rparen());
     let piece: str = buf_str(&c.out);
     return tens::emit_to(c, base, to, piece);
+}
+fn emit_cast_method(c: &mut Cc, base: Ty) -> Ty {
+    bump(c);
+    expect(c, lex::kind_coloncolon());
+    expect(c, lex::kind_lt());
+    let to: Ty = parse_type(c);
+    expect(c, lex::kind_gt());
+    expect(c, lex::kind_lparen());
+    expect(c, lex::kind_rparen());
+    let piece: str = buf_str(&c.out);
+    return tens::emit_simd_cast(c, base, to, piece);
+}
+fn emit_float_pred(c: &mut Cc, base: Ty, is_nan: i32) -> Ty {
+    bump(c);
+    expect(c, lex::kind_lparen());
+    expect(c, lex::kind_rparen());
+    let piece: str = buf_str(&c.out);
+    return tens::emit_float_pred(c, base, is_nan, piece);
 }
 fn emit_field(c: &mut Cc, base: Ty) -> Ty {
     c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
