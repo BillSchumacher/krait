@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pathlib
 
-from harness import build_and_run, write_file
+from harness import assert_err_contains, build_and_run, run_krait, write_file
 
 
 def test_async_mapped_slice_params_and_results(tmp: pathlib.Path) -> None:
@@ -34,3 +34,52 @@ def test_async_mapped_slice_params_and_results(tmp: pathlib.Path) -> None:
         "}\n",
     )
     build_and_run(tmp, "async_mapped", src, extra=["--unproved"])
+
+
+def test_async_ref_params(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "async_ref.kr",
+        "struct Point { x: i32 }\n"
+        "async fn px(p: &Point) -> i32 { p.x }\n"
+        "async fn bump(p: &mut Point) -> i32 { p.x = p.x + 1; p.x }\n"
+        "async fn blen(b: &Buf) -> i32 { buf_len(b) as i32 }\n"
+        "fn main() -> i32 {\n"
+        "    let p: Point = Point { x: 4 };\n"
+        "    let seen: Future = px(&p);\n"
+        "    if block_on(pin(seen)) != 4 { return 1; }\n"
+        "    let mut q: Point = Point { x: 1 };\n"
+        "    let bumped: Future = bump(&mut q);\n"
+        "    if block_on(pin(bumped)) != 2 { return 2; }\n"
+        "    let mut b: Buf = buf_new();\n"
+        "    buf_push(&mut b, 7);\n"
+        "    let sized: Future = blen(&b);\n"
+        "    if block_on(pin(sized)) != 1 { return 3; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_ref", src, extra=["--unproved"])
+
+    held = write_file(
+        tmp / "async_ref_hold.kr",
+        "struct Point { x: i32 }\n"
+        "async fn bump(p: &mut Point) -> i32 { p.x = p.x + 1; p.x }\n"
+        "fn main() -> i32 {\n"
+        "    let mut q: Point = Point { x: 1 };\n"
+        "    let fut: Future = bump(&mut q);\n"
+        "    q.x = 8;\n"
+        "    block_on(pin(fut))\n"
+        "}\n",
+    )
+    assert_err_contains(run_krait("check", held, "--unproved"), "K0403")
+
+    ret = write_file(
+        tmp / "async_ref_ret.kr",
+        "async fn id(p: &i32) -> &i32 { p }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    assert_err_contains(
+        run_krait("check", ret, "--unproved"),
+        "K0201",
+        "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
+    )
+

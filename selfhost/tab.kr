@@ -79,6 +79,16 @@ fn async_simd(t: Ty) -> bool {
 fn async_mapped(t: Ty) -> bool {
     t.is_ref == 0 && t.kind == 29
 }
+fn async_ref_ok(t: Ty) -> bool {
+    if t.is_ref != 1 { return false; }
+    let p: Ty = ty_deref(t);
+    if ty_int(p) { return true; }
+    if floaty(p) { return true; }
+    p.kind == 2 || p.kind == 5 || p.kind == 6 || p.kind == 7 || p.kind == 8 || p.kind == 13
+}
+fn async_param_ok(t: Ty) -> bool {
+    async_ret_ok(t) || async_ref_ok(t)
+}
 fn async_boxed(t: Ty) -> bool {
     async_struct(t) || async_array(t) || async_simd(t)
 }
