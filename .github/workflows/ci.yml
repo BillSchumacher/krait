@@ -10,13 +10,30 @@ on:
 
 jobs:
   selfhost:
-    name: Self-host bootstrap, test, and release
-    runs-on: ubuntu-latest
+    name: Self-host (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64
+            runner: ubuntu-latest
+            require_static: "1"
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            require_static: "1"
+          - target: darwin-arm64
+            runner: macos-latest
+            require_static: "0"
     steps:
       - uses: actions/checkout@v4
-      - name: Install clang and lld
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld gcc libc6-dev
       - name: Bootstrap, test, and package from the release binary
+        env:
+          KRAIT_TARGET: ${{ matrix.target }}
+          KRAIT_REQUIRE_STATIC: ${{ matrix.require_static }}
         run: ./scripts/ci-bootstrap.sh
