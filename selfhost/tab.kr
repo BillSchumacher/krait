@@ -191,6 +191,8 @@ struct Tab {
     fn_extern: Buf,
     fn_gpu: Buf,
     fn_fban: Buf,
+    fn_fmode: Buf,
+    fn_cb: Buf,
 }
 
 fn tab_new() -> Tab {
@@ -239,6 +241,8 @@ fn tab_new() -> Tab {
         fn_extern: buf_new(),
         fn_gpu: buf_new(),
         fn_fban: buf_new(),
+        fn_fmode: buf_new(),
+        fn_cb: buf_new(),
     }
 }
 

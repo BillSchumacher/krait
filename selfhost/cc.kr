@@ -158,6 +158,10 @@ fn scan_attr(c: &mut Cc) {
             c.in_fban = 1;
         } else if tab::name_eq_lit(&c.tab, id, "gpu_kernel") {
             c.in_gpu = 1;
+        } else if tab::name_eq_lit(&c.tab, id, "float_mode") {
+            c.in_fmode = 1;
+        } else if tab::name_eq_lit(&c.tab, id, "callback") {
+            c.in_cb = 1;
         }
     }
     while peek(c) != lex::kind_rbracket() && peek(c) != lex::kind_eof() {
@@ -274,6 +278,10 @@ fn scan_fn(c: &mut Cc) {
     buf_push(&mut c.tab.fn_extern, c.in_extern);
     buf_push(&mut c.tab.fn_gpu, c.in_gpu);
     c.in_gpu = 0;
+    buf_push(&mut c.tab.fn_fmode, c.in_fmode);
+    c.in_fmode = 0;
+    buf_push(&mut c.tab.fn_cb, c.in_cb);
+    c.in_cb = 0;
     let mut has_finite: i32 = 0;
     while peek(c) == lex::kind_requires() || peek(c) == lex::kind_ensures() {
         if eat(c, lex::kind_requires()) {

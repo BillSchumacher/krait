@@ -93,6 +93,8 @@ struct Cc {
     cur_fban: u8,
     lin_name: Buf,
     lin_used: Buf,
+    in_fmode: u8,
+    in_cb: u8,
 }
 
 fn peek(c: &Cc) -> u8 {
@@ -731,5 +733,7 @@ fn cc_new() -> Cc {
         cur_fban: 0,
         lin_name: buf_new(),
         lin_used: buf_new(),
+        in_fmode: 0,
+        in_cb: 0,
     }
 }

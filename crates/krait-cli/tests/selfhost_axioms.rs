@@ -38,8 +38,33 @@ fn selfhost_axioms_emits_foreign_contract_entries() {
         gpu_text.contains("\"source\": \"foreign contract: gpu vendor library\""),
         "{gpu_text}"
     );
+    assert!(
+        gpu_text.contains("\"name\": \"gpu_kernel:gpu_dot\""),
+        "{gpu_text}"
+    );
+    assert!(
+        gpu_text.contains("\"source\": \"hardware model: cuda/metal gpu execution\""),
+        "{gpu_text}"
+    );
     assert!(gpu_text.contains("\"gpu_dot\""), "{gpu_text}");
     assert!(gpu_text.contains("\"main\""), "{gpu_text}");
+
+    let attrs = "/tmp/krait-axioms-attrs.kr";
+    std::fs::write(
+        attrs,
+        "#[float_mode(ftz, daz)]\nfn fast(x: f32) -> f32 { x }\n#[callback]\nfn hook(x: i32) -> i32 { x }\nfn main() -> i32 { hook(0) }\n",
+    )
+    .unwrap();
+    let aout = krait(&driver, &["axioms", attrs]);
+    assert!(aout.status.success());
+    let atext = String::from_utf8_lossy(&aout.stdout);
+    assert!(atext.contains("\"name\": \"float_mode:fast\""), "{atext}");
+    assert!(
+        atext.contains("\"source\": \"hardware model: MXCSR/FPCR save-restore\""),
+        "{atext}"
+    );
+    assert!(atext.contains("\"name\": \"callback:hook\""), "{atext}");
+    assert!(atext.contains("\"source\": \"checked trampoline\""), "{atext}");
 
     let plain = "/tmp/krait-axioms-plain.kr";
     std::fs::write(

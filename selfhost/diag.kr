@@ -268,15 +268,31 @@ fn emit_axiom_obj(b: &mut Buf, c: &Cc, name: str, source: str, idx: usize, use_o
     nl(b);
 }
 
+fn pref_name(prefix: str, name: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, prefix);
+    emit_str(&mut b, name);
+    buf_str(&b)
+}
+
 fn axioms_json(path: str, c: &Cc) -> str {
     let n: usize = buf_len(&c.tab.fn_extern);
     let mut count: usize = 0;
     let mut i: usize = 0;
     while i < n {
+        let nm: str = buf_name(c, read_u32(&c.tab.fn_name, i));
         if buf_byte(&c.tab.fn_extern, i) == 1 {
             count = count + 1;
-            let nm: str = buf_name(c, read_u32(&c.tab.fn_name, i));
             if is_gpu_vendor(nm) { count = count + 1; }
+        }
+        if i < buf_len(&c.tab.fn_fmode) && buf_byte(&c.tab.fn_fmode, i) == 1 {
+            count = count + 1;
+        }
+        if i < buf_len(&c.tab.fn_gpu) && buf_byte(&c.tab.fn_gpu, i) == 1 {
+            count = count + 1;
+        }
+        if i < buf_len(&c.tab.fn_cb) && buf_byte(&c.tab.fn_cb, i) == 1 {
+            count = count + 1;
         }
         i = i + 1;
     }
@@ -293,16 +309,31 @@ fn axioms_json(path: str, c: &Cc) -> str {
         let mut emitted: usize = 0;
         i = 0;
         while i < n {
+            let nm: str = buf_name(c, read_u32(&c.tab.fn_name, i));
             if buf_byte(&c.tab.fn_extern, i) == 1 {
-                let nm: str = buf_name(c, read_u32(&c.tab.fn_name, i));
                 emitted = emitted + 1;
                 let more1: i32 = if emitted < count { 1 } else { 0 };
                 emit_axiom_obj(&mut b, c, nm, "foreign contract", i, 0, more1);
-                if is_gpu_vendor(nm) {
-                    emitted = emitted + 1;
-                    let more2: i32 = if emitted < count { 1 } else { 0 };
-                    emit_axiom_obj(&mut b, c, nm, "foreign contract: gpu vendor library", i, 1, more2);
-                }
+            }
+            if i < buf_len(&c.tab.fn_fmode) && buf_byte(&c.tab.fn_fmode, i) == 1 {
+                emitted = emitted + 1;
+                let more_fm: i32 = if emitted < count { 1 } else { 0 };
+                emit_axiom_obj(&mut b, c, pref_name("float_mode:", nm), "hardware model: MXCSR/FPCR save-restore", i, 1, more_fm);
+            }
+            if i < buf_len(&c.tab.fn_gpu) && buf_byte(&c.tab.fn_gpu, i) == 1 {
+                emitted = emitted + 1;
+                let more_g: i32 = if emitted < count { 1 } else { 0 };
+                emit_axiom_obj(&mut b, c, pref_name("gpu_kernel:", nm), "hardware model: cuda/metal gpu execution", i, 1, more_g);
+            }
+            if buf_byte(&c.tab.fn_extern, i) == 1 && is_gpu_vendor(nm) {
+                emitted = emitted + 1;
+                let more2: i32 = if emitted < count { 1 } else { 0 };
+                emit_axiom_obj(&mut b, c, nm, "foreign contract: gpu vendor library", i, 1, more2);
+            }
+            if i < buf_len(&c.tab.fn_cb) && buf_byte(&c.tab.fn_cb, i) == 1 {
+                emitted = emitted + 1;
+                let more_cb: i32 = if emitted < count { 1 } else { 0 };
+                emit_axiom_obj(&mut b, c, pref_name("callback:", nm), "checked trampoline", i, 1, more_cb);
             }
             i = i + 1;
         }
