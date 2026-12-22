@@ -1,6 +1,30 @@
-/* Deferred async calls, captured integer, bool, str, and Buf arguments, pinning, and block_on.
+/* Deferred async calls, captured integer, bool, float, str, and Buf arguments, pinning, and block_on.
  * License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
  */
+
+unsigned long krait_f32_bits(float x) {
+    union { float f; unsigned int u; } v;
+    v.f = x;
+    return (unsigned long)v.u;
+}
+
+float krait_f32_from(unsigned long x) {
+    union { float f; unsigned int u; } v;
+    v.u = (unsigned int)x;
+    return v.f;
+}
+
+unsigned long krait_f64_bits(double x) {
+    union { double d; unsigned long u; } v;
+    v.d = x;
+    return v.u;
+}
+
+double krait_f64_from(unsigned long x) {
+    union { double d; unsigned long u; } v;
+    v.u = x;
+    return v.d;
+}
 static unsigned long (*krait_fut_thunk)(void);
 static unsigned long krait_fut_a0;
 static unsigned long krait_fut_a1;

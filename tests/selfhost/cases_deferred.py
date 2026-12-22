@@ -413,7 +413,7 @@ def test_async_future_rejects_params_and_plain_block_on(tmp: pathlib.Path) -> No
     assert_err_contains(
         run_krait("check", params, "--unproved"),
         "K0201",
-        "async fn needs integer, bool, str, or Buf parameters",
+        "async fn needs integer, bool, f32, f64, str, or Buf parameters",
     )
     plain = write_file(
         tmp / "async_plain.kr",
@@ -561,15 +561,29 @@ def test_async_future_bool_and_usize_results(tmp: pathlib.Path) -> None:
         "}\n",
     )
     build_and_run(tmp, "async_i64", wide, extra=["--unproved"])
+    floats = write_file(
+        tmp / "async_float.kr",
+        "async fn scale(x: f32, y: f64) -> f64 { (x.to::<f64>()) + y }\n"
+        "async fn half(x: f32) -> f32 { x }\n"
+        "fn main() -> i32 {\n"
+        "    let fut: Future = scale(1.5, 2.5);\n"
+        "    let got: f64 = block_on(pin(fut));\n"
+        "    let part: Future = half(1.5);\n"
+        "    let kept: f32 = block_on(pin(part));\n"
+        "    if got == 4.0 && kept == 1.5 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_float", floats, extra=["--unproved"])
     bad = write_file(
-        tmp / "async_f32.kr",
-        "async fn name() -> f32 { 1.0 }\n"
+        tmp / "async_struct.kr",
+        "struct Point { x: i32 }\n"
+        "async fn name() -> Point { Point { x: 1 } }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(
         run_krait("check", bad, "--unproved"),
         "K0201",
-        "async fn needs integer, bool, str, or Buf parameters",
+        "async fn needs integer, bool, f32, f64, str, or Buf parameters",
     )
 
 

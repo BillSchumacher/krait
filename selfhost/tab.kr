@@ -49,10 +49,17 @@ fn ty_pinned_of(ret: u8) -> Ty { Ty { kind: 31, is_ref: 0, is_mut: 0, sid: 0, el
 fn async_ret_ok(ret: Ty) -> bool {
     if ret.is_ref != 0 { return false; }
     if ty_int(ret) { return true; }
+    if widef(ret) { return true; }
     ret.kind == 2 || ret.kind == 5 || ret.kind == 6
 }
 fn async_ptr(kind: u8) -> bool {
     kind == 5 || kind == 6
+}
+fn async_f32(kind: u8) -> bool {
+    kind == 10
+}
+fn async_f64(kind: u8) -> bool {
+    kind == 14
 }
 fn async_result_ty(elem: u8) -> Ty {
     let got: Ty = ty_elem(elem);

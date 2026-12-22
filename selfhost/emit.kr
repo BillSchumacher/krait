@@ -112,12 +112,24 @@ fn emit_fn(c: &mut Cc) {
     c.tab.cg_cnt = 0;
     c.tab.tp_cnt = 0;
 }
+fn emit_async_restore(c: &mut Cc, pty: Ty) {
+    if tab::async_f32(pty.kind) { emit_str(&mut c.out, "krait_f32_from("); return; }
+    if tab::async_f64(pty.kind) { emit_str(&mut c.out, "krait_f64_from("); return; }
+    emit_str(&mut c.out, "(");
+    if tab::async_ptr(pty.kind) { emit_str(&mut c.out, "void*"); }
+    else { emit_scalar_c(c, pty.kind); }
+    emit_str(&mut c.out, ")");
+}
 fn emit_async_thunk(c: &mut Cc, name: usize, fid: usize) {
     if fid >= buf_len(&c.tab.fn_async) || buf_byte(&c.tab.fn_async, fid) == 0 { return; }
     emit_nl(&mut c.out);
     emit_str(&mut c.out, "static unsigned long krait_async_thunk_");
     ex::emit_fn_cname(c, name);
-    emit_str(&mut c.out, "(void) { return (unsigned long)");
+    emit_str(&mut c.out, "(void) { return ");
+    let ret: Ty = get_ty(&c.tab.fn_ret, fid);
+    if tab::async_f32(ret.kind) { emit_str(&mut c.out, "krait_f32_bits("); }
+    else if tab::async_f64(ret.kind) { emit_str(&mut c.out, "krait_f64_bits("); }
+    else { emit_str(&mut c.out, "(unsigned long)"); }
     ex::emit_fn_cname(c, name);
     emit_str(&mut c.out, "(");
     let arity: usize = buf_byte(&c.tab.fn_arity, fid) as usize;
@@ -126,16 +138,16 @@ fn emit_async_thunk(c: &mut Cc, name: usize, fid: usize) {
     while k < arity {
         if k > 0 { emit_str(&mut c.out, ", "); }
         let pty: Ty = get_ty(&c.tab.fn_ptys, off + k);
-        emit_str(&mut c.out, "(");
-        if tab::async_ptr(pty.kind) { emit_str(&mut c.out, "void*"); }
-        else { emit_scalar_c(c, pty.kind); }
-        emit_str(&mut c.out, ")");
+        emit_async_restore(c, pty);
         emit_str(&mut c.out, "krait_future_arg(");
         emit_usize(&mut c.out, k);
         emit_str(&mut c.out, ")");
+        if tab::async_f32(pty.kind) || tab::async_f64(pty.kind) { emit_str(&mut c.out, ")"); }
         k = k + 1;
     }
-    emit_str(&mut c.out, "); }");
+    emit_str(&mut c.out, ")");
+    if tab::async_f32(ret.kind) || tab::async_f64(ret.kind) { emit_str(&mut c.out, ")"); }
+    emit_str(&mut c.out, "; }");
     emit_nl(&mut c.out);
 }
 
