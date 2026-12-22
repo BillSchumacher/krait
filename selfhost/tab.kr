@@ -44,13 +44,13 @@ fn ty_never() -> Ty { Ty { kind: 28, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 
 fn ty_mapped(sealed: u8) -> Ty { Ty { kind: 29, is_ref: 0, is_mut: 0, sid: sealed, elem: 0, cg: 0 } }
 fn ty_future() -> Ty { Ty { kind: 30, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
 fn ty_pinned() -> Ty { Ty { kind: 31, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
-fn ty_future_of(ret: u8) -> Ty { Ty { kind: 30, is_ref: 0, is_mut: 0, sid: 0, elem: ret, cg: 0 } }
-fn ty_pinned_of(ret: u8) -> Ty { Ty { kind: 31, is_ref: 0, is_mut: 0, sid: 0, elem: ret, cg: 0 } }
+fn ty_future_of(ret: Ty) -> Ty { Ty { kind: 30, is_ref: 0, is_mut: 0, sid: ret.sid, elem: ret.kind, cg: 0 } }
+fn ty_pinned_of(fut: Ty) -> Ty { Ty { kind: 31, is_ref: 0, is_mut: 0, sid: fut.sid, elem: fut.elem, cg: 0 } }
 fn async_ret_ok(ret: Ty) -> bool {
     if ret.is_ref != 0 { return false; }
     if ty_int(ret) { return true; }
     if floaty(ret) { return true; }
-    ret.kind == 2 || ret.kind == 5 || ret.kind == 6
+    ret.kind == 2 || ret.kind == 5 || ret.kind == 6 || ret.kind == 13
 }
 fn async_ptr(kind: u8) -> bool {
     kind == 5 || kind == 6
@@ -61,8 +61,9 @@ fn async_f32(kind: u8) -> bool {
 fn async_f64(kind: u8) -> bool {
     kind == 14
 }
-fn async_result_ty(elem: u8) -> Ty {
-    let got: Ty = ty_elem(elem);
+fn async_result_ty(fut: Ty) -> Ty {
+    if fut.elem == 13 { return ty_enum(fut.sid); }
+    let got: Ty = ty_elem(fut.elem);
     if async_ret_ok(got) { return got; }
     ty_i32()
 }
@@ -70,6 +71,7 @@ fn adopt_async_ret(annot: Ty, init: Ty) -> Ty {
     if annot.kind != 30 && annot.kind != 31 { return annot; }
     if annot.kind != init.kind || annot.is_ref != init.is_ref { return annot; }
     if annot.elem == 0 && init.elem != 0 { return init; }
+    if annot.sid == 0 && init.sid != 0 && annot.elem == init.elem { return init; }
     annot
 }
 

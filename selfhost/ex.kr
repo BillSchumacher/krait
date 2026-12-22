@@ -386,7 +386,7 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
 fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str) -> Ty {
     let ret: Ty = get_ty(&c.tab.fn_ret, fid);
     if tab::async_ret_ok(ret) == false || argc > 4 || async_params_ok(c, fid, argc) == 0 {
-        diag::mark_now(c, "K0201", "async fn needs integer, bool, float, str, or Buf parameters and an integer, bool, float, str, or Buf result");
+        diag::mark_now(c, "K0201", "async fn needs integer, bool, float, enum, str, or Buf parameters and an integer, bool, float, enum, str, or Buf result");
         return ty_err();
     }
     c.out = buf_new();
@@ -396,7 +396,7 @@ fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str) -
     emit_usize(&mut c.out, argc as usize);
     emit_async_arm_args(c, argc, args);
     emit_str(&mut c.out, ")");
-    tab::ty_future_of(ret.kind)
+    tab::ty_future_of(ret)
 }
 fn emit_async_arm_args(c: &mut Cc, argc: u8, args: str) {
     if argc != 0 {
@@ -415,13 +415,13 @@ fn finish_builtin(c: &mut Cc, callee_name: usize, argc: u8, last_at: Ty) -> Ty {
             diag::mark_now(c, "K0201", "block_on needs a PinnedFuture");
         }
         wrap_block_on_result(c, last_at.elem);
-        return tab::async_result_ty(last_at.elem);
+        return tab::async_result_ty(last_at);
     }
     if tab::name_eq_lit(&c.tab, callee_name, "pin") {
         if argc != 1 || last_at.kind != 30 || last_at.is_ref != 0 {
             diag::mark_now(c, "K0201", "pin needs a Future");
         }
-        return tab::ty_pinned_of(last_at.elem);
+        return tab::ty_pinned_of(last_at);
     }
     builtin_ret(&c.tab, callee_name)
 }

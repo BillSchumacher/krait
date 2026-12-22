@@ -413,7 +413,7 @@ def test_async_future_rejects_params_and_plain_block_on(tmp: pathlib.Path) -> No
     assert_err_contains(
         run_krait("check", params, "--unproved"),
         "K0201",
-        "async fn needs integer, bool, float, str, or Buf parameters",
+        "async fn needs integer, bool, float, enum, str, or Buf parameters",
     )
     plain = write_file(
         tmp / "async_plain.kr",
@@ -593,6 +593,20 @@ def test_async_future_bool_and_usize_results(tmp: pathlib.Path) -> None:
         "}\n",
     )
     build_and_run(tmp, "async_reduced", reduced, extra=["--unproved"])
+    painted = write_file(
+        tmp / "async_enum.kr",
+        "enum Color { Red, Blue }\n"
+        "async fn paint(c: Color) -> Color { c }\n"
+        "fn main() -> i32 {\n"
+        "    let fut: Future = paint(Color::Blue);\n"
+        "    let got: Color = block_on(pin(fut));\n"
+        "    match got {\n"
+        "        Color::Blue => 0,\n"
+        "        _ => 1,\n"
+        "    }\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_enum", painted, extra=["--unproved"])
     bad = write_file(
         tmp / "async_struct.kr",
         "struct Point { x: i32 }\n"
@@ -602,7 +616,7 @@ def test_async_future_bool_and_usize_results(tmp: pathlib.Path) -> None:
     assert_err_contains(
         run_krait("check", bad, "--unproved"),
         "K0201",
-        "async fn needs integer, bool, float, str, or Buf parameters",
+        "async fn needs integer, bool, float, enum, str, or Buf parameters",
     )
 
 
