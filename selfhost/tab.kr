@@ -72,6 +72,27 @@ fn is_linear(t: Ty) -> bool {
     t.is_ref == 0 && (t.kind == 6 || t.kind == 12 || t.kind == 26)
 }
 
+fn is_noncopy(tab: &Tab, t: Ty, depth: i32) -> bool {
+    if t.is_ref != 0 || t.kind != 8 || depth >= 4 { return false; }
+    let sid: usize = t.sid as usize;
+    if sid >= buf_len(&tab.st_fcnt) { return false; }
+    let off: usize = read_u32(&tab.st_foff, sid);
+    let n: usize = buf_byte(&tab.st_fcnt, sid) as usize;
+    let mut i: usize = 0;
+    while i < n {
+        let fty: Ty = get_ty(&tab.st_ftys, off + i);
+        if is_linear(fty) || is_noncopy(tab, fty, depth + 1) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn is_move(tab: &Tab, t: Ty) -> bool {
+    is_linear(t) || is_noncopy(tab, t, 0)
+}
+
 fn ty_ref(t: Ty, is_mut: u8) -> Ty {
     Ty { kind: t.kind, is_ref: 1, is_mut: is_mut, sid: t.sid, elem: t.elem, cg: t.cg }
 }

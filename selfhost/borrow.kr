@@ -22,14 +22,16 @@ fn begin_fn(c: &mut Cc) {
 }
 
 fn note_lin(c: &mut Cc, name: usize, ty: tab::Ty) {
-    if tab::is_linear(ty) == false {
-        return;
-    }
     if tab::name_eq_lit(&c.tab, name, "_") {
         return;
     }
-    push_u32(&mut c.lin_name, name);
-    buf_push(&mut c.lin_used, 0);
+    if tab::is_linear(ty) {
+        push_u32(&mut c.lin_name, name);
+        buf_push(&mut c.lin_used, 0);
+    } else if tab::is_noncopy(&c.tab, ty, 0) {
+        push_u32(&mut c.lin_name, name);
+        buf_push(&mut c.lin_used, 3);
+    }
 }
 
 fn set_lin_state(c: &mut Cc, name: usize, state: u8) {
@@ -73,20 +75,30 @@ fn lin_state(c: &Cc, name: usize) -> i32 {
     -1
 }
 
+fn emit_moved_diag(c: &mut Cc, code: str, pref: str, name: usize, suf: str) {
+    let mut m: Buf = buf_new();
+    emit_str(&mut m, pref);
+    emit_str(&mut m, cx::buf_name(c, name));
+    emit_str(&mut m, suf);
+    diag::mark_now(c, code, buf_str(&m));
+}
+
 fn mark_lin_used(c: &mut Cc, name: usize) {
     let st: i32 = lin_state(c, name);
     if st < 0 {
         return;
     }
     if st == 2 {
-        let mut m: Buf = buf_new();
-        emit_str(&mut m, "use of moved linear value `");
-        emit_str(&mut m, cx::buf_name(c, name));
-        emit_str(&mut m, "`");
-        diag::mark_now(c, "K0501", buf_str(&m));
+        emit_moved_diag(c, "K0501", "use of moved linear value `", name, "`");
         return;
     }
-    set_lin_state(c, name, 1);
+    if st == 4 {
+        emit_moved_diag(c, "K0401", "use of moved value `", name, "`");
+        return;
+    }
+    if st != 3 {
+        set_lin_state(c, name, 1);
+    }
 }
 
 fn consume_lin(c: &mut Cc, name: usize) {
@@ -95,14 +107,18 @@ fn consume_lin(c: &mut Cc, name: usize) {
         return;
     }
     if st == 2 {
-        let mut m: Buf = buf_new();
-        emit_str(&mut m, "linear value `");
-        emit_str(&mut m, cx::buf_name(c, name));
-        emit_str(&mut m, "` used more than once");
-        diag::mark_now(c, "K0501", buf_str(&m));
+        emit_moved_diag(c, "K0501", "linear value `", name, "` used more than once");
         return;
     }
-    set_lin_state(c, name, 2);
+    if st == 4 {
+        emit_moved_diag(c, "K0401", "use of moved value `", name, "`");
+        return;
+    }
+    if st == 3 {
+        set_lin_state(c, name, 4);
+    } else {
+        set_lin_state(c, name, 2);
+    }
 }
 
 fn reset_lin(c: &mut Cc, name: usize) {
@@ -110,7 +126,11 @@ fn reset_lin(c: &mut Cc, name: usize) {
     if st < 0 {
         return;
     }
-    set_lin_state(c, name, 1);
+    if st == 3 || st == 4 {
+        set_lin_state(c, name, 3);
+    } else {
+        set_lin_state(c, name, 1);
+    }
 }
 
 fn clone_lin(src: &Buf) -> Buf {

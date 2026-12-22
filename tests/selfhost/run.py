@@ -733,6 +733,41 @@ def test_monomorphized_generics(tmp: pathlib.Path) -> None:
         raise AssertionError(f"monomorphized binary exited {ran.returncode}")
 
 
+def test_move_tracking_k0401(tmp: pathlib.Path) -> None:
+    # Use-after-move of a non-Copy struct (contains a Buf field) emits K0401.
+    bad = write_file(
+        tmp / "move_bad.kr",
+        "struct Holder { b: Buf }\n"
+        "fn consume(h: Holder) -> i32 { 0 }\n"
+        "fn main() -> i32 {\n"
+        "    let h: Holder = Holder { b: buf_new() };\n"
+        "    let _a: i32 = consume(h);\n"
+        "    let _b: i32 = consume(h);\n"
+        "    0\n"
+        "}\n",
+    )
+    proc = run_krait("check", bad, "--unproved", "--json")
+    if proc.returncode == 0:
+        raise AssertionError("expected K0401 on use after move of non-Copy struct")
+    diags = json.loads(proc.stdout)
+    if not any(d.get("code") == "K0401" for d in diags):
+        raise AssertionError(f"expected K0401, got: {diags}")
+
+    # Copy structs (all scalar fields) can be passed multiple times without error.
+    good = write_file(
+        tmp / "copy_ok.kr",
+        "struct Point { x: i32, y: i32 }\n"
+        "fn take(p: Point) -> i32 { p.x + p.y }\n"
+        "fn main() -> i32 {\n"
+        "    let p: Point = Point { x: 1, y: 2 };\n"
+        "    let a: i32 = take(p);\n"
+        "    let b: i32 = take(p);\n"
+        "    a + b\n"
+        "}\n",
+    )
+    assert_ok(run_krait("check", good, "--unproved"), "copy_ok")
+
+
 TESTS = [
     (name, fn)
     for name, fn in list(globals().items())
