@@ -106,7 +106,7 @@ fn emit_ty(c: &mut Cc, t: Ty) {
         return;
     }
     if t.is_ref == 2 {
-        if t.kind == 5 || t.kind == 6 || t.kind == 7 || t.kind == 26 || t.kind == 27 { emit_str(&mut c.out, "void*"); }
+        if t.kind == 5 || t.kind == 6 || t.kind == 7 || t.kind == 26 || t.kind == 27 || t.kind == 28 { emit_str(&mut c.out, "void*"); }
         else if t.kind == 8 { emit_sname(c, t.sid); emit_str(&mut c.out, "*"); }
         else if t.kind == 9 { emit_arr_elem(c, t); emit_str(&mut c.out, "*"); }
         else if t.kind == 12 { emit_scalar(c, t.elem); emit_str(&mut c.out, "*"); }
@@ -123,7 +123,7 @@ fn emit_ty(c: &mut Cc, t: Ty) {
         return;
     }
     if t.kind == 5 || t.kind == 6 || t.kind == 26 || t.kind == 27 { emit_str(&mut c.out, "void*"); }
-    else if t.kind == 7 { emit_str(&mut c.out, "void"); }
+    else if t.kind == 7 || t.kind == 28 { emit_str(&mut c.out, "void"); }
     else if t.kind == 8 { emit_sname(c, t.sid); }
     else if t.kind == 25 { emit_simd_ty(c, t); }
     else { emit_scalar_c(c, t.kind); }

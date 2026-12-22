@@ -242,6 +242,15 @@ fn parse_type(c: &mut Cc) -> Ty {
         }
         return u;
     }
+    if eat(c, lex::kind_bang()) {
+        let mut n: Ty = tab::ty_never();
+        if is_ref == 1 {
+            n = ty_ref(n, is_mut);
+        } else if is_ref == 2 {
+            n = tab::ty_ptr(n, is_mut);
+        }
+        return n;
+    }
     let i: usize = c.i;
     expect(c, lex::kind_ident());
     let id: usize = intern_tok(c, i);
