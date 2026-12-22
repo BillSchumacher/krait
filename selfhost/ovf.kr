@@ -39,7 +39,7 @@ fn emit_helpers(c: &mut Cc) {
     line(c, "static long long krait_rem_i64(long long a, long long b) { if (b == 0 || (a == (-9223372036854775807LL - 1) && b == -1)) krait_panic_overflow(); return a % b; }");
 }
 
-fn emit_binop(c: &mut Cc, lhs: str, rhs: str, ty: Ty, rhs_ty: Ty, op: i32, tok: usize, kkn: i32, klo: i32, khi: i32, rkn: i32, rlo: i32, rhi: i32) {
+fn emit_binop(c: &mut Cc, lhs: str, rhs: str, ty: Ty, rhs_ty: Ty, op: i32, tok: usize, kkn: i32, klo: i32, khi: i32, khs: i32, rkn: i32, rlo: i32, rhi: i32, rhs_hi_set: i32) {
     if tab::reduced(ty) {
         emit_reduced(c, lhs, rhs, ty, rhs_ty, op);
         return;
@@ -48,7 +48,7 @@ fn emit_binop(c: &mut Cc, lhs: str, rhs: str, ty: Ty, rhs_ty: Ty, op: i32, tok: 
     let intop: i32 = is_int(ty);
     let mut discharged: i32 = 0;
     if intop == 1 {
-        discharged = range::discharge(c, op, kind, kkn, klo, khi, rkn, rlo, rhi);
+        discharged = range::discharge(c, op, kind, kkn, klo, khi, khs, rkn, rlo, rhi, rhs_hi_set);
     } else {
         c.rng_known = 0;
         c.rng_hi_set = 0;

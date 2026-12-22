@@ -149,12 +149,16 @@ fn emit_block_assign(c: &mut Cc, id: i32) -> Ty {
             emit_nl(&mut c.out);
         } else if eat(c, lex::kind_while()) {
             emit_str(&mut c.out, "while (");
+            range::scan_while(c);
             c.no_struct = 1;
             check(c, emit_expr(c), ty_bool());
             c.no_struct = 0;
             emit_str(&mut c.out, ") ");
             range::drop_loop_writes(c);
+            let kept: usize = range::bound_len(c);
+            range::apply_while(c);
             let _ = emit_block(c);
+            range::keep_bounds(c, kept);
             tail = ty_unit();
         } else if eat(c, lex::kind_for()) {
             emit_for(c);
@@ -277,6 +281,7 @@ fn emit_block(c: &mut Cc) -> Ty {
             emit_nl(&mut c.out);
         } else if eat(c, lex::kind_while()) {
             emit_str(&mut c.out, "while (");
+            range::scan_while(c);
             c.no_struct = 1;
             check(c, emit_expr(c), ty_bool());
             c.no_struct = 0;
@@ -284,7 +289,10 @@ fn emit_block(c: &mut Cc) -> Ty {
             let saved_ret: i32 = c.want_ret;
             c.want_ret = 0;
             range::drop_loop_writes(c);
+            let kept: usize = range::bound_len(c);
+            range::apply_while(c);
             let _ = emit_block(c);
+            range::keep_bounds(c, kept);
             c.want_ret = saved_ret;
             tail = ty_unit();
         } else if eat(c, lex::kind_for()) {

@@ -1,0 +1,24 @@
+# Remaining planned work
+
+Krait is licensed under MITNC-1.0 (`LicenseRef-MITNC-1.0`). The license is **source-available (not OSI-approved open source)**.
+
+Self-hosting, the Rust retirement checklist, and the `v0.1.9` release are done. CI bootstraps from the `v0.1.9` static compiler. This note records the planned work that is still open, in the order it should be done. `docs/SPEC.md` is the full blueprint. `docs/RETIRING_RUST.md` records what the self-hosted compiler already covers.
+
+Several items from the post-retirement list exist only in a reduced form. Those reduced forms stay until the matching item below replaces them.
+
+## Order
+
+1. **Counted-loop bounds.** In progress in this slice: a proved `while` comparison restores the condition bound for the body, so `step = step + 1` inside `while step < 40` can discharge, including `examples/tiny_transformer.kr`.
+2. **JSON diagnostics.** `krait check --json` still emits an empty `obligation`, `assumptions`, `counterexample`, and `suggested_fixes`. A failed bounds or overflow goal should name the obligation and, when the goal is false, a counterexample.
+3. **SMT beyond integer contracts.** Tier 1 discharge is QF_LIA for integer `requires` and `ensures`. Bit-vectors, arrays, floating-point goals, quantifiers, loop invariants, and a per-function proof cache are still open. `krait prove --deep` currently runs that same Tier 1 check.
+4. **Tooling stubs.** `krait pkg` writes a fixed `krait.lock`. `krait lsp` returns one initialize response. The package manager and the language server with inline goal status are still planned.
+5. **Mapped files.** `map_open`, `map_len`, and `map_try_u8` read a mapping and return `-1` on a fault or an out-of-range index. `MappedSlice`, sealed mappings, `mlock`, `madvise`, and `O_DIRECT` are still open.
+6. **Async.** `async fn` compiles and runs as an ordinary function. Futures and pinning are still open.
+7. **Phase 1 compile model.** Generics are compile-once only as opaque `void*` values, plus monomorphized clones and `#[specialize]`. Witness tables, an incremental object cache, the LLVM O0/O1 versus O3 split, and the edit-to-binary latency benchmark are still open.
+8. **Phase 2 systems runtime.** Native SIMD ISA lowering, scoped float modes, C callback trampolines, a scalable allocator, NUMA, affinity, shared memory, and C11 atomics are still open. The Python bf16 kernel test already loads a self-hosted `cdylib`.
+9. **Phase 3.** `#[grad]` emits scalar `f32` derivatives. `#[gpu_kernel]` writes `.ptx` and `.metal` text, and the host launch stays on the CPU. MIR reverse-mode autodiff, GPU execution, vendor-library bindings, the Tier 2 proof checker, translation validation, a proved transformer, and release baselines against Rust/LLVM and PyTorch are still open.
+10. **Language surface still only in the spec.** Trait contracts, termination measures beyond `#[total]` rejecting `while`, recursion, and host IO, `unsafe` and `unsafe_axiom`, and verified `asm fn` / `#[kernel]` forms.
+
+## Current slice
+
+The first slice is counted-loop bounds. Later slices stay listed here until they land.

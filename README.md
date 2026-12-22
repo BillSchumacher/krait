@@ -124,6 +124,7 @@ CI downloads the `v0.1.9` self-hosted binary across `linux-amd64`, `linux-arm64`
 - `tests/selfhost/` — the standalone compiler suite
 - `examples/` — sample programs
 - `python/krait_runtime` — a thin ctypes wrapper over the proved C ABI
+- `docs/REMAINING.md` — planned compiler work that is still open, in implementation order
 
 ## In the tree
 

@@ -149,6 +149,7 @@ fn mul_op(c: &Cc) -> i32 {
 fn fold_bin(c: &mut Cc, lhs_ty: Ty, op: i32, tok: usize, add: i32) -> Ty {
     let lhs: str = buf_str(&c.out);
     let kkn: i32 = c.rng_known; let klo: i32 = c.rng_lo; let khi: i32 = c.rng_hi;
+    let khs: i32 = c.rng_hi_set;
     c.out = buf_new();
     c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
     let lhs_flt: i32 = c.flt;
@@ -156,6 +157,7 @@ fn fold_bin(c: &mut Cc, lhs_ty: Ty, op: i32, tok: usize, add: i32) -> Ty {
     if lhs_flt == 1 && c.flt == 1 { c.flt = 1; } else { c.flt = 0; }
     let rhs: str = buf_str(&c.out);
     let rkn: i32 = c.rng_known; let rlo: i32 = c.rng_lo; let rhi: i32 = c.rng_hi;
+    let rhs_hi_set: i32 = c.rng_hi_set;
     c.out = buf_new();
     if tab::floaty(lhs_ty) && tab::floaty(rhs_ty) {
         if c.proved == 1 && c.cur_fban == 1 {
@@ -165,7 +167,7 @@ fn fold_bin(c: &mut Cc, lhs_ty: Ty, op: i32, tok: usize, add: i32) -> Ty {
     } else {
         check(c, lhs_ty, rhs_ty);
     }
-    ovf::emit_binop(c, lhs, rhs, lhs_ty, rhs_ty, op, tok, kkn, klo, khi, rkn, rlo, rhi);
+    ovf::emit_binop(c, lhs, rhs, lhs_ty, rhs_ty, op, tok, kkn, klo, khi, khs, rkn, rlo, rhi, rhs_hi_set);
     lhs_ty
 }
 fn finish_prefix(c: &mut Cc, prefix: Buf) {

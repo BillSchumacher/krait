@@ -29,7 +29,6 @@ REJECT_CASES = [
 
 PROVED_REJECTS = [
     ('selfhost_bounds-4', 'fn n(xs: &[i32; 4], i: usize) -> i32 requires { i < 4 || i < 1 } { xs[i] }\nfn main() -> i32 { let a: [i32; 4] = [1, 2, 3, 4]; n(&a, 0) }', 'K0301'),
-    ('selfhost_gaps-4', 'fn main() -> i32 {\n    let mut step: i32 = 0;\n    while step < 40 {\n        step = step + 1;\n    }\n    0\n}', 'K0302'),
     ('selfhost_proved_refs-1', 'fn second<const N: usize>(xs: [i32; N]) -> i32 { xs[1] }\nfn main() -> i32 { 0 }', 'K0301'),
     ('selfhost_safety-0', 'fn main() -> i32 {\n    let x: i32 = 2000000000;\n    x + x\n}', 'K0302'),
     ('selfhost_safety-1', 'fn main() -> i32 {\n    let n: i32 = 0;\n    1 / n\n}', 'K0303'),
@@ -50,6 +49,24 @@ def test_restored_proved_checks_reject_and_unproved_runs(tmp: pathlib.Path) -> N
         assert_ok(run_krait("check", path, "--unproved"), name + " --unproved")
 
 
+def test_counted_while_increment_is_proved(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "while_step.kr",
+        "fn main() -> i32 {\n    let mut step: i32 = 0;\n    while step < 40 {\n        step = step + 1;\n    }\n    if step == 40 { 0 } else { 1 }\n}\n",
+    )
+    build_and_run(tmp, "while_step", src)
+    open_hi = write_file(
+        tmp / "while_max.kr",
+        "fn main() -> i32 {\n    let mut step: i32 = 0;\n    while step <= 2147483647 {\n        step = step + 1;\n    }\n    0\n}\n",
+    )
+    assert_err_contains(run_krait("check", open_hi), "K0302", label="while max increment")
+    unbounded = write_file(
+        tmp / "while_true.kr",
+        "fn main() -> i32 {\n    let mut step: i32 = 0;\n    while true {\n        step = step + 1;\n    }\n    0\n}\n",
+    )
+    assert_err_contains(run_krait("check", unbounded), "K0302", label="while true increment")
+
+
 def test_restored_missing_module_and_examples(tmp: pathlib.Path) -> None:
     assert_err_contains(run_krait("check", "examples/lex_sample.kr"), "K0002", label="lex_sample")
     for src in [
@@ -59,6 +76,7 @@ def test_restored_missing_module_and_examples(tmp: pathlib.Path) -> None:
         "examples/dot_bf16.kr",
         "examples/matmul_bf16.kr",
         "examples/nested.kr",
+        "examples/tiny_transformer.kr",
     ]:
         assert_ok(run_krait("check", src), src)
     outer = tmp / "outer.kr"
