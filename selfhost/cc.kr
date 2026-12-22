@@ -25,6 +25,7 @@ use util::push_u32;
 use tab::push_ty;
 use tab::add_alias;
 use tab::Ty;
+use tab::get_ty;
 use util::sibling_path;
 use util::read_u32;
 use util::emit_str;
@@ -308,8 +309,8 @@ fn scan_fn(c: &mut Cc) {
     buf_push(&mut c.tab.fn_grad, c.in_grad);
     c.in_grad = 0;
     buf_push(&mut c.tab.fn_async, c.in_async);
-    if c.in_async != 0 && (arity != 0 || ret.kind != 1 || ret.is_ref != 0) {
-        diag::mark_now(c, "K0201", "async fn needs no parameters and an i32 result");
+    if c.in_async != 0 {
+        check_async_sig(c, poff, arity, ret);
     }
     c.in_async = 0;
     let mut has_finite: i32 = 0;
@@ -326,6 +327,22 @@ fn scan_fn(c: &mut Cc) {
     }
     c.tab.cg_cnt = 0;
     c.tab.tp_cnt = 0;
+}
+
+fn check_async_sig(c: &mut Cc, poff: usize, arity: u8, ret: Ty) {
+    if ret.kind != 1 || ret.is_ref != 0 || arity > 4 {
+        diag::mark_now(c, "K0201", "async fn needs i32 parameters and an i32 result");
+        return;
+    }
+    let mut k: u8 = 0;
+    while k < arity {
+        let pty: Ty = get_ty(&c.tab.fn_ptys, poff + k as usize);
+        if pty.kind != 1 || pty.is_ref != 0 {
+            diag::mark_now(c, "K0201", "async fn needs i32 parameters and an i32 result");
+            return;
+        }
+        k = k + 1;
+    }
 }
 
 fn scan_extern(c: &mut Cc) {

@@ -407,13 +407,13 @@ def test_async_future_runs_on_block_on(tmp: pathlib.Path) -> None:
 def test_async_future_rejects_params_and_plain_block_on(tmp: pathlib.Path) -> None:
     params = write_file(
         tmp / "async_params.kr",
-        "async fn answer(n: i32) -> i32 { n }\n"
+        "async fn answer(n: usize) -> i32 { 1 }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(
         run_krait("check", params, "--unproved"),
         "K0201",
-        "async fn needs no parameters",
+        "async fn needs i32 parameters",
     )
     plain = write_file(
         tmp / "async_plain.kr",
@@ -455,6 +455,20 @@ def test_async_future_requires_pin(tmp: pathlib.Path) -> None:
         "K0501",
         "pinned",
     )
+
+
+def test_async_future_captures_i32_args(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "async_args.kr",
+        "async fn add(a: i32, b: i32) -> i32 { a + b }\n"
+        "fn main() -> i32 {\n"
+        "    let mut n: i32 = 3;\n"
+        "    let fut: Future = add(n, 4);\n"
+        "    n = 9;\n"
+        "    if block_on(pin(fut)) == 7 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_args", src, extra=["--unproved"])
 
 
 def test_llvm_file_module(tmp: pathlib.Path) -> None:
