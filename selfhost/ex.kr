@@ -346,6 +346,9 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
         if tab::is_move(&c.tab, at) && c.br_root != 0 && c.br_ref == 0 {
             borrow::consume_lin(c, c.br_root);
         }
+        if fid < buf_len(&c.tab.fn_async) && buf_byte(&c.tab.fn_async, fid) != 0 && pty.is_ref == 1 {
+            borrow::bind_let(c, callee_name, 1);
+        }
         let arg_piece: str = buf_str(&c.out);
         if argc > 0 { emit_str(&mut cap, ", "); }
         if fid < buf_len(&c.tab.fn_async) && buf_byte(&c.tab.fn_async, fid) != 0 {
@@ -386,7 +389,7 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
 fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str) -> Ty {
     let ret: Ty = get_ty(&c.tab.fn_ret, fid);
     if tab::async_ret_ok(ret) == false || argc > 4 || async_params_ok(c, fid, argc) == 0 {
-        diag::mark_now(c, "K0201", "async fn needs integer, bool, float, enum, unit, raw pointer, struct, array, SIMD, mapped slice, str, or Buf parameters and an integer, bool, float, enum, unit, raw pointer, struct, array, SIMD, mapped slice, str, or Buf result");
+        diag::mark_now(c, "K0201", "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters and an integer, bool, float, enum, unit, raw pointer, struct, array, SIMD, mapped slice, str, or Buf result");
         return ty_err();
     }
     c.out = buf_new();
@@ -498,7 +501,7 @@ fn async_params_ok(c: &Cc, fid: usize, argc: u8) -> i32 {
     let mut k: u8 = 0;
     while k < argc {
         let pty: Ty = get_ty(&c.tab.fn_ptys, off + k as usize);
-        if tab::async_ret_ok(pty) == false { return 0; }
+        if tab::async_param_ok(pty) == false { return 0; }
         k = k + 1;
     }
     1
