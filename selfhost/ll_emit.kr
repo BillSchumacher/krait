@@ -691,6 +691,17 @@ fn emit_while(c: &mut Ll) {
     emit_br(c, cl);
     emit_label(c, cl);
     let cond: Val = lv_emit_expr(c);
+    if ll_eat(c, lex::kind_invariant()) {
+        ll_expect(c, lex::kind_lbrace());
+        let save_out: Buf = c.out;
+        let save_body: Buf = c.body;
+        c.out = buf_new();
+        c.body = buf_new();
+        let _inv: Val = lv_emit_expr(c);
+        c.out = save_out;
+        c.body = save_body;
+        ll_expect(c, lex::kind_rbrace());
+    }
     emit_cond_br(c, cond.name, bl, el);
     emit_label(c, bl);
     let _ = emit_block_val(c);

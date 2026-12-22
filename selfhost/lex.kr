@@ -65,6 +65,7 @@ fn kind_float() -> u8 { 55 }
 fn kind_hash() -> u8 { 56 }
 fn kind_extern() -> u8 { 57 }
 fn kind_fatarrow() -> u8 { 58 }
+fn kind_invariant() -> u8 { 59 }
 
 fn is_ident_start(b: u8) -> bool {
     (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
@@ -120,6 +121,7 @@ fn keyword_kind(src: str, start: usize, end: usize) -> u8 {
     if ident_is(src, start, end, "for") { return kind_for(); }
     if ident_is(src, start, end, "in") { return kind_in(); }
     if ident_is(src, start, end, "extern") { return kind_extern(); }
+    if ident_is(src, start, end, "invariant") { return kind_invariant(); }
     kind_ident()
 }
 

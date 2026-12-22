@@ -8,7 +8,10 @@ mod smt;
 mod tab;
 mod util;
 use cx::Cc;
+use util::emit_nl;
 use util::emit_str;
+use util::push_u32;
+use util::read_u32;
 
 fn param_has(c: &Cc, param_a: usize, param_b: usize, name: str) -> bool {
     let mut i: usize = param_a;
@@ -228,5 +231,345 @@ fn emit_for(c: &Cc, out: &mut Buf, a: usize, b: usize) -> i32 {
     emit_str(out, "))) (= result ");
     emit_str(out, acc);
     emit_str(out, ")");
+    1
+}
+
+fn has_invariant(c: &Cc, a: usize, b: usize) -> bool {
+    let mut i: usize = a;
+    while i < b {
+        if smt::tok_at(c, i) == lex::kind_invariant() { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn brace_close(c: &Cc, open: usize, b: usize) -> usize {
+    let mut i: usize = open;
+    let mut depth: i32 = 0;
+    while i < b {
+        let k: u8 = smt::tok_at(c, i);
+        if k == lex::kind_lbrace() { depth = depth + 1; }
+        if k == lex::kind_rbrace() {
+            depth = depth - 1;
+            if depth == 0 { return i; }
+        }
+        i = i + 1;
+    }
+    b
+}
+
+fn annot_while(c: &Cc, a: usize, b: usize) -> usize {
+    let mut i: usize = a;
+    while i < b && smt::tok_at(c, i) == lex::kind_let() {
+        i = i + 1;
+        if i < b && smt::tok_at(c, i) == lex::kind_mut() { i = i + 1; }
+        if i >= b || smt::tok_at(c, i) != lex::kind_ident() { return b; }
+        i = i + 1;
+        if i >= b || smt::tok_at(c, i) != lex::kind_colon() { return b; }
+        i = i + 1;
+        if i >= b || smt::tok_at(c, i) != lex::kind_ident() { return b; }
+        i = i + 1;
+        if i >= b || smt::tok_at(c, i) != lex::kind_eq() { return b; }
+        i = i + 1;
+        let init_b: usize = smt::bound_end(c, i, b, lex::kind_semi(), lex::kind_semi());
+        if init_b >= b || init_b == i { return b; }
+        i = init_b + 1;
+    }
+    if i >= b || smt::tok_at(c, i) != lex::kind_while() { return b; }
+    i
+}
+
+fn annot_ok(c: &Cc, a: usize, b: usize) -> i32 {
+    if has_invariant(c, a, b) == false { return 0; }
+    let wh: usize = annot_while(c, a, b);
+    if wh >= b { return 0; }
+    let mut i: usize = wh + 1;
+    let inv: usize = smt::bound_end(c, i, b, lex::kind_invariant(), lex::kind_invariant());
+    if inv >= b || inv == i { return 0; }
+    i = inv + 1;
+    if i >= b || smt::tok_at(c, i) != lex::kind_lbrace() { return 0; }
+    let inv_b: usize = brace_close(c, i, b);
+    if inv_b >= b || inv_b == i + 1 { return 0; }
+    i = inv_b + 1;
+    if i >= b || smt::tok_at(c, i) != lex::kind_lbrace() { return 0; }
+    let body_b: usize = brace_close(c, i, b);
+    if body_b >= b { return 0; }
+    i = body_b + 1;
+    if i >= b || smt::tok_at(c, i) != lex::kind_ident() { return 0; }
+    if i + 1 != b { return 0; }
+    if tab::floaty(c.ret) || smt::range_is_float(c, a, b) { return 0; }
+    1
+}
+
+fn env_find(c: &Cc, names: &Buf, name: str) -> i32 {
+    let n: usize = buf_len(names) / 4;
+    let mut i: usize = 0;
+    while i < n {
+        let tok: usize = read_u32(names, i);
+        if smt::str_eq_lit(smt::tok_text(c, tok), name) { return i as i32; }
+        i = i + 1;
+    }
+    0 - 1
+}
+
+fn emit_env_name(c: &Cc, out: &mut Buf, names: &Buf, post: &Buf, tok: usize) {
+    let name: str = smt::tok_text(c, tok);
+    let at: i32 = env_find(c, names, name);
+    emit_str(out, name);
+    if at >= 0 && buf_byte(post, at as usize) == 1 { emit_str(out, "_1"); }
+}
+
+fn emit_env_expr(c: &Cc, out: &mut Buf, a: usize, b: usize, names: &Buf, post: &Buf) -> i32 {
+    if b <= a { return 0; }
+    let or_at: usize = smt::find_bin(c, a, b, 1);
+    if or_at < b {
+        emit_str(out, "(or ");
+        if emit_env_expr(c, out, a, or_at, names, post) == 0 { return 0; }
+        emit_str(out, " ");
+        if emit_env_expr(c, out, or_at + 1, b, names, post) == 0 { return 0; }
+        emit_str(out, ")");
+        return 1;
+    }
+    let and_at: usize = smt::find_bin(c, a, b, 2);
+    if and_at < b {
+        emit_str(out, "(and ");
+        if emit_env_expr(c, out, a, and_at, names, post) == 0 { return 0; }
+        emit_str(out, " ");
+        if emit_env_expr(c, out, and_at + 1, b, names, post) == 0 { return 0; }
+        emit_str(out, ")");
+        return 1;
+    }
+    let cmp: usize = smt::find_bin(c, a, b, 3);
+    if cmp < b { return emit_env_cmp(c, out, a, cmp, b, names, post); }
+    let add: usize = smt::find_bin(c, a, b, 4);
+    if add < b { return emit_env_arith(c, out, a, add, b, names, post, 0); }
+    let mul: usize = smt::find_bin(c, a, b, 5);
+    if mul < b { return emit_env_arith(c, out, a, mul, b, names, post, 1); }
+    emit_env_atom(c, out, a, b, names, post)
+}
+
+fn emit_env_cmp(c: &Cc, out: &mut Buf, a: usize, cmp: usize, b: usize, names: &Buf, post: &Buf) -> i32 {
+    let k: u8 = smt::tok_at(c, cmp);
+    if k == lex::kind_ge() { emit_str(out, "(>= "); }
+    else if k == lex::kind_le() { emit_str(out, "(<= "); }
+    else if k == lex::kind_gt() { emit_str(out, "(> "); }
+    else if k == lex::kind_lt() { emit_str(out, "(< "); }
+    else if k == lex::kind_eqeq() { emit_str(out, "(= "); }
+    else { emit_str(out, "(distinct "); }
+    if emit_env_expr(c, out, a, cmp, names, post) == 0 { return 0; }
+    emit_str(out, " ");
+    if emit_env_expr(c, out, cmp + 1, b, names, post) == 0 { return 0; }
+    emit_str(out, ")");
+    1
+}
+
+fn emit_env_arith(c: &Cc, out: &mut Buf, a: usize, op: usize, b: usize, names: &Buf, post: &Buf, mul: i32) -> i32 {
+    let k: u8 = smt::tok_at(c, op);
+    if mul == 0 && k == lex::kind_minus() { emit_str(out, "(- "); }
+    else if mul == 0 { emit_str(out, "(+ "); }
+    else if k == lex::kind_slash() { emit_str(out, "(div "); }
+    else if k == lex::kind_percent() { emit_str(out, "(mod "); }
+    else { emit_str(out, "(* "); }
+    if emit_env_expr(c, out, a, op, names, post) == 0 { return 0; }
+    emit_str(out, " ");
+    if emit_env_expr(c, out, op + 1, b, names, post) == 0 { return 0; }
+    emit_str(out, ")");
+    1
+}
+
+fn emit_env_atom(c: &Cc, out: &mut Buf, a: usize, b: usize, names: &Buf, post: &Buf) -> i32 {
+    if smt::tok_at(c, a) == lex::kind_lparen() && smt::tok_at(c, b - 1) == lex::kind_rparen() {
+        return emit_env_expr(c, out, a + 1, b - 1, names, post);
+    }
+    if smt::tok_at(c, a) == lex::kind_bang() {
+        emit_str(out, "(not ");
+        if emit_env_expr(c, out, a + 1, b, names, post) == 0 { return 0; }
+        emit_str(out, ")");
+        return 1;
+    }
+    if b != a + 1 { return 0; }
+    if smt::tok_at(c, a) == lex::kind_int() {
+        emit_str(out, smt::tok_text(c, a));
+        return 1;
+    }
+    if smt::tok_at(c, a) == lex::kind_true() { emit_str(out, "true"); return 1; }
+    if smt::tok_at(c, a) == lex::kind_false() { emit_str(out, "false"); return 1; }
+    if smt::tok_at(c, a) == lex::kind_ident() {
+        emit_env_name(c, out, names, post, a);
+        return 1;
+    }
+    0
+}
+
+fn annot_smt(c: &Cc, param_a: usize, param_b: usize, req_a: usize, req_b: usize, ens_a: usize, ens_b: usize, body_a: usize, body_b: usize) -> str {
+    if annot_ok(c, body_a, body_b) == 0 { return ""; }
+    let mut q: Buf = buf_new();
+    if smt::range_has_muldiv(c, req_a, req_b) || smt::range_has_muldiv(c, ens_a, ens_b) || smt::range_has_muldiv(c, body_a, body_b) {
+        emit_str(&mut q, "(set-logic ALL)");
+    } else {
+        emit_str(&mut q, "(set-logic QF_LIA)");
+    }
+    emit_nl(&mut q);
+    smt::declare_params(c, &mut q, param_a, param_b);
+    emit_str(&mut q, "(declare-const result Int)");
+    emit_nl(&mut q);
+    if emit_annot_body(c, &mut q, req_a, req_b, ens_a, ens_b, body_a, body_b) == 0 { return ""; }
+    emit_str(&mut q, "(check-sat)");
+    emit_nl(&mut q);
+    buf_str(&q)
+}
+
+fn emit_annot_body(c: &Cc, q: &mut Buf, req_a: usize, req_b: usize, ens_a: usize, ens_b: usize, body_a: usize, body_b: usize) -> i32 {
+    let mut names: Buf = buf_new();
+    let mut init_a: Buf = buf_new();
+    let mut init_b: Buf = buf_new();
+    let mut i: usize = body_a;
+    while i < body_b && smt::tok_at(c, i) == lex::kind_let() {
+        i = i + 1;
+        if i < body_b && smt::tok_at(c, i) == lex::kind_mut() { i = i + 1; }
+        push_u32(&mut names, i);
+        emit_str(q, "(declare-const ");
+        emit_str(q, smt::tok_text(c, i));
+        emit_str(q, " Int)");
+        emit_nl(q);
+        emit_str(q, "(declare-const ");
+        emit_str(q, smt::tok_text(c, i));
+        emit_str(q, "_1 Int)");
+        emit_nl(q);
+        i = i + 3;
+        let ia: usize = i + 1;
+        i = ia;
+        let ib: usize = smt::bound_end(c, i, body_b, lex::kind_semi(), lex::kind_semi());
+        push_u32(&mut init_a, ia);
+        push_u32(&mut init_b, ib);
+        i = ib + 1;
+    }
+    let wh: usize = i;
+    let cond_a: usize = wh + 1;
+    let inv_kw: usize = smt::bound_end(c, cond_a, body_b, lex::kind_invariant(), lex::kind_invariant());
+    let inv_open: usize = inv_kw + 1;
+    let inv_close: usize = brace_close(c, inv_open, body_b);
+    let loop_open: usize = inv_close + 1;
+    let loop_close: usize = brace_close(c, loop_open, body_b);
+    let ret_i: usize = loop_close + 1;
+    let mut post: Buf = buf_new();
+    let nlets: usize = buf_len(&names) / 4;
+    let mut z: usize = 0;
+    while z < nlets {
+        buf_push(&mut post, 0);
+        z = z + 1;
+    }
+    emit_str(q, "(assert (not (and ");
+    if emit_init_goal(c, q, req_a, req_b, inv_open + 1, inv_close, &names, &post, &init_a, &init_b) == 0 { return 0; }
+    emit_str(q, " ");
+    if emit_keep_goal(c, q, cond_a, inv_kw, inv_open + 1, inv_close, loop_open + 1, loop_close, &names, &post) == 0 { return 0; }
+    emit_str(q, " ");
+    let mut exit_post: Buf = buf_new();
+    let mut e: usize = 0;
+    while e < nlets {
+        buf_push(&mut exit_post, 0);
+        e = e + 1;
+    }
+    if emit_exit_goal(c, q, cond_a, inv_kw, inv_open + 1, inv_close, ens_a, ens_b, ret_i, &names, &exit_post) == 0 { return 0; }
+    emit_str(q, ")))");
+    emit_nl(q);
+    1
+}
+
+fn emit_init_goal(c: &Cc, q: &mut Buf, req_a: usize, req_b: usize, inv_a: usize, inv_b: usize, names: &Buf, post: &Buf, init_a: &Buf, init_b: &Buf) -> i32 {
+    emit_str(q, "(=> (and true");
+    if req_b > req_a {
+        emit_str(q, " ");
+        if smt::emit_smt_expr(c, q, req_a, req_b) == 0 { return 0; }
+    }
+    let n: usize = buf_len(names) / 4;
+    let mut i: usize = 0;
+    while i < n {
+        emit_str(q, " (= ");
+        emit_str(q, smt::tok_text(c, read_u32(names, i)));
+        emit_str(q, " ");
+        if smt::emit_smt_expr(c, q, read_u32(init_a, i), read_u32(init_b, i)) == 0 { return 0; }
+        emit_str(q, ")");
+        i = i + 1;
+    }
+    emit_str(q, ") ");
+    if emit_env_expr(c, q, inv_a, inv_b, names, post) == 0 { return 0; }
+    emit_str(q, ")");
+    1
+}
+
+fn rhs_uses_assigned(c: &Cc, a: usize, b: usize, assigned: &Buf) -> bool {
+    let mut i: usize = a;
+    while i < b {
+        if smt::tok_at(c, i) == lex::kind_ident() {
+            let n: usize = buf_len(assigned) / 4;
+            let mut k: usize = 0;
+            while k < n {
+                if smt::str_eq_lit(smt::tok_text(c, read_u32(assigned, k)), smt::tok_text(c, i)) {
+                    return true;
+                }
+                k = k + 1;
+            }
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn emit_keep_goal(c: &Cc, q: &mut Buf, cond_a: usize, cond_b: usize, inv_a: usize, inv_b: usize, stmt_a: usize, stmt_b: usize, names: &Buf, post: &Buf) -> i32 {
+    emit_str(q, "(=> (and ");
+    if emit_env_expr(c, q, inv_a, inv_b, names, post) == 0 { return 0; }
+    emit_str(q, " ");
+    if emit_env_expr(c, q, cond_a, cond_b, names, post) == 0 { return 0; }
+    let mut assigned: Buf = buf_new();
+    let mut i: usize = stmt_a;
+    while i < stmt_b {
+        if smt::tok_at(c, i) != lex::kind_ident() { return 0; }
+        let name_i: usize = i;
+        i = i + 1;
+        if i >= stmt_b || smt::tok_at(c, i) != lex::kind_eq() { return 0; }
+        i = i + 1;
+        let rhs_b: usize = smt::bound_end(c, i, stmt_b, lex::kind_semi(), lex::kind_semi());
+        if rhs_b >= stmt_b || rhs_b == i { return 0; }
+        if rhs_uses_assigned(c, i, rhs_b, &assigned) { return 0; }
+        emit_str(q, " (= ");
+        emit_str(q, smt::tok_text(c, name_i));
+        emit_str(q, "_1 ");
+        if emit_env_expr(c, q, i, rhs_b, names, post) == 0 { return 0; }
+        emit_str(q, ")");
+        if env_find(c, names, smt::tok_text(c, name_i)) < 0 { return 0; }
+        push_u32(&mut assigned, name_i);
+        i = rhs_b + 1;
+    }
+    let mut after: Buf = buf_new();
+    let n: usize = buf_len(names) / 4;
+    let mut k: usize = 0;
+    while k < n {
+        let mut flag: u8 = 0;
+        let mut a: usize = 0;
+        let an: usize = buf_len(&assigned) / 4;
+        while a < an {
+            if smt::str_eq_lit(smt::tok_text(c, read_u32(names, k)), smt::tok_text(c, read_u32(&assigned, a))) { flag = 1; }
+            a = a + 1;
+        }
+        buf_push(&mut after, flag);
+        k = k + 1;
+    }
+    emit_str(q, ") ");
+    if emit_env_expr(c, q, inv_a, inv_b, names, &after) == 0 { return 0; }
+    emit_str(q, ")");
+    1
+}
+
+fn emit_exit_goal(c: &Cc, q: &mut Buf, cond_a: usize, cond_b: usize, inv_a: usize, inv_b: usize, ens_a: usize, ens_b: usize, ret_i: usize, names: &Buf, post: &Buf) -> i32 {
+    emit_str(q, "(=> (and ");
+    if emit_env_expr(c, q, inv_a, inv_b, names, post) == 0 { return 0; }
+    emit_str(q, " (not ");
+    if emit_env_expr(c, q, cond_a, cond_b, names, post) == 0 { return 0; }
+    emit_str(q, ") (= result ");
+    emit_env_name(c, q, names, post, ret_i);
+    emit_str(q, ")) ");
+    if smt::emit_smt_expr(c, q, ens_a, ens_b) == 0 { return 0; }
+    emit_str(q, ")");
     1
 }

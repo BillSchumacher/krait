@@ -439,6 +439,68 @@ def test_smt_counted_for_contracts(tmp: pathlib.Path) -> None:
         raise AssertionError(f"expected K0320 for a non-unit for step, got: {stepped.stderr}")
 
 
+def test_smt_annotated_while_contracts(tmp: pathlib.Path) -> None:
+    annotated = write_file(
+        tmp / "loop_inv.kr",
+        "fn sum() -> i32\n"
+        "    ensures { result == 10 }\n"
+        "{\n"
+        "    let mut s: i32 = 0;\n"
+        "    let mut i: i32 = 0;\n"
+        "    while i < 10\n"
+        "        invariant { s == i && i >= 0 && i <= 10 }\n"
+        "    {\n"
+        "        s = s + 1;\n"
+        "        i = i + 1;\n"
+        "    }\n"
+        "    s\n"
+        "}\n"
+        "fn main() -> i32 { sum() }\n",
+    )
+    assert_ok(run_krait("check", annotated), "annotated while")
+    assert_ok(run_krait("check", annotated, "--solver", "cvc5"), "annotated while cvc5")
+
+    missing = write_file(
+        tmp / "loop_inv_missing.kr",
+        "fn sum() -> i32\n"
+        "    ensures { result == 10 }\n"
+        "{\n"
+        "    let mut s: i32 = 0;\n"
+        "    let mut i: i32 = 0;\n"
+        "    while i < 10 {\n"
+        "        s = s + 1;\n"
+        "        i = i + 1;\n"
+        "    }\n"
+        "    s\n"
+        "}\n"
+        "fn main() -> i32 { sum() }\n",
+    )
+    absent = run_krait("check", missing)
+    if absent.returncode == 0 or "K0320" not in absent.stderr:
+        raise AssertionError(f"expected K0320 without an invariant, got: {absent.stderr}")
+
+    bad = write_file(
+        tmp / "loop_inv_bad.kr",
+        "fn sum() -> i32\n"
+        "    ensures { result == 10 }\n"
+        "{\n"
+        "    let mut s: i32 = 0;\n"
+        "    let mut i: i32 = 0;\n"
+        "    while i < 10\n"
+        "        invariant { s == 0 && i >= 0 && i <= 10 }\n"
+        "    {\n"
+        "        s = s + 1;\n"
+        "        i = i + 1;\n"
+        "    }\n"
+        "    s\n"
+        "}\n"
+        "fn main() -> i32 { sum() }\n",
+    )
+    rejected = run_krait("check", bad)
+    if rejected.returncode == 0 or "K0320" not in rejected.stderr:
+        raise AssertionError(f"expected K0320 for a false invariant, got: {rejected.stderr}")
+
+
 def test_fnattrs_total_rtchk_specialize_grad(tmp: pathlib.Path) -> None:
     # #[total] rejects host IO/exec with K0305.
     bad_total = write_file(
