@@ -44,6 +44,23 @@ fn ty_never() -> Ty { Ty { kind: 28, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 
 fn ty_mapped(sealed: u8) -> Ty { Ty { kind: 29, is_ref: 0, is_mut: 0, sid: sealed, elem: 0, cg: 0 } }
 fn ty_future() -> Ty { Ty { kind: 30, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
 fn ty_pinned() -> Ty { Ty { kind: 31, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
+fn ty_future_of(ret: u8) -> Ty { Ty { kind: 30, is_ref: 0, is_mut: 0, sid: 0, elem: ret, cg: 0 } }
+fn ty_pinned_of(ret: u8) -> Ty { Ty { kind: 31, is_ref: 0, is_mut: 0, sid: 0, elem: ret, cg: 0 } }
+fn async_ret_ok(ret: Ty) -> bool {
+    if ret.is_ref != 0 { return false; }
+    ret.kind == 1 || ret.kind == 2 || ret.kind == 3
+}
+fn async_result_ty(elem: u8) -> Ty {
+    if elem == 2 { return ty_bool(); }
+    if elem == 3 { return ty_usize(); }
+    ty_i32()
+}
+fn adopt_async_ret(annot: Ty, init: Ty) -> Ty {
+    if annot.kind != 30 && annot.kind != 31 { return annot; }
+    if annot.kind != init.kind || annot.is_ref != init.is_ref { return annot; }
+    if annot.elem == 0 && init.elem != 0 { return init; }
+    annot
+}
 
 fn elem_kind(elem: u8) -> u8 {
     if elem == 0 { return 1; }
@@ -129,6 +146,9 @@ fn ty_signed(kind: u8) -> bool {
 
 fn ty_compat(a: Ty, b: Ty) -> bool {
     if ty_eq(a, b) { return true; }
+    if (a.kind == 30 && b.kind == 30) || (a.kind == 31 && b.kind == 31) {
+        if a.is_ref == b.is_ref { return true; }
+    }
     if ty_int(a) && ty_int(b) { return true; }
     if a.kind == 12 && b.kind == 12 && a.is_ref == b.is_ref && a.elem == b.elem {
         return true;
