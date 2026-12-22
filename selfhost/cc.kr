@@ -331,14 +331,14 @@ fn scan_fn(c: &mut Cc) {
 
 fn check_async_sig(c: &mut Cc, poff: usize, arity: u8, ret: Ty) {
     if tab::async_ret_ok(ret) == false || arity > 4 {
-        diag::mark_now(c, "K0201", "async fn needs integer, bool, float, enum, unit, str, or Buf parameters and an integer, bool, float, enum, unit, str, or Buf result");
+        diag::mark_now(c, "K0201", "async fn needs integer, bool, float, enum, unit, raw pointer, str, or Buf parameters and an integer, bool, float, enum, unit, raw pointer, str, or Buf result");
         return;
     }
     let mut k: u8 = 0;
     while k < arity {
         let pty: Ty = get_ty(&c.tab.fn_ptys, poff + k as usize);
         if tab::async_ret_ok(pty) == false {
-            diag::mark_now(c, "K0201", "async fn needs integer, bool, float, enum, unit, str, or Buf parameters and an integer, bool, float, enum, unit, str, or Buf result");
+            diag::mark_now(c, "K0201", "async fn needs integer, bool, float, enum, unit, raw pointer, str, or Buf parameters and an integer, bool, float, enum, unit, raw pointer, str, or Buf result");
             return;
         }
         k = k + 1;

@@ -386,7 +386,7 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
 fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str) -> Ty {
     let ret: Ty = get_ty(&c.tab.fn_ret, fid);
     if tab::async_ret_ok(ret) == false || argc > 4 || async_params_ok(c, fid, argc) == 0 {
-        diag::mark_now(c, "K0201", "async fn needs integer, bool, float, enum, unit, str, or Buf parameters and an integer, bool, float, enum, unit, str, or Buf result");
+        diag::mark_now(c, "K0201", "async fn needs integer, bool, float, enum, unit, raw pointer, str, or Buf parameters and an integer, bool, float, enum, unit, raw pointer, str, or Buf result");
         return ty_err();
     }
     c.out = buf_new();
@@ -414,8 +414,9 @@ fn finish_builtin(c: &mut Cc, callee_name: usize, argc: u8, last_at: Ty) -> Ty {
         if argc != 1 || last_at.kind != 31 || last_at.is_ref != 0 {
             diag::mark_now(c, "K0201", "block_on needs a PinnedFuture");
         }
-        wrap_block_on_result(c, last_at.elem);
-        return tab::async_result_ty(last_at);
+        let got: Ty = tab::async_result_ty(last_at);
+        wrap_block_on_result(c, got);
+        return got;
     }
     if tab::name_eq_lit(&c.tab, callee_name, "pin") {
         if argc != 1 || last_at.kind != 30 || last_at.is_ref != 0 {
@@ -426,28 +427,35 @@ fn finish_builtin(c: &mut Cc, callee_name: usize, argc: u8, last_at: Ty) -> Ty {
     builtin_ret(&c.tab, callee_name)
 }
 fn emit_async_capture(cap: &mut Buf, pty: Ty, arg_piece: str) {
-    if tab::async_f32(pty.kind) { emit_str(cap, "krait_f32_bits("); }
-    else if tab::async_f64(pty.kind) { emit_str(cap, "krait_f64_bits("); }
-    else if tab::async_unit(pty.kind) { emit_str(cap, "(unsigned long)(("); }
+    if pty.is_ref == 0 && tab::async_f32(pty.kind) { emit_str(cap, "krait_f32_bits("); }
+    else if pty.is_ref == 0 && tab::async_f64(pty.kind) { emit_str(cap, "krait_f64_bits("); }
+    else if pty.is_ref == 0 && tab::async_unit(pty.kind) { emit_str(cap, "(unsigned long)(("); }
     else { emit_str(cap, "(unsigned long)("); }
     emit_str(cap, arg_piece);
-    if tab::async_unit(pty.kind) { emit_str(cap, "), 0)"); }
+    if pty.is_ref == 0 && tab::async_unit(pty.kind) { emit_str(cap, "), 0)"); }
     else { emit_str(cap, ")"); }
 }
-fn wrap_block_on_result(c: &mut Cc, elem: u8) {
-    if elem == 3 { return; }
+fn wrap_block_on_result(c: &mut Cc, got: Ty) {
+    if got.is_ref == 0 && got.kind == 3 { return; }
     let call: str = buf_str(&c.out);
     c.out = buf_new();
-    if tab::async_f32(elem) { emit_str(&mut c.out, "krait_f32_from("); }
-    else if tab::async_f64(elem) { emit_str(&mut c.out, "krait_f64_from("); }
+    if got.is_ref == 2 {
+        emit_str(&mut c.out, "(");
+        emit_ty(c, got);
+        emit_str(&mut c.out, ")");
+        emit_str(&mut c.out, call);
+        return;
+    }
+    if tab::async_f32(got.kind) { emit_str(&mut c.out, "krait_f32_from("); }
+    else if tab::async_f64(got.kind) { emit_str(&mut c.out, "krait_f64_from("); }
     else {
         emit_str(&mut c.out, "(");
-        if tab::async_ptr(elem) { emit_str(&mut c.out, "void*"); }
-        else { emit_scalar_c(c, tab::elem_kind(elem)); }
+        if tab::async_ptr(got.kind) { emit_str(&mut c.out, "void*"); }
+        else { emit_scalar_c(c, tab::elem_kind(got.kind)); }
         emit_str(&mut c.out, ")");
     }
     emit_str(&mut c.out, call);
-    if tab::async_f32(elem) || tab::async_f64(elem) { emit_str(&mut c.out, ")"); }
+    if tab::async_f32(got.kind) || tab::async_f64(got.kind) { emit_str(&mut c.out, ")"); }
 }
 fn async_params_ok(c: &Cc, fid: usize, argc: u8) -> i32 {
     let off: usize = read_u32(&c.tab.fn_poff, fid);

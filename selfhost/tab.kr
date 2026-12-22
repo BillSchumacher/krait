@@ -44,9 +44,17 @@ fn ty_never() -> Ty { Ty { kind: 28, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 
 fn ty_mapped(sealed: u8) -> Ty { Ty { kind: 29, is_ref: 0, is_mut: 0, sid: sealed, elem: 0, cg: 0 } }
 fn ty_future() -> Ty { Ty { kind: 30, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
 fn ty_pinned() -> Ty { Ty { kind: 31, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
-fn ty_future_of(ret: Ty) -> Ty { Ty { kind: 30, is_ref: 0, is_mut: 0, sid: ret.sid, elem: ret.kind, cg: 0 } }
-fn ty_pinned_of(fut: Ty) -> Ty { Ty { kind: 31, is_ref: 0, is_mut: 0, sid: fut.sid, elem: fut.elem, cg: 0 } }
+fn ty_future_of(ret: Ty) -> Ty { Ty { kind: 30, is_ref: 0, is_mut: ret.is_mut, sid: ret.sid, elem: ret.kind, cg: ret.is_ref } }
+fn ty_pinned_of(fut: Ty) -> Ty { Ty { kind: 31, is_ref: 0, is_mut: fut.is_mut, sid: fut.sid, elem: fut.elem, cg: fut.cg } }
+fn async_pointee_ok(ret: Ty) -> bool {
+    let p: Ty = ty_deref(ret);
+    if ty_int(p) { return true; }
+    if floaty(p) { return true; }
+    p.kind == 2 || p.kind == 5 || p.kind == 6 || p.kind == 7 || p.kind == 8 || p.kind == 13
+}
 fn async_ret_ok(ret: Ty) -> bool {
+    if ret.is_ref == 1 { return false; }
+    if ret.is_ref == 2 { return async_pointee_ok(ret); }
     if ret.is_ref != 0 { return false; }
     if ty_int(ret) { return true; }
     if floaty(ret) { return true; }
@@ -65,6 +73,9 @@ fn async_f64(kind: u8) -> bool {
     kind == 14
 }
 fn async_result_ty(fut: Ty) -> Ty {
+    if fut.cg == 2 {
+        return Ty { kind: fut.elem, is_ref: 2, is_mut: fut.is_mut, sid: fut.sid, elem: 0, cg: 0 };
+    }
     if fut.elem == 13 { return ty_enum(fut.sid); }
     let got: Ty = ty_elem(fut.elem);
     if async_ret_ok(got) { return got; }
@@ -75,6 +86,7 @@ fn adopt_async_ret(annot: Ty, init: Ty) -> Ty {
     if annot.kind != init.kind || annot.is_ref != init.is_ref { return annot; }
     if annot.elem == 0 && init.elem != 0 { return init; }
     if annot.sid == 0 && init.sid != 0 && annot.elem == init.elem { return init; }
+    if annot.cg == 0 && init.cg != 0 && annot.elem == init.elem { return init; }
     annot
 }
 

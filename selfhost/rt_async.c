@@ -1,4 +1,4 @@
-/* Deferred async calls, captured integer, bool, float, enum, unit, str, and Buf arguments, pinning, and block_on.
+/* Deferred async calls, captured integer, bool, float, enum, unit, raw pointer, str, and Buf arguments, pinning, and block_on.
  * License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
  */
 
