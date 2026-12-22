@@ -1,4 +1,4 @@
-/* Deferred async calls, captured scalar arguments, pinning, and block_on.
+/* Deferred async calls, captured scalar and str arguments, pinning, and block_on.
  * License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
  */
 static unsigned long (*krait_fut_thunk)(void);
