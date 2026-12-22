@@ -62,7 +62,7 @@ KRAIT_BIN=./krait ./scripts/selfcompile.sh
 
 `./scripts/verify-selfhost-bootstrap.sh` does the same after it finds or builds `krait`. `scripts/selfcompile.sh` passes `build`, `--static`, `--emit-c`, and `-o` to the self-hosted driver. The script does not invoke the linker itself, and it does not pass `--runtime`.
 
-CI's `selfhost` job does not install Rust. `scripts/ci-bootstrap.sh` downloads `krait-selfhost-0.1.3-linux-amd64.tar.gz` from the `v0.1.3` release, checks it against that release's `SHA256SUMS`, and runs bootstrap verification and `scripts/release.sh` with `KRAIT_SELFHOST_RELEASE=1`.
+CI's `selfhost` job does not install Rust. `scripts/ci-bootstrap.sh` downloads `krait-selfhost-0.1.4-linux-amd64.tar.gz` from the `v0.1.4` release, checks it against that release's `SHA256SUMS`, and runs bootstrap verification and `scripts/release.sh` with `KRAIT_SELFHOST_RELEASE=1`.
 
 Override the pin with `KRAIT_BOOTSTRAP_TAG` when a newer release should become the bootstrap compiler. The `test` job still builds `crates/`.
 
