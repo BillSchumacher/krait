@@ -353,3 +353,83 @@ def test_pkg_writes_workspace_version(tmp: pathlib.Path) -> None:
         raise AssertionError(lock)
     if f'compiler = "{version}"' not in lock:
         raise AssertionError(lock)
+
+
+def _pkg(tmp: pathlib.Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [KRAIT, "pkg"],
+        cwd=tmp,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def test_pkg_resolves_path_dependencies(tmp: pathlib.Path) -> None:
+    core = tmp / "deps" / "core"
+    util = tmp / "deps" / "util"
+    core.mkdir(parents=True)
+    util.mkdir(parents=True)
+    (core / "krait.toml").write_text('name = "core"\nversion = "0.3.0"\n', encoding="utf-8")
+    (util / "krait.toml").write_text(
+        'name = "util"\nversion = "0.2.0"\n\n[dependencies]\ncore = "../core"\n',
+        encoding="utf-8",
+    )
+    (tmp / "krait.toml").write_text(
+        'name = "app"\nversion = "1.0.0"\n\n[dependencies]\nutil = "deps/util"\ncore = "deps/core"\n',
+        encoding="utf-8",
+    )
+    proc = _pkg(tmp)
+    assert_ok(proc, "pkg deps")
+    lock = (tmp / "krait.lock").read_text(encoding="utf-8")
+    for needle in (
+        'name = "app"',
+        'package = "util"',
+        'package_version = "0.2.0"',
+        'package_path = "deps/util"',
+        'package = "core"',
+        'package_version = "0.3.0"',
+        'package_path = "deps/util/../core"',
+    ):
+        if needle not in lock:
+            raise AssertionError(lock)
+    if lock.count('package = "core"') != 1:
+        raise AssertionError(lock)
+
+    (util / "krait.toml").write_text(
+        'name = "util"\nversion = "0.2.0"\n\n[dependencies]\napp = "../.."\n',
+        encoding="utf-8",
+    )
+    cycle = _pkg(tmp)
+    if cycle.returncode == 0 or "dependency cycle" not in cycle.stderr:
+        raise AssertionError(cycle.stderr)
+
+    other = tmp / "deps" / "other"
+    core2 = tmp / "deps" / "core2"
+    other.mkdir(parents=True)
+    core2.mkdir(parents=True)
+    (core / "krait.toml").write_text('name = "core"\nversion = "0.3.0"\n', encoding="utf-8")
+    (core2 / "krait.toml").write_text('name = "core"\nversion = "0.4.0"\n', encoding="utf-8")
+    (util / "krait.toml").write_text(
+        'name = "util"\nversion = "0.2.0"\n\n[dependencies]\ncore = "../core"\n',
+        encoding="utf-8",
+    )
+    (other / "krait.toml").write_text(
+        'name = "other"\nversion = "0.1.0"\n\n[dependencies]\ncore = "../core2"\n',
+        encoding="utf-8",
+    )
+    (tmp / "krait.toml").write_text(
+        'name = "app"\nversion = "1.0.0"\n\n[dependencies]\nutil = "deps/util"\nother = "deps/other"\n',
+        encoding="utf-8",
+    )
+    conflict = _pkg(tmp)
+    if conflict.returncode == 0 or "dependency version conflict" not in conflict.stderr:
+        raise AssertionError(conflict.stderr)
+
+    (tmp / "krait.toml").write_text(
+        'name = "app"\nversion = "1.0.0"\n\n[dependencies]\nmissing = "deps/missing"\n',
+        encoding="utf-8",
+    )
+    missing = _pkg(tmp)
+    if missing.returncode == 0 or "cannot resolve dependencies" not in missing.stderr:
+        raise AssertionError(missing.stderr)
