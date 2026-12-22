@@ -10,7 +10,7 @@ Several items from the post-retirement list exist only in a reduced form. Those 
 
 1. **Counted-loop bounds.** Done. A proved `while` comparison restores the condition bound for the body, so `step = step + 1` inside `while step < 40` discharges, including `examples/tiny_transformer.kr`.
 2. **JSON diagnostics.** Done. `krait check --json` names the obligation, classifies bounds, overflow, division, and contract goals, and gives a counterexample for a constant index outside the array length. Assumptions are still empty.
-3. **SMT beyond integer contracts.** In progress: contract goals may use `*`, `/`, `%`, a bounded `forall`, array indexing, and `f32`/`f64` floating-point comparisons. Linear goals stay in QF_LIA. Bit-vectors, loop invariants, and a per-function proof cache are still open. `krait prove --deep` currently runs that same Tier 1 check.
+3. **SMT beyond integer contracts.** In progress: contract goals may use `*`, `/`, `%`, a bounded `forall`, array indexing, `f32`/`f64` floating-point comparisons, and a counted `while` that increments by one. Linear goals stay in QF_LIA. Bit-vectors, annotated loop invariants, and a per-function proof cache are still open. `krait prove --deep` currently runs that same Tier 1 check.
 4. **Tooling stubs.** `krait pkg` writes a fixed `krait.lock`. `krait lsp` returns one initialize response. The package manager and the language server with inline goal status are still planned.
 5. **Mapped files.** `map_open`, `map_len`, and `map_try_u8` read a mapping and return `-1` on a fault or an out-of-range index. `MappedSlice`, sealed mappings, `mlock`, `madvise`, and `O_DIRECT` are still open.
 6. **Async.** `async fn` compiles and runs as an ordinary function. Futures and pinning are still open.
@@ -21,4 +21,4 @@ Several items from the post-retirement list exist only in a reduced form. Those 
 
 ## Current slice
 
-Counted-loop bounds and JSON diagnostics are done. The current slice is SMT beyond integer contracts. Multiply, divide, remainder, a bounded `forall`, and array indexing are encoded. This increment encodes `f32` and `f64` floating-point goals. Later slices stay listed here until they land.
+Counted-loop bounds and JSON diagnostics are done. The current slice is SMT beyond integer contracts. Multiply, divide, remainder, a bounded `forall`, array indexing, and `f32`/`f64` floating-point goals are encoded. This increment encodes a counted `while` loop so an `ensures` clause can use the value left by that loop. Later slices stay listed here until they land.

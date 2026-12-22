@@ -304,6 +304,73 @@ def test_smt_float_contracts(tmp: pathlib.Path) -> None:
         raise AssertionError(f"expected K0320 for a weak float requires, got: {rejected.stderr}")
 
 
+def test_smt_counted_while_contracts(tmp: pathlib.Path) -> None:
+    counted = write_file(
+        tmp / "loop_count.kr",
+        "fn count() -> i32\n"
+        "    ensures { result == 10 }\n"
+        "{\n"
+        "    let mut i: i32 = 0;\n"
+        "    while i < 10 {\n"
+        "        i = i + 1;\n"
+        "    }\n"
+        "    i\n"
+        "}\n"
+        "fn main() -> i32 { count() }\n",
+    )
+    assert_ok(run_krait("check", counted), "counted while")
+    assert_ok(run_krait("check", counted, "--solver", "cvc5"), "counted while cvc5")
+
+    skipped = write_file(
+        tmp / "loop_skip.kr",
+        "fn count() -> i32\n"
+        "    ensures { result == 10 }\n"
+        "{\n"
+        "    let mut i: i32 = 10;\n"
+        "    while i < 10 {\n"
+        "        i = i + 1;\n"
+        "    }\n"
+        "    i\n"
+        "}\n"
+        "fn main() -> i32 { count() }\n",
+    )
+    assert_ok(run_krait("check", skipped), "counted while skipped")
+
+    bad = write_file(
+        tmp / "loop_bad.kr",
+        "fn count() -> i32\n"
+        "    ensures { result == 9 }\n"
+        "{\n"
+        "    let mut i: i32 = 0;\n"
+        "    while i < 10 {\n"
+        "        i = i + 1;\n"
+        "    }\n"
+        "    i\n"
+        "}\n"
+        "fn main() -> i32 { count() }\n",
+    )
+    rejected = run_krait("check", bad)
+    if rejected.returncode == 0 or "K0320" not in rejected.stderr:
+        raise AssertionError(f"expected K0320 for a false loop ensures, got: {rejected.stderr}")
+
+    step = write_file(
+        tmp / "loop_step.kr",
+        "fn count() -> i32\n"
+        "    ensures { result == 10 }\n"
+        "{\n"
+        "    let mut i: i32 = 0;\n"
+        "    while i < 10 {\n"
+        "        i = i + 2;\n"
+        "    }\n"
+        "    i\n"
+        "}\n"
+        "fn main() -> i32 { count() }\n",
+    )
+    stepped = run_krait("check", step)
+    if stepped.returncode == 0 or "K0320" not in stepped.stderr:
+        raise AssertionError(f"expected K0320 for a non-unit loop step, got: {stepped.stderr}")
+
+
 def test_fnattrs_total_rtchk_specialize_grad(tmp: pathlib.Path) -> None:
     # #[total] rejects host IO/exec with K0305.
     bad_total = write_file(
