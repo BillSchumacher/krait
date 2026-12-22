@@ -1,5 +1,6 @@
 // Compiler cursor and shared token helpers.
 mod lex;
+mod mono;
 mod tab;
 mod util;
 use lex::kind_eof;
@@ -664,7 +665,7 @@ fn array_len(c: &Cc, tok: usize) -> i32 {
 
 fn load_tokens(c: &mut Cc, path: str) {
     c.path = path;
-    c.src = read_file(path);
+    c.src = mono::specialize(read_file(path));
     let toks: lex::Tokens = lex::tokenize(c.src);
     c.kinds = toks.kinds;
     c.starts = toks.starts;

@@ -5,6 +5,7 @@
 // unary ops, calls, and block tail expressions.
 mod lex;
 mod link;
+mod mono;
 mod util;
 use lex::Tokens;
 use util::emit_byte;
@@ -1803,8 +1804,9 @@ fn emit_fn(c: &mut Ll) {
 }
 
 fn emit_module(src: str, target: str, out_ll: str) -> i32 {
-    let toks: Tokens = lex::tokenize(src);
-    let mut c: Ll = ll_new(src, toks);
+    let msrc: str = mono::specialize(src);
+    let toks: Tokens = lex::tokenize(msrc);
+    let mut c: Ll = ll_new(msrc, toks);
     let triple: str = if str_len(target) == 0 { "x86_64-unknown-linux-gnu" } else { link::canonical_target(target) };
     emit_str(&mut c.out, "; Generated directly by krait --emit-llvm-direct");
     emit_nl(&mut c.out);
