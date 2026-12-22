@@ -106,8 +106,22 @@ def test_cli_proved_and_unproved_safety(tmp: pathlib.Path) -> None:
 
     ovf = write_file(tmp / "ovf.kr", "fn main() -> i32 {\n    let x: i32 = 2000000000;\n    x + x\n}\n")
     assert_err_contains(run_krait("check", ovf), "K0302", label="ovf")
+    ovf_json = run_krait("check", ovf, "--json")
+    if ovf_json.returncode != 1:
+        raise AssertionError(ovf_json.stderr)
+    ovf_diag = next(d for d in json.loads(ovf_json.stdout) if d.get("code") == "K0302")
+    if ovf_diag.get("kind") != "overflow" or ovf_diag.get("status") != "unknown":
+        raise AssertionError(ovf_diag)
+    if "overflow" not in ovf_diag.get("obligation", ""):
+        raise AssertionError(ovf_diag)
     div = write_file(tmp / "div.kr", "fn main() -> i32 {\n    let n: i32 = 0;\n    1 / n\n}\n")
     assert_err_contains(run_krait("check", div), "K0303", label="div")
+    div_json = run_krait("check", div, "--json")
+    if div_json.returncode != 1:
+        raise AssertionError(div_json.stderr)
+    div_diag = next(d for d in json.loads(div_json.stdout) if d.get("code") == "K0303")
+    if div_diag.get("kind") != "division" or "0" not in div_diag.get("obligation", ""):
+        raise AssertionError(div_diag)
 
     at_proved = tmp / "at-proved.c"
     assert_ok(run_krait("build", "examples/at.kr", "--emit-c", str(at_proved)), "proved at")
