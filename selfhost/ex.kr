@@ -386,7 +386,7 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
 fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str) -> Ty {
     let ret: Ty = get_ty(&c.tab.fn_ret, fid);
     if tab::async_ret_ok(ret) == false || argc > 4 || async_params_ok(c, fid, argc) == 0 {
-        diag::mark_now(c, "K0201", "async fn needs integer, bool, float, enum, unit, raw pointer, struct, array, str, or Buf parameters and an integer, bool, float, enum, unit, raw pointer, struct, array, str, or Buf result");
+        diag::mark_now(c, "K0201", "async fn needs integer, bool, float, enum, unit, raw pointer, struct, array, SIMD, str, or Buf parameters and an integer, bool, float, enum, unit, raw pointer, struct, array, SIMD, str, or Buf result");
         return ty_err();
     }
     c.out = buf_new();

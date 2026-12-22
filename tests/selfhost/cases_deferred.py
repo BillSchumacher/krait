@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import pathlib
 import subprocess
+import sys
 
 from harness import (
     KRAIT,
@@ -413,7 +414,7 @@ def test_async_future_rejects_params_and_plain_block_on(tmp: pathlib.Path) -> No
     assert_err_contains(
         run_krait("check", params, "--unproved"),
         "K0201",
-        "async fn needs integer, bool, float, enum, unit, raw pointer, struct, array, str, or Buf parameters",
+        "async fn needs integer, bool, float, enum, unit, raw pointer, struct, array, SIMD, str, or Buf parameters",
     )
     plain = write_file(
         tmp / "async_plain.kr",
@@ -642,18 +643,110 @@ def test_async_future_bool_and_usize_results(tmp: pathlib.Path) -> None:
     assert_err_contains(
         run_krait("check", arr_ptr, "--unproved"),
         "K0201",
-        "async fn needs integer, bool, float, enum, unit, raw pointer, struct, array, str, or Buf parameters",
+        "async fn needs integer, bool, float, enum, unit, raw pointer, struct, array, SIMD, str, or Buf parameters",
     )
     bad = write_file(
-        tmp / "async_simd.kr",
-        "async fn name(v: Simd<i32, 4>) -> i32 { 0 }\n"
+        tmp / "async_tensor.kr",
+        "async fn name(t: Tensor<f32, [2]>) -> i32 { 0 }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(
         run_krait("check", bad, "--unproved"),
         "K0201",
-        "async fn needs integer, bool, float, enum, unit, raw pointer, struct, array, str, or Buf parameters",
+        "async fn needs integer, bool, float, enum, unit, raw pointer, struct, array, SIMD, str, or Buf parameters",
     )
+
+
+def simd_runtime_sources() -> tuple[str, str]:
+    runtime = "selfhost/rt_amd64.s"
+    if TARGET_ARGS[-1:] == ["darwin-arm64"]:
+        runtime = "selfhost/rt_darwin.c"
+    elif TARGET_ARGS[-1:] == ["linux-arm64"]:
+        runtime = "selfhost/rt_arm64.s"
+    stub = (
+        "typedef struct { int e[4]; } Kv_1_4;\n"
+        "Kv_1_4 seed_simd(void) {\n"
+        "    Kv_1_4 v;\n"
+        "    v.e[0] = 7;\n"
+        "    v.e[1] = 0;\n"
+        "    v.e[2] = 0;\n"
+        "    v.e[3] = 0;\n"
+        "    return v;\n"
+        "}\n"
+        "int simd_lane0(Kv_1_4 v) { return v.e[0]; }\n"
+    )
+    return runtime, stub
+
+
+def test_async_simd_params_and_results(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "async_simd.kr",
+        "extern \"C\" {\n"
+        "    fn seed_simd() -> Simd<i32, 4>\n"
+        "    fn simd_lane0(v: Simd<i32, 4>) -> i32\n"
+        "}\n"
+        "async fn echo(v: Simd<i32, 4>) -> Simd<i32, 4> { v }\n"
+        "async fn widen(v: Simd<i32, 4>) -> Simd<f32, 4> { v.cast::<f32>() }\n"
+        "fn main() -> i32 {\n"
+        "    let v: Simd<i32, 4> = seed_simd();\n"
+        "    let fut: Future = echo(v);\n"
+        "    let got: Simd<i32, 4> = block_on(pin(fut));\n"
+        "    let wide: Future = widen(got);\n"
+        "    let out: Simd<f32, 4> = block_on(pin(wide));\n"
+        "    let back: Simd<i32, 4> = out.cast::<i32>();\n"
+        "    if simd_lane0(back) == 7 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    c_path = tmp / "async_simd.c"
+    built = run_krait(
+        "build",
+        src,
+        "--unproved",
+        "--dynamic",
+        *TARGET_ARGS,
+        "--emit-c",
+        str(c_path),
+        "-o",
+        str(tmp / "async_simd-unused"),
+    )
+    if not c_path.is_file():
+        raise AssertionError(built.stderr or built.stdout or "missing emitted C")
+    runtime, stub = simd_runtime_sources()
+    stub_path = tmp / "simd_stub.c"
+    stub_path.write_text(stub, encoding="utf-8")
+    rt_path = pathlib.Path(str(c_path) + ".rt.c")
+    if not rt_path.is_file():
+        raise AssertionError("missing emitted runtime C")
+    bin_path = tmp / "async_simd-bin"
+    link_cmd = [
+        "clang",
+        str(c_path),
+        str(stub_path),
+        str(rt_path),
+        runtime,
+        "selfhost/rt_map.c",
+        "selfhost/rt_async.c",
+        "-lpthread",
+        "-lm",
+        "-o",
+        str(bin_path),
+    ]
+    if sys.platform.startswith("linux"):
+        link_cmd.insert(-2, "-ldl")
+    linked = subprocess.run(
+        link_cmd,
+        cwd=pathlib.Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if linked.returncode != 0:
+        raise AssertionError(linked.stderr or linked.stdout)
+    ran = subprocess.run([str(bin_path)], capture_output=True, text=True, check=False)
+    if ran.returncode != 0:
+        raise AssertionError(
+            f"async_simd exited {ran.returncode}\nstdout={ran.stdout}\nstderr={ran.stderr}"
+        )
 
 
 def test_async_array_params_and_results(tmp: pathlib.Path) -> None:
