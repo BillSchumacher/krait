@@ -8,7 +8,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-TAG="${KRAIT_BOOTSTRAP_TAG:-v0.1.6}"
+TAG="${KRAIT_BOOTSTRAP_TAG:-v0.1.7}"
 VERSION="${TAG#v}"
 TARGET="${KRAIT_TARGET:-linux-amd64}"
 ASSET="krait-selfhost-${VERSION}-${TARGET}.tar.gz"

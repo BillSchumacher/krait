@@ -679,10 +679,10 @@ All phases use strict TDD (a failing test before production code), clean archite
 - Enums and foreign calls: the self-hosted compiler accepts unit `enum` declarations, `Enum::Variant` literals, `match` arms with a variant or `_`, and `extern "C"` blocks. An extern function is emitted as a C prototype, and a call uses that symbol. `examples/gpu_dot.kr` checks.
 - Exit criteria: a Krait compiler written in Krait compiles itself, and that compiler can compile the same sources. Release does not ship until this loop works.
 - Bootstrap verification: `scripts/verify-selfhost-bootstrap.sh` runs stage0 → stage1 → stage2 → stage3. Stage 0 is `KRAIT_BIN` when that compiler is already built; otherwise the script builds the Rust host.
-  - CI passes the previous static self-hosted release (`v0.1.6`) via `scripts/ci-bootstrap.sh` and does not invoke cargo.
+  - CI passes the previous static self-hosted release (`v0.1.7`) via `scripts/ci-bootstrap.sh` and does not invoke cargo.
   - Each stage after stage 0 is linked by the self-hosted driver, not by the shell script.
   - The check requires that stage2 and stage3 emit identical C for `selfhost/krait.kr`, then runs stage3 on `examples/add.kr` and `examples/type_error.kr`.
-- Rust retirement: the parity checklist in `docs/RETIRING_RUST.md` is complete (12/12, with direct LLVM IR emission, monomorphized generics, and Tier 3 features explicitly deferred post-retirement). `crates/` can now be removed, using the previous static `krait` release binary (`v0.1.6`) as the bootstrap compiler.
+- Rust retirement: the parity checklist in `docs/RETIRING_RUST.md` is complete (12/12, with direct LLVM IR emission, monomorphized generics, and Tier 3 features explicitly deferred post-retirement). `crates/` can now be removed, using the previous static `krait` release binary (`v0.1.7`) as the bootstrap compiler.
 
 **Phase 3: autodiff, GPU and release optimization**
 
