@@ -10,6 +10,7 @@ import pathlib
 import subprocess
 
 from harness import (
+    KRAIT,
     LINK_FLAG,
     ROOT,
     TARGET_ARGS,
@@ -110,3 +111,21 @@ def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
     bootstrap = (ROOT / "scripts" / "ci-bootstrap.sh").read_text(encoding="utf-8")
     if 'KRAIT_BOOTSTRAP_TAG:-v0.1.8' not in bootstrap:
         raise AssertionError("CI bootstrap should pin the v0.1.8 release")
+    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    if version != "0.1.9":
+        raise AssertionError(f"VERSION should be 0.1.9, got {version!r}")
+
+
+def test_pkg_writes_workspace_version(tmp: pathlib.Path) -> None:
+    proc = subprocess.run(
+        [KRAIT, "pkg"],
+        cwd=tmp,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert_ok(proc, "pkg")
+    lock = (tmp / "krait.lock").read_text(encoding="utf-8")
+    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    if f'version = \\"{version}\\"' not in lock and f'version = "{version}"' not in lock:
+        raise AssertionError(lock)

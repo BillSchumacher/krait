@@ -617,7 +617,7 @@ fn mutate_path(path: str) -> str {
 
 fn cmd_pkg() -> i32 {
     let mut body: Buf = buf_new();
-    emit_str(&mut body, "name = \"krait-app\"\nversion = \"0.1.8\"\n");
+    emit_str(&mut body, "name = \"krait-app\"\nversion = \"0.1.9\"\n");
     if write_file("krait.lock", buf_str(&body)) != 0 { return 1; }
     print_line("wrote krait.lock");
     0
