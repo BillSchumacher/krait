@@ -576,6 +576,52 @@ def test_emit_llvm_direct_composites(tmp: pathlib.Path) -> None:
         raise AssertionError(f"direct LLVM IR binary exited {ran.returncode}\n{ir}")
 
 
+def test_emit_llvm_direct_simd_and_floats(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "vec.kr",
+        "fn widen(v: Simd<i32, 4>) -> Simd<f32, 4> { v.cast::<f32>() }\n"
+        "fn bf16_vec(w: Simd<bf16, 8>) -> Simd<bf16, 8> { w }\n"
+        "fn dev_ptr(a: &DeviceTensor<f32, [4], cuda>) -> i32 { 0 }\n"
+        "fn check_flt(x: f32) -> bool { x.is_finite() && !x.is_nan() }\n"
+        "fn main() -> i32 {\n"
+        "    let a: f32 = 1.5;\n"
+        "    let b: f64 = a.to::<f64>();\n"
+        "    if check_flt(a) && b > 1.0 { return 0; }\n"
+        "    1\n"
+        "}\n",
+    )
+    ll_path = tmp / "vec.ll"
+    bin_path = tmp / "vec-bin"
+    proc = run_krait(
+        "build", src, "--emit-llvm-direct", "--unproved", *TARGET_ARGS, "-o", str(ll_path)
+    )
+    assert_ok(proc, "emit-llvm-direct simd/floats")
+    ir = ll_path.read_text(encoding="utf-8")
+    for needle in [
+        "define <4 x float> @widen(<4 x i32> %p0)",
+        "sitofp <4 x i32>",
+        "to <4 x float>",
+        "define <8 x i16> @bf16_vec(<8 x i16> %p0)",
+        "define i32 @dev_ptr(ptr %p0)",
+        "fcmp uno float",
+        "fcmp oeq float",
+        "fpext float",
+    ]:
+        if needle not in ir:
+            raise AssertionError(f"missing {needle!r} in direct LLVM IR:\n{ir}")
+    cc = subprocess.run(
+        ["clang", "-x", "ir", str(ll_path), "-o", str(bin_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if cc.returncode != 0:
+        raise AssertionError(f"clang rejected direct LLVM IR:\n{cc.stderr}\n{ir}")
+    ran = subprocess.run([str(bin_path)], capture_output=True, text=True, check=False)
+    if ran.returncode != 0:
+        raise AssertionError(f"direct LLVM IR binary exited {ran.returncode}\n{ir}")
+
+
 TESTS = [
     (name, fn)
     for name, fn in list(globals().items())
