@@ -151,6 +151,8 @@ def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
     remaining = (ROOT / "docs" / "REMAINING.md").read_text(encoding="utf-8")
     if "JSON diagnostics" not in remaining:
         raise AssertionError("REMAINING.md should name JSON diagnostics")
+    if "SMT beyond integer contracts" not in remaining:
+        raise AssertionError("REMAINING.md should name SMT beyond integer contracts")
     bootstrap = (ROOT / "scripts" / "ci-bootstrap.sh").read_text(encoding="utf-8")
     if 'KRAIT_BOOTSTRAP_TAG:-v0.1.9' not in bootstrap:
         raise AssertionError("CI bootstrap should pin the v0.1.9 release")
