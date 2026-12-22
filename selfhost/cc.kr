@@ -245,6 +245,7 @@ fn scan_fn(c: &mut Cc) {
     }
     push_ty(&mut c.tab.fn_ret, ret);
     buf_push(&mut c.tab.fn_arity, arity);
+    buf_push(&mut c.tab.fn_extern, c.in_extern);
     buf_push(&mut c.tab.fn_gpu, c.in_gpu);
     c.in_gpu = 0;
     while peek(c) == lex::kind_requires() || peek(c) == lex::kind_ensures() {
@@ -262,6 +263,7 @@ fn scan_extern(c: &mut Cc) {
         bump(c);
     }
     expect(c, lex::kind_lbrace());
+    c.in_extern = 1;
     while peek(c) != lex::kind_rbrace() && peek(c) != lex::kind_eof() {
         if eat(c, lex::kind_fn()) {
             scan_fn(c);
@@ -269,6 +271,7 @@ fn scan_extern(c: &mut Cc) {
             bump(c);
         }
     }
+    c.in_extern = 0;
     expect(c, lex::kind_rbrace());
 }
 
