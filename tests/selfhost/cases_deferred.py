@@ -191,6 +191,31 @@ def test_async_map_and_locks(tmp: pathlib.Path) -> None:
     build_and_run(tmp, "locks", locks, extra=["--unproved"])
 
 
+def test_map_lock_advise_and_direct(tmp: pathlib.Path) -> None:
+    mapped = tmp / "mapped.bin"
+    mapped.write_bytes(b"hello-map")
+    src = write_file(
+        tmp / "map_ops.kr",
+        "fn main() -> i32 {\n"
+        f"    let s: str = \"{mapped}\";\n"
+        "    let m: usize = map_open(s);\n"
+        "    if m == 0 { return 1; }\n"
+        "    let locked: i32 = map_lock();\n"
+        "    if locked != 0 && locked != -1 { return 2; }\n"
+        "    let advised: i32 = map_advise(0);\n"
+        "    if advised != 0 && advised != -1 { return 3; }\n"
+        "    if map_advise(9) != -1 { return 4; }\n"
+        "    if locked == 0 && map_unlock() != 0 { return 5; }\n"
+        "    let got: str = read_direct(s);\n"
+        "    if str_len(got) != 9 { return 6; }\n"
+        "    if str_byte(got, 0) != 104 { return 7; }\n"
+        "    if str_len(read_direct(\"/tmp/krait-no-such-direct.bin\")) != 0 { return 8; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_and_run(tmp, "map_ops", src, extra=["--unproved"])
+
+
 def test_llvm_file_module(tmp: pathlib.Path) -> None:
     write_file(tmp / "outer.kr", "fn one() -> i32 { 1 }\n")
     main = write_file(
