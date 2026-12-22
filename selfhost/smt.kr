@@ -7,8 +7,12 @@
 // `forall i in lo..hi { body }` becomes
 // `(forall ((i Int)) (=> (and (>= i lo) (< i hi)) body))`.
 // An array parameter is `(Array Int Int)`, and `xs[i]` is `(select xs i)`.
+// An `f32` or `f64` parameter uses the SMT-LIB FloatingPoint sort. Comparisons
+// use `fp.gt` and friends, arithmetic uses `fp.add` with round-nearest-even,
+// and `x.is_finite()` is the absence of NaN and infinity.
 mod cx;
 mod lex;
+mod tab;
 mod util;
 use cx::Cc;
 use util::emit_str;
@@ -131,42 +135,62 @@ fn emit_smt_expr(c: &Cc, out: &mut Buf, a: usize, b: usize) -> i32 {
     }
     let cmp: usize = find_bin(c, a, b, 3);
     if cmp < b {
-        let k: u8 = tok_at(c, cmp);
-        if k == lex::kind_ge() { emit_str(out, "(>= "); }
-        else if k == lex::kind_le() { emit_str(out, "(<= "); }
-        else if k == lex::kind_gt() { emit_str(out, "(> "); }
-        else if k == lex::kind_lt() { emit_str(out, "(< "); }
-        else if k == lex::kind_eqeq() { emit_str(out, "(= "); }
-        else { emit_str(out, "(distinct "); }
-        if emit_smt_expr(c, out, a, cmp) == 0 { return 0; }
-        emit_str(out, " ");
-        if emit_smt_expr(c, out, cmp + 1, b) == 0 { return 0; }
-        emit_str(out, ")");
-        return 1;
+        return emit_cmp(c, out, a, cmp, b);
     }
     let add: usize = find_bin(c, a, b, 4);
     if add < b {
-        if tok_at(c, add) == lex::kind_minus() { emit_str(out, "(- "); }
-        else { emit_str(out, "(+ "); }
-        if emit_smt_expr(c, out, a, add) == 0 { return 0; }
-        emit_str(out, " ");
-        if emit_smt_expr(c, out, add + 1, b) == 0 { return 0; }
-        emit_str(out, ")");
-        return 1;
+        return emit_arith(c, out, a, add, b, 0);
     }
     let mul: usize = find_bin(c, a, b, 5);
     if mul < b {
-        let mk: u8 = tok_at(c, mul);
-        if mk == lex::kind_slash() { emit_str(out, "(div "); }
-        else if mk == lex::kind_percent() { emit_str(out, "(mod "); }
-        else { emit_str(out, "(* "); }
-        if emit_smt_expr(c, out, a, mul) == 0 { return 0; }
-        emit_str(out, " ");
-        if emit_smt_expr(c, out, mul + 1, b) == 0 { return 0; }
-        emit_str(out, ")");
-        return 1;
+        return emit_arith(c, out, a, mul, b, 1);
     }
     emit_atom(c, out, a, b)
+}
+
+fn emit_cmp(c: &Cc, out: &mut Buf, a: usize, cmp: usize, b: usize) -> i32 {
+    let k: u8 = tok_at(c, cmp);
+    let fp: bool = range_is_float(c, a, cmp) || range_is_float(c, cmp + 1, b);
+    if fp {
+        if k == lex::kind_ge() { emit_str(out, "(fp.geq "); }
+        else if k == lex::kind_le() { emit_str(out, "(fp.leq "); }
+        else if k == lex::kind_gt() { emit_str(out, "(fp.gt "); }
+        else if k == lex::kind_lt() { emit_str(out, "(fp.lt "); }
+        else if k == lex::kind_eqeq() { emit_str(out, "(fp.eq "); }
+        else { emit_str(out, "(not (fp.eq "); }
+    } else if k == lex::kind_ge() { emit_str(out, "(>= "); }
+    else if k == lex::kind_le() { emit_str(out, "(<= "); }
+    else if k == lex::kind_gt() { emit_str(out, "(> "); }
+    else if k == lex::kind_lt() { emit_str(out, "(< "); }
+    else if k == lex::kind_eqeq() { emit_str(out, "(= "); }
+    else { emit_str(out, "(distinct "); }
+    if emit_smt_expr(c, out, a, cmp) == 0 { return 0; }
+    emit_str(out, " ");
+    if emit_smt_expr(c, out, cmp + 1, b) == 0 { return 0; }
+    emit_str(out, ")");
+    if fp && k == lex::kind_ne() { emit_str(out, ")"); }
+    1
+}
+
+fn emit_arith(c: &Cc, out: &mut Buf, a: usize, op: usize, b: usize, mul: i32) -> i32 {
+    let fp: bool = range_is_float(c, a, op) || range_is_float(c, op + 1, b);
+    let k: u8 = tok_at(c, op);
+    if fp {
+        if mul == 0 && k == lex::kind_minus() { emit_str(out, "(fp.sub RNE "); }
+        else if mul == 0 { emit_str(out, "(fp.add RNE "); }
+        else if k == lex::kind_slash() { emit_str(out, "(fp.div RNE "); }
+        else if k == lex::kind_percent() { return 0; }
+        else { emit_str(out, "(fp.mul RNE "); }
+    } else if mul == 0 && k == lex::kind_minus() { emit_str(out, "(- "); }
+    else if mul == 0 { emit_str(out, "(+ "); }
+    else if k == lex::kind_slash() { emit_str(out, "(div "); }
+    else if k == lex::kind_percent() { emit_str(out, "(mod "); }
+    else { emit_str(out, "(* "); }
+    if emit_smt_expr(c, out, a, op) == 0 { return 0; }
+    emit_str(out, " ");
+    if emit_smt_expr(c, out, op + 1, b) == 0 { return 0; }
+    emit_str(out, ")");
+    1
 }
 
 fn find_bin(c: &Cc, a: usize, b: usize, level: i32) -> usize {
@@ -200,7 +224,8 @@ fn emit_atom(c: &Cc, out: &mut Buf, a: usize, b: usize) -> i32 {
         return 1;
     }
     if tok_at(c, a) == lex::kind_minus() && b == a + 2 {
-        emit_str(out, "(- ");
+        if range_is_float(c, a + 1, b) { emit_str(out, "(fp.neg "); }
+        else { emit_str(out, "(- "); }
         if emit_smt_expr(c, out, a + 1, b) == 0 { return 0; }
         emit_str(out, ")");
         return 1;
@@ -208,10 +233,16 @@ fn emit_atom(c: &Cc, out: &mut Buf, a: usize, b: usize) -> i32 {
     if tok_at(c, a) == lex::kind_ident() && a + 1 < b && tok_at(c, a + 1) == lex::kind_lbracket() && tok_at(c, b - 1) == lex::kind_rbracket() {
         return emit_select(c, out, a, b);
     }
+    if tok_at(c, a) == lex::kind_ident() && b == a + 5 && tok_at(c, a + 1) == lex::kind_dot() {
+        return emit_float_pred(c, out, a);
+    }
     if b != a + 1 { return 0; }
     if tok_at(c, a) == lex::kind_int() {
         emit_str(out, tok_text(c, a));
         return 1;
+    }
+    if tok_at(c, a) == lex::kind_float() {
+        return emit_fp_lit(c, out, a);
     }
     if tok_at(c, a) == lex::kind_true() { emit_str(out, "true"); return 1; }
     if tok_at(c, a) == lex::kind_false() { emit_str(out, "false"); return 1; }
@@ -252,18 +283,111 @@ fn param_is_array(c: &Cc, colon: usize, b: usize) -> bool {
     i < b && tok_at(c, i) == lex::kind_lbracket()
 }
 
+fn param_fp_bits(c: &Cc, colon: usize, b: usize) -> i32 {
+    let mut i: usize = colon + 1;
+    if i < b && tok_at(c, i) == lex::kind_amp() { i = i + 1; }
+    if i >= b || tok_at(c, i) != lex::kind_ident() { return 0; }
+    if str_eq_lit(tok_text(c, i), "f64") { return 64; }
+    if str_eq_lit(tok_text(c, i), "f32") { return 32; }
+    0
+}
+
 fn declare_params(c: &Cc, out: &mut Buf, a: usize, b: usize) {
     let mut i: usize = a;
     while i < b {
         if tok_at(c, i) == lex::kind_ident() && i + 1 < b && tok_at(c, i + 1) == lex::kind_colon() {
             emit_str(out, "(declare-const ");
             emit_str(out, tok_text(c, i));
+            let bits: i32 = param_fp_bits(c, i + 1, b);
             if param_is_array(c, i + 1, b) { emit_str(out, " (Array Int Int))"); }
+            else if bits == 64 { emit_str(out, " Float64)"); }
+            else if bits == 32 { emit_str(out, " Float32)"); }
             else { emit_str(out, " Int)"); }
             emit_nl(out);
         }
         i = i + 1;
     }
+}
+
+fn name_fp_bits(c: &Cc, name: str) -> i32 {
+    if str_eq_lit(name, "result") {
+        if c.ret.kind == 14 { return 64; }
+        if c.ret.kind == 10 { return 32; }
+        return 0;
+    }
+    let mut i: usize = c.param_a;
+    while i < c.param_b {
+        if tok_at(c, i) == lex::kind_ident() && i + 1 < c.param_b && tok_at(c, i + 1) == lex::kind_colon() && str_eq_lit(tok_text(c, i), name) {
+            return param_fp_bits(c, i + 1, c.param_b);
+        }
+        i = i + 1;
+    }
+    0
+}
+
+fn range_is_float(c: &Cc, a: usize, b: usize) -> bool {
+    let mut i: usize = a;
+    while i < b {
+        if tok_at(c, i) == lex::kind_float() { return true; }
+        if tok_at(c, i) == lex::kind_ident() && name_fp_bits(c, tok_text(c, i)) != 0 { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn goal_has_float(c: &Cc, param_a: usize, param_b: usize, req_a: usize, req_b: usize, ens_a: usize, ens_b: usize, body_a: usize, body_b: usize) -> bool {
+    if tab::floaty(c.ret) { return true; }
+    if range_is_float(c, req_a, req_b) || range_is_float(c, ens_a, ens_b) || range_is_float(c, body_a, body_b) { return true; }
+    let mut i: usize = param_a;
+    while i < param_b {
+        if tok_at(c, i) == lex::kind_ident() && i + 1 < param_b && tok_at(c, i + 1) == lex::kind_colon() && param_fp_bits(c, i + 1, param_b) != 0 {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn fp_bits(c: &Cc) -> i32 {
+    if c.ret.kind == 14 { return 64; }
+    let mut i: usize = c.param_a;
+    while i < c.param_b {
+        if tok_at(c, i) == lex::kind_ident() && i + 1 < c.param_b && tok_at(c, i + 1) == lex::kind_colon() && param_fp_bits(c, i + 1, c.param_b) == 64 {
+            return 64;
+        }
+        i = i + 1;
+    }
+    32
+}
+
+fn emit_fp_lit(c: &Cc, out: &mut Buf, a: usize) -> i32 {
+    if fp_bits(c) == 64 { emit_str(out, "((_ to_fp 11 53) RNE "); }
+    else { emit_str(out, "((_ to_fp 8 24) RNE "); }
+    emit_str(out, tok_text(c, a));
+    emit_str(out, ")");
+    1
+}
+
+fn emit_float_pred(c: &Cc, out: &mut Buf, a: usize) -> i32 {
+    if tok_at(c, a + 2) != lex::kind_ident() || tok_at(c, a + 3) != lex::kind_lparen() || tok_at(c, a + 4) != lex::kind_rparen() {
+        return 0;
+    }
+    let pred: str = tok_text(c, a + 2);
+    if str_eq_lit(pred, "is_nan") {
+        emit_str(out, "(fp.isNaN ");
+        emit_str(out, tok_text(c, a));
+        emit_str(out, ")");
+        return 1;
+    }
+    if str_eq_lit(pred, "is_finite") {
+        emit_str(out, "(and (not (fp.isNaN ");
+        emit_str(out, tok_text(c, a));
+        emit_str(out, ")) (not (fp.isInfinite ");
+        emit_str(out, tok_text(c, a));
+        emit_str(out, ")))");
+        return 1;
+    }
+    0
 }
 
 fn emit_select(c: &Cc, out: &mut Buf, a: usize, b: usize) -> i32 {
@@ -374,7 +498,7 @@ fn range_has_muldiv(c: &Cc, a: usize, b: usize) -> bool {
 
 fn build_vc(c: &mut Cc, param_a: usize, param_b: usize, req_a: usize, req_b: usize, ens_a: usize, ens_b: usize, body_a: usize, body_b: usize) -> i32 {
     let mut q: Buf = buf_new();
-    if range_has_muldiv(c, req_a, req_b) || range_has_muldiv(c, ens_a, ens_b) || range_has_muldiv(c, body_a, body_b) || range_has_forall(c, req_a, req_b) || range_has_forall(c, ens_a, ens_b) || range_has_forall(c, body_a, body_b) || range_has_index(c, req_a, req_b) || range_has_index(c, ens_a, ens_b) || range_has_index(c, body_a, body_b) || range_has_index(c, param_a, param_b) {
+    if range_has_muldiv(c, req_a, req_b) || range_has_muldiv(c, ens_a, ens_b) || range_has_muldiv(c, body_a, body_b) || range_has_forall(c, req_a, req_b) || range_has_forall(c, ens_a, ens_b) || range_has_forall(c, body_a, body_b) || range_has_index(c, req_a, req_b) || range_has_index(c, ens_a, ens_b) || range_has_index(c, body_a, body_b) || range_has_index(c, param_a, param_b) || goal_has_float(c, param_a, param_b, req_a, req_b, ens_a, ens_b, body_a, body_b) {
         emit_str(&mut q, "(set-logic ALL)");
     } else {
         emit_str(&mut q, "(set-logic QF_LIA)");
@@ -384,7 +508,9 @@ fn build_vc(c: &mut Cc, param_a: usize, param_b: usize, req_a: usize, req_b: usi
     let need_result: bool = mentions_result(c, ens_a, ens_b);
     if need_result {
         if body_expr(c, body_a, body_b) == 0 { return 0; }
-        emit_str(&mut q, "(declare-const result Int)");
+        if c.ret.kind == 14 { emit_str(&mut q, "(declare-const result Float64)"); }
+        else if c.ret.kind == 10 { emit_str(&mut q, "(declare-const result Float32)"); }
+        else { emit_str(&mut q, "(declare-const result Int)"); }
         emit_nl(&mut q);
     }
     emit_str(&mut q, "(assert (not (=> (and true");
