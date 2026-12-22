@@ -413,7 +413,7 @@ def test_async_future_rejects_params_and_plain_block_on(tmp: pathlib.Path) -> No
     assert_err_contains(
         run_krait("check", params, "--unproved"),
         "K0201",
-        "async fn needs integer, bool, float, enum, unit, str, or Buf parameters",
+        "async fn needs integer, bool, float, enum, unit, raw pointer, str, or Buf parameters",
     )
     plain = write_file(
         tmp / "async_plain.kr",
@@ -620,6 +620,30 @@ def test_async_future_bool_and_usize_results(tmp: pathlib.Path) -> None:
         "}\n",
     )
     build_and_run(tmp, "async_unit", unit, extra=["--unproved"])
+    ptrs = write_file(
+        tmp / "async_ptr.kr",
+        "async fn echo(p: *const i32) -> *const i32 { p }\n"
+        "async fn tag(p: *mut bf16) -> i32 { 5 }\n"
+        "fn main() -> i32 {\n"
+        "    let p: *const i32 = 0 as *const i32;\n"
+        "    let fut: Future = echo(p);\n"
+        "    let got: *const i32 = block_on(pin(fut));\n"
+        "    let q: *mut bf16 = 0 as *mut bf16;\n"
+        "    let mid: Future = tag(q);\n"
+        "    if as_addr(got) == as_addr(p) && block_on(pin(mid)) == 5 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_ptr", ptrs, extra=["--unproved"])
+    arr_ptr = write_file(
+        tmp / "async_arr_ptr.kr",
+        "async fn bad(p: *const [i32; 2]) -> i32 { 0 }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    assert_err_contains(
+        run_krait("check", arr_ptr, "--unproved"),
+        "K0201",
+        "async fn needs integer, bool, float, enum, unit, raw pointer, str, or Buf parameters",
+    )
     bad = write_file(
         tmp / "async_struct.kr",
         "struct Point { x: i32 }\n"
@@ -629,7 +653,7 @@ def test_async_future_bool_and_usize_results(tmp: pathlib.Path) -> None:
     assert_err_contains(
         run_krait("check", bad, "--unproved"),
         "K0201",
-        "async fn needs integer, bool, float, enum, unit, str, or Buf parameters",
+        "async fn needs integer, bool, float, enum, unit, raw pointer, str, or Buf parameters",
     )
 
 
