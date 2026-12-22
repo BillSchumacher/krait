@@ -70,6 +70,7 @@ jobs:
           chmod +x "$WORK/krait-selfhost"
           "$WORK/krait-selfhost" build selfhost/krait.kr --unproved --emit-c "$WORK/stage0.c"
           "$WORK/krait-selfhost" build selfhost/runtime.kr --unproved --emit-c "$WORK/rt.c"
+          python3 -c 'import pathlib, re; p = pathlib.Path("'"$WORK"'/rt.c"); p.write_text(re.sub(r"\nint main\(.*?\n\}\n?", "\n", p.read_text(), flags=re.S))'
           clang "$WORK/stage0.c" "$WORK/rt.c" selfhost/rt_darwin.c -lpthread -lm -o "$WORK/stage0"
           "$WORK/stage0" build selfhost/krait.kr --unproved --dynamic --emit-c "$WORK/stage1.c" -o "$WORK/stage1"
           KRAIT_BIN="$WORK/stage1" KRAIT_TEST_LINK=--dynamic ./scripts/test-selfhost.sh
