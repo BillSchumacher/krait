@@ -2,10 +2,11 @@
 // Z3 is the default solver; `--solver cvc5` selects CVC5. A goal is proved
 // only when the solver returns unsat for the negated verification condition.
 // Linear goals use QF_LIA. A goal that multiplies, divides, takes a
-// remainder, or uses `forall` uses ALL, so `*`, `div`, `mod`, and quantifiers
-// are available. SMT-LIB `div` and `mod` match Krait `/` and `%` on
-// non-negative operands. A bounded `forall i in lo..hi { body }` becomes
+// remainder, uses `forall`, or indexes an array uses ALL. SMT-LIB `div` and
+// `mod` match Krait `/` and `%` on non-negative operands. A bounded
+// `forall i in lo..hi { body }` becomes
 // `(forall ((i Int)) (=> (and (>= i lo) (< i hi)) body))`.
+// An array parameter is `(Array Int Int)`, and `xs[i]` is `(select xs i)`.
 mod cx;
 mod lex;
 mod util;
@@ -174,8 +175,8 @@ fn find_bin(c: &Cc, a: usize, b: usize, level: i32) -> usize {
     while i > a {
         i = i - 1;
         let k: u8 = tok_at(c, i);
-        if k == lex::kind_rparen() || k == lex::kind_rbrace() { depth = depth + 1; }
-        else if k == lex::kind_lparen() || k == lex::kind_lbrace() { if depth > 0 { depth = depth - 1; } }
+        if k == lex::kind_rparen() || k == lex::kind_rbrace() || k == lex::kind_rbracket() { depth = depth + 1; }
+        else if k == lex::kind_lparen() || k == lex::kind_lbrace() || k == lex::kind_lbracket() { if depth > 0 { depth = depth - 1; } }
         else if depth == 0 {
             if level == 1 && k == lex::kind_oror() { return i; }
             if level == 2 && k == lex::kind_ampamp() { return i; }
@@ -203,6 +204,9 @@ fn emit_atom(c: &Cc, out: &mut Buf, a: usize, b: usize) -> i32 {
         if emit_smt_expr(c, out, a + 1, b) == 0 { return 0; }
         emit_str(out, ")");
         return 1;
+    }
+    if tok_at(c, a) == lex::kind_ident() && a + 1 < b && tok_at(c, a + 1) == lex::kind_lbracket() && tok_at(c, b - 1) == lex::kind_rbracket() {
+        return emit_select(c, out, a, b);
     }
     if b != a + 1 { return 0; }
     if tok_at(c, a) == lex::kind_int() {
@@ -241,17 +245,44 @@ fn body_expr(c: &Cc, a: usize, b: usize) -> i32 {
     1
 }
 
+fn param_is_array(c: &Cc, colon: usize, b: usize) -> bool {
+    let mut i: usize = colon + 1;
+    if i < b && tok_at(c, i) == lex::kind_amp() { i = i + 1; }
+    if i < b && tok_at(c, i) == lex::kind_mut() { i = i + 1; }
+    i < b && tok_at(c, i) == lex::kind_lbracket()
+}
+
 fn declare_params(c: &Cc, out: &mut Buf, a: usize, b: usize) {
     let mut i: usize = a;
     while i < b {
         if tok_at(c, i) == lex::kind_ident() && i + 1 < b && tok_at(c, i + 1) == lex::kind_colon() {
             emit_str(out, "(declare-const ");
             emit_str(out, tok_text(c, i));
-            emit_str(out, " Int)");
+            if param_is_array(c, i + 1, b) { emit_str(out, " (Array Int Int))"); }
+            else { emit_str(out, " Int)"); }
             emit_nl(out);
         }
         i = i + 1;
     }
+}
+
+fn emit_select(c: &Cc, out: &mut Buf, a: usize, b: usize) -> i32 {
+    if b <= a + 3 { return 0; }
+    emit_str(out, "(select ");
+    emit_str(out, tok_text(c, a));
+    emit_str(out, " ");
+    if emit_smt_expr(c, out, a + 2, b - 1) == 0 { return 0; }
+    emit_str(out, ")");
+    1
+}
+
+fn range_has_index(c: &Cc, a: usize, b: usize) -> bool {
+    let mut i: usize = a;
+    while i < b {
+        if tok_at(c, i) == lex::kind_lbracket() { return true; }
+        i = i + 1;
+    }
+    false
 }
 
 fn range_has_forall(c: &Cc, a: usize, b: usize) -> bool {
@@ -268,8 +299,8 @@ fn bound_end(c: &Cc, i0: usize, b: usize, stop_a: u8, stop_b: u8) -> usize {
     let mut depth: i32 = 0;
     while i < b {
         let k: u8 = tok_at(c, i);
-        if k == lex::kind_lparen() || k == lex::kind_lbrace() { depth = depth + 1; }
-        else if k == lex::kind_rparen() || k == lex::kind_rbrace() {
+        if k == lex::kind_lparen() || k == lex::kind_lbrace() || k == lex::kind_lbracket() { depth = depth + 1; }
+        else if k == lex::kind_rparen() || k == lex::kind_rbrace() || k == lex::kind_rbracket() {
             if depth > 0 { depth = depth - 1; }
         } else if depth == 0 && (k == stop_a || k == stop_b) {
             return i;
@@ -343,7 +374,7 @@ fn range_has_muldiv(c: &Cc, a: usize, b: usize) -> bool {
 
 fn build_vc(c: &mut Cc, param_a: usize, param_b: usize, req_a: usize, req_b: usize, ens_a: usize, ens_b: usize, body_a: usize, body_b: usize) -> i32 {
     let mut q: Buf = buf_new();
-    if range_has_muldiv(c, req_a, req_b) || range_has_muldiv(c, ens_a, ens_b) || range_has_muldiv(c, body_a, body_b) || range_has_forall(c, req_a, req_b) || range_has_forall(c, ens_a, ens_b) || range_has_forall(c, body_a, body_b) {
+    if range_has_muldiv(c, req_a, req_b) || range_has_muldiv(c, ens_a, ens_b) || range_has_muldiv(c, body_a, body_b) || range_has_forall(c, req_a, req_b) || range_has_forall(c, ens_a, ens_b) || range_has_forall(c, body_a, body_b) || range_has_index(c, req_a, req_b) || range_has_index(c, ens_a, ens_b) || range_has_index(c, body_a, body_b) || range_has_index(c, param_a, param_b) {
         emit_str(&mut q, "(set-logic ALL)");
     } else {
         emit_str(&mut q, "(set-logic QF_LIA)");
