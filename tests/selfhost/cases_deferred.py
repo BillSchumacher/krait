@@ -413,7 +413,7 @@ def test_async_future_rejects_params_and_plain_block_on(tmp: pathlib.Path) -> No
     assert_err_contains(
         run_krait("check", params, "--unproved"),
         "K0201",
-        "async fn needs integer, bool, f32, f64, str, or Buf parameters",
+        "async fn needs integer, bool, float, str, or Buf parameters",
     )
     plain = write_file(
         tmp / "async_plain.kr",
@@ -574,6 +574,25 @@ def test_async_future_bool_and_usize_results(tmp: pathlib.Path) -> None:
         "}\n",
     )
     build_and_run(tmp, "async_float", floats, extra=["--unproved"])
+    reduced = write_file(
+        tmp / "async_reduced.kr",
+        "async fn echo_bf16(x: bf16) -> bf16 { x }\n"
+        "async fn echo_f16(x: f16) -> f16 { x }\n"
+        "async fn echo_fp8(x: fp8_e4m3) -> fp8_e4m3 { x }\n"
+        "fn main() -> i32 {\n"
+        "    let a: bf16 = 1.0;\n"
+        "    let fut: Future = echo_bf16(a);\n"
+        "    let got: bf16 = block_on(pin(fut));\n"
+        "    let b: f16 = 1.0;\n"
+        "    let mid: Future = echo_f16(b);\n"
+        "    let kept: f16 = block_on(pin(mid));\n"
+        "    let c: fp8_e4m3 = 1.0;\n"
+        "    let last: Future = echo_fp8(c);\n"
+        "    let held: fp8_e4m3 = block_on(pin(last));\n"
+        "    if got.to::<f32>() == 1.0 && kept.to::<f32>() == 1.0 && held.to::<f32>() == 1.0 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_reduced", reduced, extra=["--unproved"])
     bad = write_file(
         tmp / "async_struct.kr",
         "struct Point { x: i32 }\n"
@@ -583,7 +602,7 @@ def test_async_future_bool_and_usize_results(tmp: pathlib.Path) -> None:
     assert_err_contains(
         run_krait("check", bad, "--unproved"),
         "K0201",
-        "async fn needs integer, bool, f32, f64, str, or Buf parameters",
+        "async fn needs integer, bool, float, str, or Buf parameters",
     )
 
 
