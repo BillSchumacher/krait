@@ -413,7 +413,7 @@ def test_async_future_rejects_params_and_plain_block_on(tmp: pathlib.Path) -> No
     assert_err_contains(
         run_krait("check", params, "--unproved"),
         "K0201",
-        "async fn needs integer, bool, float, enum, unit, raw pointer, struct, str, or Buf parameters",
+        "async fn needs integer, bool, float, enum, unit, raw pointer, struct, array, str, or Buf parameters",
     )
     plain = write_file(
         tmp / "async_plain.kr",
@@ -642,18 +642,33 @@ def test_async_future_bool_and_usize_results(tmp: pathlib.Path) -> None:
     assert_err_contains(
         run_krait("check", arr_ptr, "--unproved"),
         "K0201",
-        "async fn needs integer, bool, float, enum, unit, raw pointer, struct, str, or Buf parameters",
+        "async fn needs integer, bool, float, enum, unit, raw pointer, struct, array, str, or Buf parameters",
     )
     bad = write_file(
-        tmp / "async_array.kr",
-        "async fn name() -> [i32; 2] { [1, 2] }\n"
+        tmp / "async_simd.kr",
+        "async fn name(v: Simd<i32, 4>) -> i32 { 0 }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(
         run_krait("check", bad, "--unproved"),
         "K0201",
-        "async fn needs integer, bool, float, enum, unit, raw pointer, struct, str, or Buf parameters",
+        "async fn needs integer, bool, float, enum, unit, raw pointer, struct, array, str, or Buf parameters",
     )
+
+
+def test_async_array_params_and_results(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "async_array.kr",
+        "async fn bump(xs: [i32; 2]) -> [i32; 2] {\n"
+        "    [xs[0] + 1, xs[1] + 2]\n"
+        "}\n"
+        "fn main() -> i32 {\n"
+        "    let fut: Future = bump([3, 4]);\n"
+        "    let got: [i32; 2] = block_on(pin(fut));\n"
+        "    if got[0] == 4 && got[1] == 6 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_array", src, extra=["--unproved"])
 
 
 def test_async_struct_params_and_results(tmp: pathlib.Path) -> None:
