@@ -256,13 +256,13 @@ def test_async_tensor_ref_params(tmp: pathlib.Path) -> None:
     )
     build_tensor_and_run(tmp, "async_tensor_ref_ret", ret)
 
-    slice_ret = write_file(
-        tmp / "async_tensor_ref_slice_ret.kr",
-        "async fn id(xs: &[i32]) -> &[i32] { xs }\n"
+    dev_ret = write_file(
+        tmp / "async_tensor_ref_dev_ret.kr",
+        "async fn id(t: &DeviceTensor<f32, [4], cuda>) -> &DeviceTensor<f32, [4], cuda> { t }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(
-        run_krait("check", slice_ret, "--unproved"),
+        run_krait("check", dev_ret, "--unproved"),
         "K0201",
         "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
     )
@@ -301,16 +301,38 @@ def test_async_slice_ref_params(tmp: pathlib.Path) -> None:
     )
     assert_err_contains(run_krait("check", held, "--unproved"), "K0403")
 
+    plain = write_file(
+        tmp / "slice_ref_ret.kr",
+        "fn id(xs: &[i32]) -> &[i32] { xs }\n"
+        "fn main() -> i32 {\n"
+        "    let a: [i32; 2] = [3, 4];\n"
+        "    let got: &[i32] = id(&a);\n"
+        "    if got[0] != 3 { return 1; }\n"
+        "    if got[1] != 4 { return 2; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_and_run(tmp, "slice_ref_ret", plain, extra=["--unproved"])
+
     ret = write_file(
         tmp / "async_slice_ref_ret.kr",
         "async fn id(xs: &[i32]) -> &[i32] { xs }\n"
-        "fn main() -> i32 { 0 }\n",
+        "async fn slot(xs: &mut [i32]) -> &mut [i32] { xs }\n"
+        "fn main() -> i32 {\n"
+        "    let a: [i32; 2] = [3, 4];\n"
+        "    let fut: Future = id(&a);\n"
+        "    let got: &[i32] = block_on(pin(fut));\n"
+        "    if got[0] != 3 { return 1; }\n"
+        "    if got[1] != 4 { return 2; }\n"
+        "    let mut b: [i32; 2] = [3, 4];\n"
+        "    let mfut: Future = slot(&mut b);\n"
+        "    let slot_ref: &mut [i32] = block_on(pin(mfut));\n"
+        "    slot_ref[0] = 9;\n"
+        "    if b[0] != 9 { return 3; }\n"
+        "    0\n"
+        "}\n",
     )
-    assert_err_contains(
-        run_krait("check", ret, "--unproved"),
-        "K0201",
-        "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
-    )
+    build_and_run(tmp, "async_slice_ref_ret", ret, extra=["--unproved"])
 
 
 

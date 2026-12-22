@@ -36,6 +36,8 @@ static unsigned long krait_fut_a3;
 static int krait_fut_done;
 static unsigned long krait_fut_val;
 static int krait_fut_pinned;
+static unsigned long krait_fut_len;
+static unsigned long krait_slice_ret_n;
 static int krait_box_pending[4];
 static int krait_box_live[4];
 static void *krait_res_box;
@@ -96,6 +98,18 @@ unsigned long krait_async_keep(unsigned long p) {
     return p;
 }
 
+void krait_future_set_len(unsigned long n) {
+    krait_fut_len = n;
+}
+
+void krait_set_slice_ret_len(unsigned long n) {
+    krait_slice_ret_n = n;
+}
+
+unsigned long krait_slice_ret_len(void) {
+    return krait_slice_ret_n;
+}
+
 unsigned long krait_future_arg(int i) {
     if (i == 0) {
         return krait_fut_a0;
@@ -148,6 +162,7 @@ unsigned long krait_block_on(unsigned long fut) {
     if (krait_fut_done == 0) {
         krait_fut_val = krait_fut_thunk();
         krait_fut_done = 1;
+        krait_slice_ret_n = krait_fut_len;
     }
     return krait_fut_val;
 }
