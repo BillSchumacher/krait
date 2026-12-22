@@ -473,6 +473,53 @@ def test_emit_llvm(tmp: pathlib.Path) -> None:
             raise AssertionError(f"missing {needle!r} in emitted LLVM IR:\n{ir[:500]}")
 
 
+def test_emit_llvm_direct(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "direct.kr",
+        "fn add_mul(a: i32, b: i32) -> i32 {\n"
+        "    let c: i32 = a + b;\n"
+        "    c * 2\n"
+        "}\n"
+        "fn main() -> i32 {\n"
+        "    let mut sum: i32 = 0;\n"
+        "    let mut i: i32 = 0;\n"
+        "    while i < 5 {\n"
+        "        sum = sum + i;\n"
+        "        i = i + 1;\n"
+        "    }\n"
+        "    if sum == 10 && add_mul(3, 4) == 14 { return 0; }\n"
+        "    1\n"
+        "}\n",
+    )
+    ll_path = tmp / "direct.ll"
+    bin_path = tmp / "direct-bin"
+    proc = run_krait(
+        "build", src, "--emit-llvm-direct", "--unproved", *TARGET_ARGS, "-o", str(ll_path)
+    )
+    assert_ok(proc, "emit-llvm-direct")
+    ir = ll_path.read_text(encoding="utf-8")
+    for needle in [
+        "; Generated directly by krait --emit-llvm-direct",
+        "define i32 @add_mul(",
+        "define i32 @main(",
+        "add i32",
+        "icmp slt i32",
+    ]:
+        if needle not in ir:
+            raise AssertionError(f"missing {needle!r} in direct LLVM IR:\n{ir}")
+    cc = subprocess.run(
+        ["clang", "-x", "ir", str(ll_path), "-o", str(bin_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if cc.returncode != 0:
+        raise AssertionError(f"clang rejected direct LLVM IR:\n{cc.stderr}\n{ir}")
+    ran = subprocess.run([str(bin_path)], capture_output=True, text=True, check=False)
+    if ran.returncode != 0:
+        raise AssertionError(f"direct LLVM IR binary exited {ran.returncode}\n{ir}")
+
+
 TESTS = [
     (name, fn)
     for name, fn in list(globals().items())

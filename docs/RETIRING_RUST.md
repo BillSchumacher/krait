@@ -129,7 +129,7 @@ When every box is checked, delete `crates/`, keep `selfhost/`, and build future 
 
 The following items are intentionally deferred to be implemented directly in `selfhost/` after `crates/` is removed:
 
-- **Direct LLVM IR emission (no `clang` frontend)**: `--emit-llvm` now emits real LLVM IR (`.ll`) via `clang -S -emit-llvm` for the full language surface, honoring `--target`, `-o`, and `--emit-c`. A direct `.kr`→`.ll` SSA emitter without invoking `clang` remains optional future work.
+- **Direct LLVM IR emission (no `clang` frontend)**: `--emit-llvm` emits LLVM IR via `clang -S -emit-llvm` for the full language surface. `--emit-llvm-direct` runs `selfhost/ll.kr` to emit opaque-pointer LLVM IR (`.ll`) directly from Krait tokens without invoking `clang` (currently covering scalar types, functions, `let`/`mut`, assignment, `return`, `if`/`else`, `while`, arithmetic/comparison/logical/unary ops, calls, and block tails; structs, arrays, tensors, SIMD, enums, and runtime calls are next).
 - **Monomorphized generics**: `<T>` type parameters currently lower as opaque `void*`/`void**` rather than monomorphizing per concrete type.
 - **Additional diagnostics / contract checks**: `K0320` (unproved `requires`/`ensures` contract obligations), `K0310` (repeated non-`true` `ensures`, currently accepted by `selfhost_bounds.rs`), `K0401` (non-linear move tracking; linear types already emit `K0501`), and `K0901` (build/link failure wrapper).
 - **Remaining `FnAttrs` semantics**: `#[total]`, `#[runtime_check]`, `#[specialize]`, and `#[grad]`.
