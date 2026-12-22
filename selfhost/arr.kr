@@ -280,6 +280,10 @@ fn emit_len(c: &mut Cc, inner: Ty) {
         emit_cname(c, range::len_name(c, inner.cg));
         return;
     }
+    if tab::slice_ty(inner) {
+        emit_str(&mut c.out, "krait_slice_ret_len()");
+        return;
+    }
     emit_usize(&mut c.out, inner.sid as usize);
 }
 

@@ -29,6 +29,11 @@ fn proved_index(known: i32, lo: i32, hi: i32, hi_set: i32, lt_set: i32, lt: usiz
 }
 
 fn len_name(c: &Cc, cg: u8) -> usize {
+    if cg >= 128 {
+        let slot: usize = (cg - 128) as usize;
+        if slot >= buf_len(&c.rlen) / 4 { return 0; }
+        return read_u32(&c.rlen, slot);
+    }
     if cg == 0 || c.tab.cg_cnt == 0 { return 0; }
     let slot: usize = (cg - 1) as usize;
     if slot >= c.tab.cg_cnt { return 0; }

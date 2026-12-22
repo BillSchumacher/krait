@@ -288,8 +288,9 @@ fn emit_let(c: &mut Cc) {
         c.tab.diag_let = 0;
         c.tab.diag_at_set = 0;
     }
-    let ty: Ty = bound;
+    let mut ty: Ty = bound;
     tens::emit_bind(c, ty, name, init, piece);
+    ty = tens::keep_slice_len(c, ty, init);
     add_local(&mut c.tab, name, ty);
 }
 fn emit_expr_block(c: &mut Cc) -> Ty {

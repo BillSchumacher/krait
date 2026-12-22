@@ -377,6 +377,9 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
     if fid < buf_len(&c.tab.fn_async) && buf_byte(&c.tab.fn_async, fid) != 0 {
         emit_async_lens(c, fid, &mut cap);
     }
+    let mut len_piece: Buf = buf_new();
+    let slice_ret: i32 = slice_ret_call(c, fid);
+    if slice_ret != 0 { tens::capture_slice_ret_len(c, fid, &mut len_piece); }
     tens::emit_binds(c, argc);
     emit_str(&mut c.out, ")");
     c.last_is_fn = 0;
@@ -388,11 +391,18 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
     if fid >= buf_len(&c.tab.fn_arity) { fail(c); return ty_err(); }
     if buf_byte(&c.tab.fn_arity, fid) != argc { fail(c); }
     if fid < buf_len(&c.tab.fn_async) && buf_byte(&c.tab.fn_async, fid) != 0 {
-        return emit_async_future(c, callee_name, fid, argc, buf_str(&cap));
+        return emit_async_future(c, callee_name, fid, argc, buf_str(&cap), buf_str(&len_piece));
     }
-    get_ty(&c.tab.fn_ret, fid)
+    let ret: Ty = get_ty(&c.tab.fn_ret, fid);
+    if slice_ret != 0 { tens::wrap_slice_ret(c, buf_str(&len_piece)); }
+    ret
 }
-fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str) -> Ty {
+fn slice_ret_call(c: &Cc, fid: usize) -> i32 {
+    if fid >= buf_len(&c.tab.fn_arity) { return 0; }
+    if tab::slice_ref(get_ty(&c.tab.fn_ret, fid)) { return 1; }
+    0
+}
+fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str, len_piece: str) -> Ty {
     let ret: Ty = get_ty(&c.tab.fn_ret, fid);
     let slots: u8 = tab::async_slots(&c.tab, fid);
     if tab::async_ret_ok(ret) == false || argc > 4 || slots > 4 || async_params_ok(c, fid, argc) == 0 {
@@ -400,12 +410,18 @@ fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str) -
         return ty_err();
     }
     c.out = buf_new();
+    if tab::slice_ref(ret) {
+        emit_str(&mut c.out, "(krait_future_set_len(");
+        emit_str(&mut c.out, len_piece);
+        emit_str(&mut c.out, "), ");
+    }
     emit_str(&mut c.out, "krait_future_arm(krait_async_thunk_");
     emit_fn_cname(c, name);
     emit_str(&mut c.out, ", ");
     emit_usize(&mut c.out, slots as usize);
     emit_async_arm_args(c, slots, args);
     emit_str(&mut c.out, ")");
+    if tab::slice_ref(ret) { emit_str(&mut c.out, ")"); }
     tab::ty_future_of(ret)
 }
 fn emit_async_lens(c: &mut Cc, fid: usize, cap: &mut Buf) {

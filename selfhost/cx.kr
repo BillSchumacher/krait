@@ -124,6 +124,7 @@ struct Cc {
     inv_b: usize,
     diag_goal: str,
     diag_cx: str,
+    rlen: Buf,
 }
 
 fn peek(c: &Cc) -> u8 {
@@ -414,5 +415,6 @@ fn cc_new() -> Cc {
         inv_b: 0,
         diag_goal: "",
         diag_cx: "",
+        rlen: buf_new(),
     }
 }

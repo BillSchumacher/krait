@@ -264,6 +264,9 @@ fn emit_preamble(c: &mut Cc) {
     emit_decl(c, "unsigned long krait_future_arm(unsigned long (*)(void), int, unsigned long, unsigned long, unsigned long, unsigned long);");
     emit_decl(c, "unsigned long krait_future_pin(unsigned long);");
     emit_decl(c, "unsigned long krait_block_on(unsigned long);");
+    emit_decl(c, "void krait_future_set_len(unsigned long);");
+    emit_decl(c, "void krait_set_slice_ret_len(unsigned long);");
+    emit_decl(c, "unsigned long krait_slice_ret_len(void);");
     emit_decl(c, "unsigned long krait_f32_bits(float);");
     emit_decl(c, "float krait_f32_from(unsigned long);");
     emit_decl(c, "unsigned long krait_f64_bits(double);");
