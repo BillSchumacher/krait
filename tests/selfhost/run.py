@@ -453,6 +453,26 @@ def test_enums_match_extern_unit_and_str(tmp: pathlib.Path) -> None:
     build_and_run(tmp, "surface", src)
 
 
+def test_emit_llvm(tmp: pathlib.Path) -> None:
+    ll_path = tmp / "add.ll"
+    c_path = tmp / "add.c"
+    proc = run_krait(
+        "build",
+        "examples/add.kr",
+        "--emit-llvm",
+        *TARGET_ARGS,
+        "--emit-c",
+        str(c_path),
+        "-o",
+        str(ll_path),
+    )
+    assert_ok(proc, "emit-llvm add.kr")
+    ir = ll_path.read_text(encoding="utf-8")
+    for needle in ["target triple =", "define ", "@main("]:
+        if needle not in ir:
+            raise AssertionError(f"missing {needle!r} in emitted LLVM IR:\n{ir[:500]}")
+
+
 TESTS = [
     (name, fn)
     for name, fn in list(globals().items())
