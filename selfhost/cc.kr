@@ -162,6 +162,14 @@ fn scan_attr(c: &mut Cc) {
             c.in_fmode = 1;
         } else if tab::name_eq_lit(&c.tab, id, "callback") {
             c.in_cb = 1;
+        } else if tab::name_eq_lit(&c.tab, id, "total") {
+            c.in_total = 1;
+        } else if tab::name_eq_lit(&c.tab, id, "runtime_check") {
+            c.in_rtchk = 1;
+        } else if tab::name_eq_lit(&c.tab, id, "specialize") {
+            c.in_spec = 1;
+        } else if tab::name_eq_lit(&c.tab, id, "grad") {
+            c.in_grad = 1;
         }
     }
     while peek(c) != lex::kind_rbracket() && peek(c) != lex::kind_eof() {
@@ -287,6 +295,14 @@ fn scan_fn(c: &mut Cc) {
     c.in_fmode = 0;
     buf_push(&mut c.tab.fn_cb, c.in_cb);
     c.in_cb = 0;
+    buf_push(&mut c.tab.fn_total, c.in_total);
+    c.in_total = 0;
+    buf_push(&mut c.tab.fn_rtchk, c.in_rtchk);
+    c.in_rtchk = 0;
+    buf_push(&mut c.tab.fn_spec, c.in_spec);
+    c.in_spec = 0;
+    buf_push(&mut c.tab.fn_grad, c.in_grad);
+    c.in_grad = 0;
     let mut has_finite: i32 = 0;
     while peek(c) == lex::kind_requires() || peek(c) == lex::kind_ensures() {
         if eat(c, lex::kind_requires()) {

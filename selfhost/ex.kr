@@ -498,6 +498,17 @@ fn emit_ident_primary(c: &mut Cc) -> Ty {
         ) {
             diag::mark_now(c, "K0340", "gpu kernel cannot use host IO or heap allocation");
         }
+        if c.cur_total == 1 && (
+            tab::name_eq_lit(&c.tab, name, "print_i32")
+            || tab::name_eq_lit(&c.tab, name, "print_str")
+            || tab::name_eq_lit(&c.tab, name, "eprint_str")
+            || tab::name_eq_lit(&c.tab, name, "file_ok")
+            || tab::name_eq_lit(&c.tab, name, "read_file")
+            || tab::name_eq_lit(&c.tab, name, "write_file")
+            || tab::name_eq_lit(&c.tab, name, "exec")
+        ) {
+            diag::mark_now(c, "K0305", "#[total] function cannot perform IO or exec");
+        }
         bname::emit_builtin_name(c, name);
         return builtin_ret(&c.tab, name);
     }
