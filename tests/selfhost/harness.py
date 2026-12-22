@@ -182,6 +182,7 @@ def build_tensor_and_run(tmp: pathlib.Path, name: str, src_path: str) -> None:
         "static int cells[2] = {7, 8};\n"
         "int* seed_tensor(void) { return cells; }\n"
         "int* seed_tensor_mut(void) { return cells; }\n"
+        "int* seed_owned(void) { return cells; }\n"
     )
     build_stub_and_run(tmp, name, src_path, stub)
 

@@ -408,7 +408,7 @@ def test_async_future_runs_on_block_on(tmp: pathlib.Path) -> None:
 def test_async_future_rejects_params_and_plain_block_on(tmp: pathlib.Path) -> None:
     params = write_file(
         tmp / "async_params.kr",
-        "async fn answer(t: Tensor<i32, [2]>) -> i32 { 1 }\n"
+        "async fn answer(t: DeviceTensor<f32, [4], cuda>) -> i32 { 1 }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(
@@ -646,8 +646,8 @@ def test_async_future_bool_and_usize_results(tmp: pathlib.Path) -> None:
         "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
     )
     bad = write_file(
-        tmp / "async_tensor.kr",
-        "async fn name(t: Tensor<f32, [2]>) -> i32 { 0 }\n"
+        tmp / "async_dev_tensor.kr",
+        "async fn name(t: DeviceTensor<f32, [4], cuda>) -> i32 { 0 }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(
