@@ -15,6 +15,7 @@
 static unsigned long krait_map_addr;
 static unsigned long krait_map_n;
 static int krait_map_fd = -1;
+static int krait_map_sealed;
 static sigjmp_buf krait_map_jmp;
 static volatile sig_atomic_t krait_map_armed;
 
@@ -59,6 +60,7 @@ unsigned long krait_map_open(void *s) {
     krait_map_fd = fd;
     krait_map_addr = (unsigned long)(uintptr_t)p;
     krait_map_n = (unsigned long)st.st_size;
+    krait_map_sealed = 0;
     return krait_map_addr;
 }
 
@@ -97,6 +99,120 @@ int krait_map_try_u8(unsigned long addr, unsigned long i) {
     sigaction(SIGBUS, &old_bus, 0);
     sigaction(SIGSEGV, &old_segv, 0);
     return (int)v;
+}
+
+int krait_map_sealed_now(void) {
+    return krait_map_sealed;
+}
+
+int krait_map_u8(unsigned long addr, unsigned long i) {
+    if (krait_map_sealed == 0 || addr == 0 || addr != krait_map_addr || i >= krait_map_n) {
+        return -1;
+    }
+    return (int)(*(const unsigned char *)(uintptr_t)(addr + i));
+}
+
+static int krait_copy_fd(int fd, unsigned char *dst, unsigned long n) {
+    unsigned long off = 0;
+    while (off < n) {
+        ssize_t got = pread(fd, dst + off, (size_t)(n - off), (off_t)off);
+        if (got <= 0) {
+            return -1;
+        }
+        off = off + (unsigned long)got;
+    }
+    return 0;
+}
+
+static unsigned long krait_map_private_copy(void) {
+    void *p;
+    if (krait_map_fd < 0) {
+        return 0;
+    }
+    p = mmap(0, (size_t)krait_map_n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (p == MAP_FAILED) {
+        return 0;
+    }
+    if (krait_copy_fd(krait_map_fd, (unsigned char *)p, krait_map_n) != 0) {
+        munmap(p, (size_t)krait_map_n);
+        return 0;
+    }
+    if (mprotect(p, (size_t)krait_map_n, PROT_READ) != 0) {
+        munmap(p, (size_t)krait_map_n);
+        return 0;
+    }
+    return (unsigned long)(uintptr_t)p;
+}
+
+#ifdef __linux__
+static unsigned long krait_map_memfd_copy(int *out_fd) {
+    int fd;
+    void *p;
+    unsigned char *tmp;
+    fd = memfd_create("krait-map", MFD_ALLOW_SEALING);
+    if (fd < 0) {
+        return 0;
+    }
+    if (ftruncate(fd, (off_t)krait_map_n) != 0) {
+        close(fd);
+        return 0;
+    }
+    tmp = (unsigned char *)mmap(0, (size_t)krait_map_n, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (tmp == MAP_FAILED) {
+        close(fd);
+        return 0;
+    }
+    if (krait_copy_fd(krait_map_fd, tmp, krait_map_n) != 0) {
+        munmap(tmp, (size_t)krait_map_n);
+        close(fd);
+        return 0;
+    }
+    munmap(tmp, (size_t)krait_map_n);
+    if (fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL) != 0) {
+        close(fd);
+        return 0;
+    }
+    p = mmap(0, (size_t)krait_map_n, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (p == MAP_FAILED) {
+        close(fd);
+        return 0;
+    }
+    *out_fd = fd;
+    return (unsigned long)(uintptr_t)p;
+}
+#endif
+
+unsigned long krait_map_seal(void) {
+    unsigned long next;
+    int next_fd = -1;
+    if (krait_map_addr == 0 || krait_map_n == 0) {
+        return 0;
+    }
+    if (krait_map_sealed != 0) {
+        return krait_map_addr;
+    }
+#ifdef __linux__
+    next = krait_map_memfd_copy(&next_fd);
+    if (next == 0) {
+        next = krait_map_private_copy();
+        next_fd = -1;
+    }
+#else
+    next = krait_map_private_copy();
+#endif
+    if (next == 0) {
+        return 0;
+    }
+    if (krait_map_addr != 0) {
+        munmap((void *)(uintptr_t)krait_map_addr, (size_t)krait_map_n);
+    }
+    if (krait_map_fd >= 0) {
+        close(krait_map_fd);
+    }
+    krait_map_fd = next_fd;
+    krait_map_addr = next;
+    krait_map_sealed = 1;
+    return krait_map_addr;
 }
 
 int krait_map_lock(void) {

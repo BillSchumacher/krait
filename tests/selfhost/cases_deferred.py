@@ -216,6 +216,30 @@ def test_map_lock_advise_and_direct(tmp: pathlib.Path) -> None:
     build_and_run(tmp, "map_ops", src, extra=["--unproved"])
 
 
+def test_map_seal_survives_truncate(tmp: pathlib.Path) -> None:
+    mapped = tmp / "sealed.bin"
+    mapped.write_bytes(b"hello-map")
+    src = write_file(
+        tmp / "map_seal.kr",
+        "fn main() -> i32 {\n"
+        f"    let s: str = \"{mapped}\";\n"
+        "    let m: usize = map_open(s);\n"
+        "    if m == 0 { return 1; }\n"
+        "    if map_sealed() != 0 { return 2; }\n"
+        "    if map_u8(m, 0) != -1 { return 3; }\n"
+        "    let sealed: usize = map_seal();\n"
+        "    if sealed == 0 { return 4; }\n"
+        "    if map_sealed() != 1 { return 5; }\n"
+        "    if map_u8(sealed, 0) != 104 { return 6; }\n"
+        "    if write_file(s, \"\") != 0 { return 7; }\n"
+        "    if map_u8(sealed, 0) != 104 { return 8; }\n"
+        "    if map_try_u8(sealed, 0) != 104 { return 9; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_and_run(tmp, "map_seal", src, extra=["--unproved"])
+
+
 def test_llvm_file_module(tmp: pathlib.Path) -> None:
     write_file(tmp / "outer.kr", "fn one() -> i32 { 1 }\n")
     main = write_file(

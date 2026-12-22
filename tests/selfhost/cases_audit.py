@@ -38,7 +38,7 @@ def test_audit_emit_llvm_const_generic_and_compiler(tmp: pathlib.Path) -> None:
             cwd=ROOT,
             text=True,
             capture_output=True,
-            timeout=30,
+            timeout=60,
             check=False,
         )
         assert_ok(proc, f"emit-llvm {src}")

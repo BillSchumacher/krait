@@ -609,6 +609,9 @@ fn builtin_low(t: &Tab, name: usize) -> Ty {
     if name_eq_lit(t, name, "map_unlock") { return ty_i32(); }
     if name_eq_lit(t, name, "map_advise") { return ty_i32(); }
     if name_eq_lit(t, name, "read_direct") { return ty_str(); }
+    if name_eq_lit(t, name, "map_seal") { return ty_usize(); }
+    if name_eq_lit(t, name, "map_sealed") { return ty_i32(); }
+    if name_eq_lit(t, name, "map_u8") { return ty_i32(); }
     ty_err()
 }
 
