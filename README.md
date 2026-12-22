@@ -106,7 +106,7 @@ From a release tarball:
 KRAIT_BIN=./krait ./scripts/selfcompile.sh
 ```
 
-CI downloads the `v0.1.3` self-hosted binary and runs the same bootstrap, plus `scripts/release.sh`, without cargo:
+CI downloads the `v0.1.4` self-hosted binary and runs the same bootstrap, plus `scripts/release.sh`, without cargo:
 
 ```bash
 ./scripts/ci-bootstrap.sh
