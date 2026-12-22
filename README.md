@@ -70,7 +70,7 @@ python3 python/tests/test_bf16_kernel.py
 ```
 
 - `krait check` type-checks, borrow-checks, and discharges proof obligations.
-- `krait build` emits a native binary. Proved builds drop bounds and overflow checks that were discharged. `--unproved` and debug builds keep the checked panics, so safe code stays memory-safe.
+- `krait build` emits a native binary. Proved builds drop bounds and overflow checks that were discharged. `--unproved` and debug builds keep the checked panics, so safe code stays memory-safe. An ordinary build asks clang for `-O1`. `--debug` asks for `-O0`, and `--release` asks for `-O3`.
 - `krait test` builds a `.kr` file and runs it. `main` returns `0` on success.
 - `krait axioms` prints the axiom manifest.
 - `krait prove` discharges integer `ensures` clauses with Z3, or with CVC5 when `--solver cvc5` is set. Those clauses may use `+`, `-`, `*`, `/`, `%`, a bounded `forall`, array indexing, `f32`/`f64` floating-point goals, a counted `while` loop, a counted `for` loop, and a `while` with an `invariant` clause. `krait prove --deep` uses that same Tier 1 check. A proved non-trivial `ensures` clause needs `z3` or `cvc5` on `PATH`. A proved result is cached under `.krait-cache`, or under `--cache-dir`, and reused when the solver and the verification condition match.

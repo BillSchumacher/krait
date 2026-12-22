@@ -331,16 +331,25 @@ fn emit_slice_piece(c: &mut Cc, at: Ty, piece: str) {
         emit_str(&mut c.out, piece);
         return;
     }
+    emit_live_e(c, at, piece);
+}
+
+fn emit_live_e(c: &mut Cc, at: Ty, piece: str) {
+    let n: usize = c.tmpn;
+    c.tmpn = c.tmpn + 1;
     emit_str(&mut c.out, "({ ");
     emit_ty(c, at);
-    emit_str(&mut c.out, " _sl");
-    emit_usize(&mut c.out, c.tmpn as usize);
-    c.tmpn = c.tmpn + 1;
+    emit_str(&mut c.out, " *_cg");
+    emit_usize(&mut c.out, n);
+    emit_str(&mut c.out, " = &(");
+    emit_ty(c, at);
+    emit_str(&mut c.out, "){0}; *_cg");
+    emit_usize(&mut c.out, n);
     emit_str(&mut c.out, " = ");
     emit_val(c, at, piece);
-    emit_str(&mut c.out, "; _sl");
-    emit_usize(&mut c.out, (c.tmpn - 1) as usize);
-    emit_str(&mut c.out, ".e; })");
+    emit_str(&mut c.out, "; _cg");
+    emit_usize(&mut c.out, n);
+    emit_str(&mut c.out, "->e; })");
 }
 
 fn emit_slice_cap(c: &mut Cc, cap: &mut Buf, at: Ty, piece: str) {
@@ -357,16 +366,7 @@ fn emit_cg_arg(c: &mut Cc, at: Ty, piece: str) {
         emit_str(&mut c.out, piece);
         return;
     }
-    emit_str(&mut c.out, "({ ");
-    emit_ty(c, got);
-    emit_str(&mut c.out, " _cg");
-    emit_usize(&mut c.out, c.tmpn as usize);
-    c.tmpn = c.tmpn + 1;
-    emit_str(&mut c.out, " = ");
-    emit_val(c, got, piece);
-    emit_str(&mut c.out, "; _cg");
-    emit_usize(&mut c.out, (c.tmpn - 1) as usize);
-    emit_str(&mut c.out, ".e; })");
+    emit_live_e(c, got, piece);
 }
 
 fn emit_val(c: &mut Cc, t: Ty, piece: str) {
@@ -566,16 +566,11 @@ fn emit_async_cg_ptr(c: &mut Cc, cap: &mut Buf, at: Ty, arg_piece: str, by_val: 
     emit_cap_ty(c, cap, Ty { kind: 9, is_ref: 0, is_mut: 0, sid: 0, elem: tab::arr_elem(got), cg: 1 });
     emit_str(cap, ")(");
     if by_val != 0 && got.is_ref == 0 && got.kind == 9 && got.sid != 0 && got.cg == 0 {
-        emit_str(cap, "({ ");
-        emit_cap_ty(c, cap, got);
-        emit_str(cap, " _cg = ");
-        if str_len(arg_piece) > 0 && str_byte(arg_piece, 0) == 123 {
-            emit_str(cap, "(");
-            emit_cap_ty(c, cap, got);
-            emit_str(cap, ")");
-        }
-        emit_str(cap, arg_piece);
-        emit_str(cap, "; _cg.e; })");
+        let save: Buf = c.out;
+        c.out = buf_new();
+        emit_live_e(c, got, arg_piece);
+        emit_str(cap, buf_str(&c.out));
+        c.out = save;
     } else {
         emit_str(cap, arg_piece);
     }

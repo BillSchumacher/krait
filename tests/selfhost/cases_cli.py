@@ -136,6 +136,74 @@ def test_cli_proved_and_unproved_safety(tmp: pathlib.Path) -> None:
         raise AssertionError("unproved at.kr dropped bounds panics")
 
 
+def test_cli_opt_levels(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "opt.kr",
+        "fn add(a: i32, b: i32) -> i32 { a + b }\n"
+        "fn main() -> i32 {\n"
+        "    if add(1, 2) == 3 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    for name, flags in (
+        ("dev", []),
+        ("debug", ["--debug"]),
+        ("release", ["--release"]),
+    ):
+        out = tmp / name
+        built = run_krait("build", src, "--unproved", LINK_FLAG, *TARGET_ARGS, *flags, "-o", str(out))
+        assert_ok(built, f"build {name}")
+        ran = subprocess.run([str(out)], capture_output=True, text=True, check=False)
+        if ran.returncode != 0:
+            raise AssertionError(f"{name} exited {ran.returncode}\n{ran.stderr}")
+
+    debug_ll = tmp / "debug.ll"
+    release_ll = tmp / "release.ll"
+    assert_ok(
+        run_krait(
+            "build",
+            src,
+            "--debug",
+            "--unproved",
+            "--emit-llvm",
+            "--emit-c",
+            str(tmp / "debug.c"),
+            "-o",
+            str(debug_ll),
+            *TARGET_ARGS,
+        ),
+        "debug llvm",
+    )
+    assert_ok(
+        run_krait(
+            "build",
+            src,
+            "--release",
+            "--unproved",
+            "--emit-llvm",
+            "--emit-c",
+            str(tmp / "release.c"),
+            "-o",
+            str(release_ll),
+            *TARGET_ARGS,
+        ),
+        "release llvm",
+    )
+    def ir_body(path: pathlib.Path) -> str:
+        lines = [
+            line
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if not line.startswith("source_filename") and not line.startswith("; ModuleID")
+        ]
+        return "\n".join(lines)
+
+    debug_ir = ir_body(debug_ll)
+    release_ir = ir_body(release_ll)
+    if "define " not in debug_ir or "define " not in release_ir:
+        raise AssertionError("optimized LLVM emission lost function definitions")
+    if debug_ir == release_ir:
+        raise AssertionError("debug and release LLVM IR should differ")
+
+
 def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
     _ = tmp
     for name in ["README.md", "docs/SPEC.md", "docs/RETIRING_RUST.md"]:
