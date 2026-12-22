@@ -101,6 +101,7 @@ fn push_ty(out: &mut Buf, c: &Cc, t: Ty) {
     else if t.kind == 25 { emit_str(out, "Simd"); }
     else if t.kind == 26 { emit_str(out, "DeviceTensor"); }
     else if t.kind == 27 { emit_str(out, "T"); }
+    else if t.kind == 28 { emit_str(out, "!"); }
     else { push_scalar(out, t.kind); }
 }
 

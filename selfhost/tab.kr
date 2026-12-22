@@ -40,6 +40,7 @@ fn ty_fp8e5() -> Ty { Ty { kind: 24, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 
 fn ty_simd(lanes: u8, elem: u8) -> Ty { Ty { kind: 25, is_ref: 0, is_mut: 0, sid: lanes, elem: elem, cg: 0 } }
 fn ty_dev_tensor(sid: u8, elem: u8, dev: u8) -> Ty { Ty { kind: 26, is_ref: 0, is_mut: 0, sid: sid, elem: elem, cg: dev } }
 fn ty_param(slot: u8) -> Ty { Ty { kind: 27, is_ref: 0, is_mut: 0, sid: slot, elem: 0, cg: 0 } }
+fn ty_never() -> Ty { Ty { kind: 28, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
 
 fn elem_kind(elem: u8) -> u8 {
     if elem == 0 { return 1; }
@@ -107,6 +108,9 @@ fn ty_compat(a: Ty, b: Ty) -> bool {
         return true;
     }
     if (a.kind == 27 || b.kind == 27) && a.is_ref == b.is_ref {
+        return true;
+    }
+    if a.kind == 28 || b.kind == 28 {
         return true;
     }
     if a.is_ref == 1 && b.is_ref == 1 && a.kind == b.kind && a.sid == b.sid && a.elem == b.elem && a.cg == b.cg {
