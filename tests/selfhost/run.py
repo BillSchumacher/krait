@@ -476,18 +476,27 @@ def test_emit_llvm(tmp: pathlib.Path) -> None:
 def test_emit_llvm_direct(tmp: pathlib.Path) -> None:
     src = write_file(
         tmp / "direct.kr",
+        'extern "C" {\n    fn abs(n: i32) -> i32\n        requires { true }\n}\n'
+        "enum Color { Red, Green, Blue }\n"
+        "fn color_code(c: Color) -> i32 {\n"
+        "    match c {\n"
+        "        Color::Red => 1,\n"
+        "        Color::Green => 2,\n"
+        "        _ => 3,\n"
+        "    }\n"
+        "}\n"
         "fn add_mul(a: i32, b: i32) -> i32 {\n"
-        "    let c: i32 = a + b;\n"
-        "    c * 2\n"
+        "    let c: i64 = (a + b) as i64;\n"
+        "    (c * 2) as i32\n"
         "}\n"
         "fn main() -> i32 {\n"
         "    let mut sum: i32 = 0;\n"
-        "    let mut i: i32 = 0;\n"
-        "    while i < 5 {\n"
+        "    for i in 0..5 {\n"
         "        sum = sum + i;\n"
-        "        i = i + 1;\n"
         "    }\n"
-        "    if sum == 10 && add_mul(3, 4) == 14 { return 0; }\n"
+        "    if sum == 10 && add_mul(3, 4) == 14 && color_code(Color::Green) == 2 && abs(-7) == 7 {\n"
+        "        return 0;\n"
+        "    }\n"
         "    1\n"
         "}\n",
     )
@@ -500,9 +509,12 @@ def test_emit_llvm_direct(tmp: pathlib.Path) -> None:
     ir = ll_path.read_text(encoding="utf-8")
     for needle in [
         "; Generated directly by krait --emit-llvm-direct",
+        "declare i32 @abs(i32)",
+        "define i32 @color_code(",
         "define i32 @add_mul(",
         "define i32 @main(",
-        "add i32",
+        "sext i32",
+        "trunc i64",
         "icmp slt i32",
     ]:
         if needle not in ir:
