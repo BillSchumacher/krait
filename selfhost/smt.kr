@@ -17,6 +17,7 @@
 // and the exit implication.
 mod cx;
 mod lex;
+mod smt_cache;
 mod smt_loop;
 mod tab;
 mod util;
@@ -574,11 +575,16 @@ fn proved_unsat(c: &Cc) -> bool {
     emit_str(&mut smt, c.cur_name);
     emit_str(&mut smt, ".smt2");
     let smt_path: str = buf_str(&smt);
+    if write_file(smt_path, c.vc) != 0 { return false; }
+    if smt_cache::hit(c, smt_path) { return true; }
     let mut outb: Buf = buf_new();
     emit_str(&mut outb, smt_path);
     emit_str(&mut outb, ".out");
     let text: str = run_solver(c, smt_path, buf_str(&outb));
-    if has_word(text, "unsat") { return true; }
+    if has_word(text, "unsat") {
+        smt_cache::store(c, smt_path);
+        return true;
+    }
     false
 }
 

@@ -6,11 +6,14 @@ License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import subprocess
 
 from harness import (
+    KRAIT,
     LINK_FLAG,
+    ROOT,
     TARGET_ARGS,
     assert_ok,
     run_krait,
@@ -499,6 +502,75 @@ def test_smt_annotated_while_contracts(tmp: pathlib.Path) -> None:
     rejected = run_krait("check", bad)
     if rejected.returncode == 0 or "K0320" not in rejected.stderr:
         raise AssertionError(f"expected K0320 for a false invariant, got: {rejected.stderr}")
+
+
+def test_smt_proof_cache(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "cache_ok.kr",
+        "fn id(x: i32) -> i32\n"
+        "    requires { x >= 0 }\n"
+        "    ensures { result == x }\n"
+        "{\n"
+        "    x\n"
+        "}\n"
+        "fn main() -> i32 { id(1) }\n",
+    )
+    cache = tmp / "proof-cache"
+    assert_ok(run_krait("check", src, "--cache-dir", str(cache)), "cache fill")
+    entries = list(cache.glob("z3-*"))
+    if len(entries) != 1:
+        raise AssertionError(f"expected one z3 cache entry, got: {entries}")
+
+    tools = tmp / "hash-only"
+    tools.mkdir()
+    sha = pathlib.Path("/usr/bin/sha256sum")
+    if not sha.exists():
+        sha = pathlib.Path("/usr/bin/shasum")
+    (tools / sha.name).symlink_to(sha)
+    env = os.environ.copy()
+    env["PATH"] = str(tools)
+
+    hit = subprocess.run(
+        [KRAIT, "check", src, "--cache-dir", str(cache)],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert_ok(hit, "cache hit without solver")
+
+    miss = subprocess.run(
+        [KRAIT, "check", src, "--cache-dir", str(tmp / "empty-cache")],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if miss.returncode == 0 or "K0320" not in miss.stderr:
+        raise AssertionError(f"expected K0320 on a cache miss without a solver, got: {miss.stderr}")
+
+    changed = write_file(
+        tmp / "cache_changed.kr",
+        "fn id(x: i32) -> i32\n"
+        "    requires { x >= 0 }\n"
+        "    ensures { result == x + 1 }\n"
+        "{\n"
+        "    x\n"
+        "}\n"
+        "fn main() -> i32 { id(1) }\n",
+    )
+    stale = subprocess.run(
+        [KRAIT, "check", changed, "--cache-dir", str(cache)],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if stale.returncode == 0 or "K0320" not in stale.stderr:
+        raise AssertionError(f"expected K0320 after the contract changed, got: {stale.stderr}")
 
 
 def test_fnattrs_total_rtchk_specialize_grad(tmp: pathlib.Path) -> None:
