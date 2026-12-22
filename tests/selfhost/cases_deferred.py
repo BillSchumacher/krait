@@ -471,6 +471,42 @@ def test_async_future_captures_i32_args(tmp: pathlib.Path) -> None:
     build_and_run(tmp, "async_args", src, extra=["--unproved"])
 
 
+def test_async_future_bool_and_usize_results(tmp: pathlib.Path) -> None:
+    flag = write_file(
+        tmp / "async_bool.kr",
+        "async fn ready() -> bool { true }\n"
+        "fn main() -> i32 {\n"
+        "    let fut: Future = ready();\n"
+        "    if block_on(pin(fut)) { 0 } else { 1 }\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_bool", flag, extra=["--unproved"])
+    wide = write_file(
+        tmp / "async_usize.kr",
+        "async fn wide() -> usize {\n"
+        "    let n: usize = 2000000000 as usize;\n"
+        "    n + n\n"
+        "}\n"
+        "fn main() -> i32 {\n"
+        "    let fut: Future = wide();\n"
+        "    let got: usize = block_on(pin(fut));\n"
+        "    let expect: usize = 2000000000 as usize;\n"
+        "    if got == expect + expect { 0 } else { 1 }\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_usize", wide, extra=["--unproved"])
+    bad = write_file(
+        tmp / "async_str.kr",
+        "async fn name() -> str { \"x\" }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    assert_err_contains(
+        run_krait("check", bad, "--unproved"),
+        "K0201",
+        "async fn needs i32 parameters",
+    )
+
+
 def test_llvm_file_module(tmp: pathlib.Path) -> None:
     write_file(tmp / "outer.kr", "fn one() -> i32 { 1 }\n")
     main = write_file(

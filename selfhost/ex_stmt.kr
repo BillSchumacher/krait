@@ -273,7 +273,8 @@ fn emit_let(c: &mut Cc) {
     }
     c.want = saved_want;
     borrow::bind_let(c, name, init.is_ref as i32);
-    let lin_ty: Ty = if annot.kind != 0 { annot } else { init };
+    let bound: Ty = if annot.kind != 0 { tab::adopt_async_ret(annot, init) } else { init };
+    let lin_ty: Ty = bound;
     borrow::note_lin(c, name, lin_ty);
     range::note_let(c, name);
     expect(c, lex::kind_semi());
@@ -287,7 +288,7 @@ fn emit_let(c: &mut Cc) {
         c.tab.diag_let = 0;
         c.tab.diag_at_set = 0;
     }
-    let ty: Ty = if annot.kind != 0 { annot } else { init };
+    let ty: Ty = bound;
     tens::emit_bind(c, ty, name, init, piece);
     add_local(&mut c.tab, name, ty);
 }
