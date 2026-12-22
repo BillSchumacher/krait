@@ -117,7 +117,7 @@ fn emit_fn(c: &mut Cc) {
     c.tab.tp_cnt = 0;
 }
 fn slice_param(c: &mut Cc, fid: usize, pty: Ty, k: u8) -> Ty {
-    if tab::slice_ref(pty) == false { return pty; }
+    if tab::slice_ty(pty) == false { return pty; }
     let slices: usize = tab::slice_params(&c.tab, fid);
     let total: usize = c.tab.cg_cnt;
     if slices == 0 || total < slices { c.tab.err = 1; return pty; }
@@ -125,7 +125,7 @@ fn slice_param(c: &mut Cc, fid: usize, pty: Ty, k: u8) -> Ty {
     let mut seen: usize = 0;
     let mut i: u8 = 0;
     while i < k {
-        if tab::slice_ref(tab::get_ty(&c.tab.fn_ptys, off + i as usize)) { seen = seen + 1; }
+        if tab::slice_ty(tab::get_ty(&c.tab.fn_ptys, off + i as usize)) { seen = seen + 1; }
         i = i + 1;
     }
     let mut out: Ty = pty;
@@ -139,7 +139,7 @@ fn emit_async_restore(c: &mut Cc, pty: Ty) {
         emit_str(&mut c.out, "*)");
         return;
     }
-    if pty.is_ref != 0 || (pty.is_ref == 0 && pty.kind == 9 && pty.cg != 0) {
+    if pty.is_ref != 0 || (pty.is_ref == 0 && pty.kind == 9 && (pty.cg != 0 || tab::slice_ty(pty))) {
         emit_str(&mut c.out, "(");
         emit_ty(c, pty);
         emit_str(&mut c.out, ")");

@@ -345,7 +345,7 @@ fn note_slice_lens(c: &mut Cc, poff: usize, arity: u8) {
     let mut extra: u8 = 0;
     while k < arity {
         let pty: Ty = get_ty(&c.tab.fn_ptys, poff + k as usize);
-        if tab::slice_ref(pty) {
+        if tab::slice_ty(pty) {
             extra = extra + 1;
             let slot: u8 = (c.tab.cg_cnt as u8) + extra;
             push_u32(&mut c.tab.cg_names, intern_lit(&mut c.tab, slice_len_lit(slot)));

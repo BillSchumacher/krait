@@ -477,4 +477,70 @@ def test_async_slice_ref_params(tmp: pathlib.Path) -> None:
     build_and_run(tmp, "async_slice_ref_ret", ret, extra=["--unproved"])
 
 
+def test_async_byval_slices(tmp: pathlib.Path) -> None:
+    plain = write_file(
+        tmp / "slice_byval.kr",
+        "fn first(xs: [i32]) -> i32 { xs[0] }\n"
+        "fn again(xs: [i32]) -> i32 { first(xs) }\n"
+        "fn id(xs: [i32]) -> [i32] { xs }\n"
+        "fn main() -> i32 {\n"
+        "    let a: [i32; 2] = [3, 4];\n"
+        "    if first(a) != 3 { return 1; }\n"
+        "    if first(&a) != 3 { return 2; }\n"
+        "    if again(a) != 3 { return 3; }\n"
+        "    let xs: [i32] = a;\n"
+        "    if xs[1] != 4 { return 4; }\n"
+        "    let got: [i32] = id(a);\n"
+        "    if got[0] != 3 { return 5; }\n"
+        "    if got[1] != 4 { return 6; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_and_run(tmp, "slice_byval", plain, extra=["--unproved"])
+
+    src = write_file(
+        tmp / "async_slice_byval.kr",
+        "async fn first(xs: [i32]) -> i32 { xs[0] }\n"
+        "async fn id(xs: [i32]) -> [i32] { xs }\n"
+        "fn main() -> i32 {\n"
+        "    let a: [i32; 2] = [3, 4];\n"
+        "    let fut: Future = first(a);\n"
+        "    if block_on(pin(fut)) != 3 { return 1; }\n"
+        "    let ref_fut: Future = first(&a);\n"
+        "    if block_on(pin(ref_fut)) != 3 { return 2; }\n"
+        "    let lit: Future = first([5, 6]);\n"
+        "    if block_on(pin(lit)) != 5 { return 3; }\n"
+        "    let id_fut: Future = id(a);\n"
+        "    let got: [i32] = block_on(pin(id_fut));\n"
+        "    if got[0] != 3 { return 4; }\n"
+        "    if got[1] != 4 { return 5; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_slice_byval", src, extra=["--unproved"])
+
+    held = write_file(
+        tmp / "async_slice_byval_hold.kr",
+        "async fn first(xs: [i32]) -> i32 { xs[0] }\n"
+        "fn main() -> i32 {\n"
+        "    let mut a: [i32; 2] = [3, 4];\n"
+        "    let fut: Future = first(a);\n"
+        "    a[0] = 8;\n"
+        "    block_on(pin(fut))\n"
+        "}\n",
+    )
+    assert_err_contains(run_krait("check", held, "--unproved"), "K0403")
+
+    bad = write_file(
+        tmp / "async_slice_byval_bad.kr",
+        "async fn first(xs: [i32]) -> i32 { xs[0] }\n"
+        "fn main() -> i32 {\n"
+        "    let a: [u8; 2] = [3, 4];\n"
+        "    let fut: Future = first(a);\n"
+        "    block_on(pin(fut))\n"
+        "}\n",
+    )
+    assert_err_contains(run_krait("check", bad, "--unproved"), "K0201")
+
+
 
