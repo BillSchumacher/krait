@@ -120,18 +120,7 @@ fn emit_async_restore(c: &mut Cc, pty: Ty) {
     else { emit_scalar_c(c, pty.kind); }
     emit_str(&mut c.out, ")");
 }
-fn emit_async_thunk(c: &mut Cc, name: usize, fid: usize) {
-    if fid >= buf_len(&c.tab.fn_async) || buf_byte(&c.tab.fn_async, fid) == 0 { return; }
-    emit_nl(&mut c.out);
-    emit_str(&mut c.out, "static unsigned long krait_async_thunk_");
-    ex::emit_fn_cname(c, name);
-    emit_str(&mut c.out, "(void) { return ");
-    let ret: Ty = get_ty(&c.tab.fn_ret, fid);
-    if tab::async_f32(ret.kind) { emit_str(&mut c.out, "krait_f32_bits("); }
-    else if tab::async_f64(ret.kind) { emit_str(&mut c.out, "krait_f64_bits("); }
-    else { emit_str(&mut c.out, "(unsigned long)"); }
-    ex::emit_fn_cname(c, name);
-    emit_str(&mut c.out, "(");
+fn emit_async_thunk_args(c: &mut Cc, fid: usize) {
     let arity: usize = buf_byte(&c.tab.fn_arity, fid) as usize;
     let off: usize = read_u32(&c.tab.fn_poff, fid);
     let mut k: usize = 0;
@@ -145,6 +134,29 @@ fn emit_async_thunk(c: &mut Cc, name: usize, fid: usize) {
         if tab::async_f32(pty.kind) || tab::async_f64(pty.kind) { emit_str(&mut c.out, ")"); }
         k = k + 1;
     }
+}
+fn emit_async_thunk(c: &mut Cc, name: usize, fid: usize) {
+    if fid >= buf_len(&c.tab.fn_async) || buf_byte(&c.tab.fn_async, fid) == 0 { return; }
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "static unsigned long krait_async_thunk_");
+    ex::emit_fn_cname(c, name);
+    emit_str(&mut c.out, "(void) { ");
+    let ret: Ty = get_ty(&c.tab.fn_ret, fid);
+    if tab::async_unit(ret.kind) {
+        ex::emit_fn_cname(c, name);
+        emit_str(&mut c.out, "(");
+        emit_async_thunk_args(c, fid);
+        emit_str(&mut c.out, "); return 0; }");
+        emit_nl(&mut c.out);
+        return;
+    }
+    emit_str(&mut c.out, "return ");
+    if tab::async_f32(ret.kind) { emit_str(&mut c.out, "krait_f32_bits("); }
+    else if tab::async_f64(ret.kind) { emit_str(&mut c.out, "krait_f64_bits("); }
+    else { emit_str(&mut c.out, "(unsigned long)"); }
+    ex::emit_fn_cname(c, name);
+    emit_str(&mut c.out, "(");
+    emit_async_thunk_args(c, fid);
     emit_str(&mut c.out, ")");
     if tab::async_f32(ret.kind) || tab::async_f64(ret.kind) { emit_str(&mut c.out, ")"); }
     emit_str(&mut c.out, "; }");
