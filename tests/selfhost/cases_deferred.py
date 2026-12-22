@@ -73,7 +73,7 @@ def test_cdylib_gpu_and_tools(tmp: pathlib.Path) -> None:
     if not lib.is_file():
         raise AssertionError("cdylib output missing")
     kind = subprocess.run(["file", str(lib)], capture_output=True, text=True, check=False)
-    if "shared object" not in kind.stdout:
+    if "shared object" not in kind.stdout and "shared library" not in kind.stdout:
         raise AssertionError(kind.stdout)
 
     gpu_out = tmp / "gpu_dot"

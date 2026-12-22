@@ -31,7 +31,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld gcc libc6-dev
+          sudo apt-get install -y clang lld gcc libc6-dev z3 cvc5
+      - name: Install Darwin SMT solvers
+        if: runner.os == 'macOS'
+        run: brew install z3 cvc5
       - name: Bootstrap, test, and package from the release binary
         env:
           KRAIT_TARGET: ${{ matrix.target }}

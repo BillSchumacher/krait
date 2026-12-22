@@ -73,7 +73,7 @@ python3 python/tests/test_bf16_kernel.py
 - `krait build` emits a native binary. Proved builds drop bounds and overflow checks that were discharged. `--unproved` and debug builds keep the checked panics, so safe code stays memory-safe.
 - `krait test` builds a `.kr` file and runs it. `main` returns `0` on success.
 - `krait axioms` prints the axiom manifest.
-- `krait prove` discharges integer `ensures` clauses with Z3, or with CVC5 when `--solver cvc5` is set. `krait prove --deep` uses that same Tier 1 check.
+- `krait prove` discharges integer `ensures` clauses with Z3, or with CVC5 when `--solver cvc5` is set. `krait prove --deep` uses that same Tier 1 check. A proved non-trivial `ensures` clause needs `z3` or `cvc5` on `PATH`.
 - Generic calls may omit turbofish when the argument types or the expected type determine the type arguments. `#[specialize]` emits `name_specialized_...` clones. `#[grad]` on an `f32` arithmetic function emits scalar derivatives named `name_grad0`, `name_grad1`, and so on.
 - `map_open`, `map_len`, and `map_try_u8` read a mapped file. `map_try_u8` returns `-1` when the index is out of range or the mapping faults. `lock_enter` and `lock_leave` reject a lock level that is not higher than the level already held.
 - `krait build --target linux-amd64 --static` emits a self-contained static Linux binary. Go-style aliases (`linux-amd64`, `linux-arm64`, `darwin-arm64`) and musl triples are accepted.
