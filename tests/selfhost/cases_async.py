@@ -83,3 +83,45 @@ def test_async_ref_params(tmp: pathlib.Path) -> None:
         "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
     )
 
+
+def test_async_array_ref_params(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "async_array_ref.kr",
+        "async fn first(xs: &[i32; 2]) -> i32 { xs[0] }\n"
+        "async fn bump(xs: &mut [i32; 2]) -> i32 { xs[0] = 9; xs[0] }\n"
+        "fn main() -> i32 {\n"
+        "    let xs: [i32; 2] = [4, 5];\n"
+        "    let seen: Future = first(&xs);\n"
+        "    if block_on(pin(seen)) != 4 { return 1; }\n"
+        "    let mut ys: [i32; 2] = [1, 2];\n"
+        "    let bumped: Future = bump(&mut ys);\n"
+        "    if block_on(pin(bumped)) != 9 { return 2; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_array_ref", src, extra=["--unproved"])
+
+    held = write_file(
+        tmp / "async_array_ref_hold.kr",
+        "async fn bump(xs: &mut [i32; 2]) -> i32 { xs[0] = 9; xs[0] }\n"
+        "fn main() -> i32 {\n"
+        "    let mut ys: [i32; 2] = [1, 2];\n"
+        "    let fut: Future = bump(&mut ys);\n"
+        "    ys[0] = 8;\n"
+        "    block_on(pin(fut))\n"
+        "}\n",
+    )
+    assert_err_contains(run_krait("check", held, "--unproved"), "K0403")
+
+    ret = write_file(
+        tmp / "async_array_ref_ret.kr",
+        "async fn id(xs: &[i32; 2]) -> &[i32; 2] { xs }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    assert_err_contains(
+        run_krait("check", ret, "--unproved"),
+        "K0201",
+        "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
+    )
+
+
