@@ -91,9 +91,16 @@ fn runtime_asm(target: str) -> str {
     "selfhost/rt_amd64.s"
 }
 
-fn link_c(c_path: str, bin_path: str, target: str, static_link: i32, runtime: str, rt_c: str, rt_s: str) -> i32 {
+fn opt_flag(level: i32) -> str {
+    if level >= 3 { return "-O3"; }
+    if level <= 0 { return "-O0"; }
+    "-O1"
+}
+
+fn link_c(c_path: str, bin_path: str, target: str, static_link: i32, runtime: str, rt_c: str, rt_s: str, level: i32) -> i32 {
     let mut args: Buf = buf_new();
     let triple: str = canonical_target(target);
+    push_arg(&mut args, opt_flag(level));
     if str_len(target) != 0 {
         push_arg(&mut args, "-target");
         push_arg(&mut args, triple);
@@ -121,9 +128,10 @@ fn link_c(c_path: str, bin_path: str, target: str, static_link: i32, runtime: st
     exec("clang", &args)
 }
 
-fn link_shared(c_path: str, bin_path: str, target: str, rt_c: str, rt_s: str) -> i32 {
+fn link_shared(c_path: str, bin_path: str, target: str, rt_c: str, rt_s: str, level: i32) -> i32 {
     let mut args: Buf = buf_new();
     let triple: str = canonical_target(target);
+    push_arg(&mut args, opt_flag(level));
     if str_len(target) != 0 {
         push_arg(&mut args, "-target");
         push_arg(&mut args, triple);
@@ -139,9 +147,10 @@ fn link_shared(c_path: str, bin_path: str, target: str, rt_c: str, rt_s: str) ->
     exec("clang", &args)
 }
 
-fn emit_llvm(c_path: str, ll_path: str, target: str) -> i32 {
+fn emit_llvm(c_path: str, ll_path: str, target: str, level: i32) -> i32 {
     let mut args: Buf = buf_new();
     let triple: str = canonical_target(target);
+    push_arg(&mut args, opt_flag(level));
     if str_len(target) != 0 {
         push_arg(&mut args, "-target");
         push_arg(&mut args, triple);

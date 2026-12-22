@@ -30,6 +30,8 @@ struct Job {
     unproved: i32,
     emit_llvm: i32,
     emit_llvm_direct: i32,
+    release: i32,
+    debug: i32,
     bad: i32,
     bad_opt: str,
     solver: str,
@@ -139,7 +141,7 @@ fn cmd_test() -> i32 {
         eprint_line("test build failed");
         return 1;
     }
-    if link_user(cpath, bin, job.target, job.static_link, job.runtime) != 0 {
+    if link_user(cpath, bin, job.target, job.static_link, job.runtime, opt_level(&job)) != 0 {
         eprint_line("test build failed");
         return 1;
     }
@@ -206,7 +208,7 @@ fn release_build(bin: str, target: str) -> i32 {
     }
     let cpath: str = with_dot_c(bin);
     if write_file(cpath, emit_ty::finish(&mut c)) != 0 { return 1; }
-    if link_user(cpath, bin, target, 1, "") != 0 {
+    if link_user(cpath, bin, target, 1, "", 3) != 0 {
         eprint_line("release failed: link");
         return 1;
     }
@@ -253,7 +255,7 @@ fn emit_and_link(c: &mut Cc, job: &Job) -> i32 {
             eprint_k0901("could not write intermediate C file");
             return 2;
         }
-        if link::emit_llvm(cpath, llpath, job.target) != 0 {
+        if link::emit_llvm(cpath, llpath, job.target, opt_level(job)) != 0 {
             eprint_k0901("LLVM IR emission failed");
             return 2;
         }
@@ -282,14 +284,14 @@ fn emit_and_link(c: &mut Cc, job: &Job) -> i32 {
     }
     if str_len(bin) == 0 { return 0; }
     if str_eq(job.crate_type, "cdylib") {
-        if link_shared_user(cpath, bin, job.target) != 0 {
+        if link_shared_user(cpath, bin, job.target, opt_level(job)) != 0 {
             eprint_k0901("linker step failed");
             return 2;
         }
         let _ax: i32 = write_file(axioms_path(bin), diag::axioms_json(job.path, c));
         return 1;
     }
-    if link_user(cpath, bin, job.target, job.static_link, job.runtime) != 0 {
+    if link_user(cpath, bin, job.target, job.static_link, job.runtime, opt_level(job)) != 0 {
         eprint_k0901("linker step failed");
         return 2;
     }
@@ -345,7 +347,7 @@ fn legacy() -> i32 {
     if cc::compile_path(&mut c, path) != 0 { return 1; }
     if write_file(outp, emit_ty::finish(&mut c)) != 0 { return 1; }
     if str_len(binp) == 0 { return 0; }
-    link_user(outp, binp, target, static_link, runtime)
+    link_user(outp, binp, target, static_link, runtime, 1)
 }
 
 fn parse_from(from: usize) -> Job {
@@ -356,7 +358,9 @@ fn parse_from(from: usize) -> Job {
         if str_eq(a, "--static") { job.static_link = 1; i = i + 1; }
         else if str_eq(a, "--dynamic") { job.static_link = 0; i = i + 1; }
         else if str_eq(a, "--json") { job.json = 1; i = i + 1; }
-        else if str_eq(a, "--unproved") || str_eq(a, "--debug") { job.unproved = 1; i = i + 1; }
+        else if str_eq(a, "--unproved") { job.unproved = 1; i = i + 1; }
+        else if str_eq(a, "--debug") { job.unproved = 1; job.debug = 1; i = i + 1; }
+        else if str_eq(a, "--release") { job.release = 1; i = i + 1; }
         else if str_eq(a, "--emit-llvm") { job.emit_llvm = 1; i = i + 1; }
         else if str_eq(a, "--emit-llvm-direct") { job.emit_llvm_direct = 1; i = i + 1; }
         else if is_skip(a) { i = i + 1; }
@@ -405,6 +409,8 @@ fn blank_job() -> Job {
         unproved: 0,
         emit_llvm: 0,
         emit_llvm_direct: 0,
+        release: 0,
+        debug: 0,
         bad: 0,
         bad_opt: "",
         solver: "",
@@ -421,7 +427,13 @@ fn arm(c: &mut Cc, job: &Job) {
 }
 
 fn is_skip(a: str) -> bool {
-    str_eq(a, "--release") || str_eq(a, "--deep")
+    str_eq(a, "--deep")
+}
+
+fn opt_level(job: &Job) -> i32 {
+    if job.release == 1 { return 3; }
+    if job.debug == 1 { return 0; }
+    1
 }
 
 fn is_valued(a: str) -> bool {
@@ -495,11 +507,11 @@ fn axioms_path(bin: str) -> str {
     buf_str(&b)
 }
 
-fn link_shared_user(cpath: str, bin: str, target: str) -> i32 {
-    link::link_shared(cpath, bin, target, "", "")
+fn link_shared_user(cpath: str, bin: str, target: str, level: i32) -> i32 {
+    link::link_shared(cpath, bin, target, "", "", level)
 }
 
-fn link_user(cpath: str, bin: str, target: str, static_link: i32, archive: str) -> i32 {
+fn link_user(cpath: str, bin: str, target: str, static_link: i32, archive: str, level: i32) -> i32 {
     let mut rtc: str = "";
     let mut rts: str = "";
     if str_len(archive) == 0 {
@@ -507,7 +519,7 @@ fn link_user(cpath: str, bin: str, target: str, static_link: i32, archive: str) 
         rts = link::runtime_asm(target);
         if emit_krait_runtime(rtc) != 0 { return 1; }
     }
-    link::link_c(cpath, bin, target, static_link, archive, rtc, rts)
+    link::link_c(cpath, bin, target, static_link, archive, rtc, rts, level)
 }
 
 fn print_pref(pref: str, path: str) {
