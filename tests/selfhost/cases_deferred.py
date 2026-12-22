@@ -5,10 +5,12 @@ License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
 
 from __future__ import annotations
 
+import json
 import pathlib
 import subprocess
 
 from harness import (
+    KRAIT,
     LINK_FLAG,
     TARGET_ARGS,
     assert_err_contains,
@@ -17,6 +19,24 @@ from harness import (
     run_krait,
     write_file,
 )
+
+
+def lsp_frame(payload: dict) -> bytes:
+    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    return b"Content-Length: " + str(len(body)).encode("ascii") + b"\r\n\r\n" + body
+
+
+def lsp_messages(raw: bytes) -> list[dict]:
+    messages: list[dict] = []
+    rest = raw
+    while rest:
+        header, sep, rest = rest.partition(b"\r\n\r\n")
+        if not sep:
+            raise AssertionError(raw)
+        length = int(header.split(b":", 1)[1])
+        messages.append(json.loads(rest[:length]))
+        rest = rest[length:]
+    return messages
 
 
 def test_specialize_and_grad(tmp: pathlib.Path) -> None:
@@ -88,10 +108,49 @@ def test_cdylib_gpu_and_tools(tmp: pathlib.Path) -> None:
     if "gpu_dot" not in metal_text or "a[0] * b[0]" not in metal_text:
         raise AssertionError("missing Metal kernel body")
 
-    lsp = run_krait("lsp")
-    assert_ok(lsp, "lsp")
-    if "krait-lsp" not in lsp.stdout:
-        raise AssertionError(lsp.stdout)
+    lsp = subprocess.run(
+        [KRAIT, "lsp"],
+        input=lsp_frame({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        capture_output=True,
+        check=False,
+    )
+    if lsp.returncode != 0:
+        raise AssertionError(lsp.stderr)
+    replies = lsp_messages(lsp.stdout)
+    if not replies or replies[0].get("result", {}).get("serverInfo", {}).get("name") != "krait-lsp":
+        raise AssertionError(replies)
+
+
+def test_lsp_publishes_goal_status(tmp: pathlib.Path) -> None:
+    _ = tmp
+    src = "fn main() -> i32 {\n    let xs: [i32; 4] = [1, 2, 3, 4];\n    xs[4]\n}\n"
+    payload = b"".join(
+        [
+            lsp_frame({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+            lsp_frame(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/didOpen",
+                    "params": {"textDocument": {"uri": "file:///tmp/oob.kr", "text": src}},
+                }
+            ),
+            lsp_frame({"jsonrpc": "2.0", "id": 2, "method": "shutdown"}),
+            lsp_frame({"jsonrpc": "2.0", "method": "exit"}),
+        ]
+    )
+    lsp = subprocess.run([KRAIT, "lsp"], input=payload, capture_output=True, check=False)
+    if lsp.returncode != 0:
+        raise AssertionError(lsp.stderr)
+    replies = lsp_messages(lsp.stdout)
+    published = next((m for m in replies if m.get("method") == "textDocument/publishDiagnostics"), None)
+    if published is None:
+        raise AssertionError(replies)
+    diags = published.get("params", {}).get("diagnostics") or []
+    if not diags or diags[0].get("code") != "K0301":
+        raise AssertionError(diags)
+    message = diags[0].get("message", "")
+    if not message.startswith("false:") or "4 < 4" not in message:
+        raise AssertionError(message)
 
 
 def test_async_map_and_locks(tmp: pathlib.Path) -> None:

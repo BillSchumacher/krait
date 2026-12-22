@@ -162,6 +162,16 @@ def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
 
 
 def test_pkg_writes_workspace_version(tmp: pathlib.Path) -> None:
+    missing = subprocess.run(
+        [KRAIT, "pkg"],
+        cwd=tmp,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if missing.returncode == 0 or "missing krait.toml" not in missing.stderr:
+        raise AssertionError(missing.stderr)
+    (tmp / "krait.toml").write_text('name = "demo"\nversion = "1.2.3"\n', encoding="utf-8")
     proc = subprocess.run(
         [KRAIT, "pkg"],
         cwd=tmp,
@@ -172,5 +182,7 @@ def test_pkg_writes_workspace_version(tmp: pathlib.Path) -> None:
     assert_ok(proc, "pkg")
     lock = (tmp / "krait.lock").read_text(encoding="utf-8")
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    if f'version = \\"{version}\\"' not in lock and f'version = "{version}"' not in lock:
+    if 'name = "demo"' not in lock or 'version = "1.2.3"' not in lock:
+        raise AssertionError(lock)
+    if f'compiler = "{version}"' not in lock:
         raise AssertionError(lock)

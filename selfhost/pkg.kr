@@ -1,0 +1,108 @@
+// Package lockfile from krait.toml. The lock records the package and the compiler.
+mod util;
+use util::emit_str;
+
+fn skip_space(src: str, i: usize) -> usize {
+    let mut p: usize = i;
+    while p < str_len(src) {
+        let b: u8 = str_byte(src, p);
+        if b != 32 && b != 9 && b != 13 { return p; }
+        p = p + 1;
+    }
+    p
+}
+
+fn key_at(src: str, i: usize, key: str) -> bool {
+    let n: usize = str_len(key);
+    if i + n > str_len(src) { return false; }
+    let mut k: usize = 0;
+    while k < n {
+        if str_byte(src, i + k) != str_byte(key, k) { return false; }
+        k = k + 1;
+    }
+    true
+}
+
+fn quoted_after(src: str, start: usize) -> str {
+    let mut i: usize = skip_space(src, start);
+    if i >= str_len(src) || str_byte(src, i) != 61 { return ""; }
+    i = skip_space(src, i + 1);
+    if i >= str_len(src) || str_byte(src, i) != 34 { return ""; }
+    i = i + 1;
+    let mut b: Buf = buf_new();
+    while i < str_len(src) && str_byte(src, i) != 34 && str_byte(src, i) != 10 {
+        buf_push(&mut b, str_byte(src, i));
+        i = i + 1;
+    }
+    if i >= str_len(src) || str_byte(src, i) != 34 { return ""; }
+    buf_str(&b)
+}
+
+fn manifest_field(src: str, key: str) -> str {
+    let mut i: usize = 0;
+    while i < str_len(src) {
+        if (i == 0 || str_byte(src, i - 1) == 10) && key_at(src, i, key) {
+            let got: str = quoted_after(src, i + str_len(key));
+            if str_len(got) != 0 { return got; }
+        }
+        i = i + 1;
+    }
+    ""
+}
+
+fn compiler_version() -> str {
+    if file_ok("VERSION") == 0 { return "0.1.9"; }
+    let text: str = read_file("VERSION");
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < str_len(text) {
+        let ch: u8 = str_byte(text, i);
+        if ch == 10 || ch == 13 { return buf_str(&b); }
+        buf_push(&mut b, ch);
+        i = i + 1;
+    }
+    if str_len(buf_str(&b)) == 0 { return "0.1.9"; }
+    buf_str(&b)
+}
+
+fn emit_quoted(body: &mut Buf, value: str) {
+    buf_push(body, 34);
+    emit_str(body, value);
+    buf_push(body, 34);
+}
+
+fn write_lock(name: str, version: str) -> i32 {
+    let mut body: Buf = buf_new();
+    emit_str(&mut body, "name = ");
+    emit_quoted(&mut body, name);
+    buf_push(&mut body, 10);
+    emit_str(&mut body, "version = ");
+    emit_quoted(&mut body, version);
+    buf_push(&mut body, 10);
+    emit_str(&mut body, "compiler = ");
+    emit_quoted(&mut body, compiler_version());
+    buf_push(&mut body, 10);
+    write_file("krait.lock", buf_str(&body))
+}
+
+fn fail(msg: str) -> i32 {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, msg);
+    buf_push(&mut b, 10);
+    eprint_str(buf_str(&b));
+    1
+}
+
+fn run() -> i32 {
+    if file_ok("krait.toml") == 0 { return fail("missing krait.toml"); }
+    let src: str = read_file("krait.toml");
+    let name: str = manifest_field(src, "name");
+    let version: str = manifest_field(src, "version");
+    if str_len(name) == 0 || str_len(version) == 0 { return fail("krait.toml needs name and version"); }
+    if write_lock(name, version) != 0 { return fail("cannot write krait.lock"); }
+    let mut ok: Buf = buf_new();
+    emit_str(&mut ok, "wrote krait.lock");
+    buf_push(&mut ok, 10);
+    print_str(buf_str(&ok));
+    0
+}

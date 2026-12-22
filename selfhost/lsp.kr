@@ -1,0 +1,333 @@
+// Language server: initialize, document checks, and diagnostic goal status.
+mod cc;
+mod cx;
+mod diag;
+mod util;
+use cx::cc_new;
+use cx::Cc;
+use util::emit_byte;
+use util::emit_str;
+use util::emit_usize;
+
+fn load_stdin(buf: &mut Buf) {
+    let text: str = read_file("/dev/stdin");
+    let mut i: usize = 0;
+    while i < str_len(text) {
+        buf_push(buf, str_byte(text, i));
+        i = i + 1;
+    }
+}
+
+fn buf_has(buf: &Buf, at: usize, text: str) -> bool {
+    let n: usize = str_len(text);
+    if at + n > buf_len(buf) { return false; }
+    let mut i: usize = 0;
+    while i < n {
+        if buf_byte(buf, at + i) != str_byte(text, i) { return false; }
+        i = i + 1;
+    }
+    true
+}
+
+fn header_end(buf: &Buf) -> usize {
+    let n: usize = buf_len(buf);
+    let mut i: usize = 0;
+    while i + 3 < n {
+        if buf_byte(buf, i) == 13 && buf_byte(buf, i + 1) == 10 && buf_byte(buf, i + 2) == 13 && buf_byte(buf, i + 3) == 10 {
+            return i + 4;
+        }
+        i = i + 1;
+    }
+    n
+}
+
+fn content_len(buf: &Buf, end: usize) -> usize {
+    let mut i: usize = 0;
+    while i + 15 < end {
+        if buf_has(buf, i, "Content-Length:") {
+            let mut p: usize = i + 15;
+            while p < end && (buf_byte(buf, p) == 32 || buf_byte(buf, p) == 9) { p = p + 1; }
+            let mut n: usize = 0;
+            while p < end && buf_byte(buf, p) >= 48 && buf_byte(buf, p) <= 57 {
+                n = n * 10 + (buf_byte(buf, p) - 48) as usize;
+                p = p + 1;
+            }
+            return n;
+        }
+        i = i + 1;
+    }
+    0
+}
+
+fn slice_buf(buf: &Buf, a: usize, b: usize) -> str {
+    let mut out: Buf = buf_new();
+    let mut i: usize = a;
+    while i < b && i < buf_len(buf) {
+        buf_push(&mut out, buf_byte(buf, i));
+        i = i + 1;
+    }
+    buf_str(&out)
+}
+
+fn drop_front(buf: &Buf, n: usize) -> Buf {
+    let mut out: Buf = buf_new();
+    let mut i: usize = n;
+    while i < buf_len(buf) {
+        buf_push(&mut out, buf_byte(buf, i));
+        i = i + 1;
+    }
+    out
+}
+
+fn find_text(src: str, needle: str) -> usize {
+    let n: usize = str_len(src);
+    let m: usize = str_len(needle);
+    if m == 0 || m > n { return n; }
+    let mut i: usize = 0;
+    while i + m <= n {
+        let mut k: usize = 0;
+        let mut ok: i32 = 1;
+        while k < m {
+            if str_byte(src, i + k) != str_byte(needle, k) { ok = 0; }
+            k = k + 1;
+        }
+        if ok == 1 { return i; }
+        i = i + 1;
+    }
+    n
+}
+
+fn quoted_key(key: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_byte(&mut b, 34);
+    emit_str(&mut b, key);
+    emit_byte(&mut b, 34);
+    buf_str(&b)
+}
+
+fn json_string(src: str, key: str) -> str {
+    let at: usize = find_text(src, key);
+    if at >= str_len(src) { return ""; }
+    let mut i: usize = at + str_len(key);
+    while i < str_len(src) && str_byte(src, i) != 34 { i = i + 1; }
+    if i >= str_len(src) { return ""; }
+    i = i + 1;
+    let mut b: Buf = buf_new();
+    while i < str_len(src) {
+        let ch: u8 = str_byte(src, i);
+        if ch == 34 { return buf_str(&b); }
+        if ch == 92 && i + 1 < str_len(src) {
+            let esc: u8 = str_byte(src, i + 1);
+            if esc == 110 { buf_push(&mut b, 10); }
+            else if esc == 116 { buf_push(&mut b, 9); }
+            else { buf_push(&mut b, esc); }
+            i = i + 2;
+        } else {
+            buf_push(&mut b, ch);
+            i = i + 1;
+        }
+    }
+    ""
+}
+
+fn json_id(src: str) -> str {
+    let at: usize = find_text(src, quoted_key("id"));
+    if at >= str_len(src) { return "null"; }
+    let mut i: usize = at + 4;
+    while i < str_len(src) && str_byte(src, i) != 58 { i = i + 1; }
+    i = i + 1;
+    while i < str_len(src) && (str_byte(src, i) == 32 || str_byte(src, i) == 9) { i = i + 1; }
+    let mut b: Buf = buf_new();
+    if i < str_len(src) && str_byte(src, i) == 34 {
+        buf_push(&mut b, 34);
+        i = i + 1;
+        while i < str_len(src) && str_byte(src, i) != 34 {
+            buf_push(&mut b, str_byte(src, i));
+            i = i + 1;
+        }
+        buf_push(&mut b, 34);
+        return buf_str(&b);
+    }
+    while i < str_len(src) {
+        let ch: u8 = str_byte(src, i);
+        if ch < 48 || ch > 57 { return buf_str(&b); }
+        buf_push(&mut b, ch);
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn send_body(body: str) {
+    let mut head: Buf = buf_new();
+    emit_str(&mut head, "Content-Length: ");
+    emit_usize(&mut head, str_len(body));
+    emit_byte(&mut head, 13);
+    emit_byte(&mut head, 10);
+    emit_byte(&mut head, 13);
+    emit_byte(&mut head, 10);
+    print_str(buf_str(&head));
+    print_str(body);
+}
+
+fn emit_q(b: &mut Buf, text: str) {
+    emit_byte(b, 34);
+    emit_str(b, text);
+    emit_byte(b, 34);
+}
+
+fn reply(id: str, result: str) {
+    let mut b: Buf = buf_new();
+    emit_byte(&mut b, 123);
+    emit_q(&mut b, "jsonrpc");
+    emit_str(&mut b, ":");
+    emit_q(&mut b, "2.0");
+    emit_str(&mut b, ",");
+    emit_q(&mut b, "id");
+    emit_str(&mut b, ":");
+    emit_str(&mut b, id);
+    emit_str(&mut b, ",");
+    emit_q(&mut b, "result");
+    emit_str(&mut b, ":");
+    emit_str(&mut b, result);
+    emit_byte(&mut b, 125);
+    send_body(buf_str(&b));
+}
+
+fn json_escape(text: str) -> str {
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < str_len(text) {
+        let ch: u8 = str_byte(text, i);
+        if ch == 34 || ch == 92 { emit_byte(&mut b, 92); }
+        if ch == 10 {
+            emit_byte(&mut b, 92);
+            emit_byte(&mut b, 110);
+        } else {
+            emit_byte(&mut b, ch);
+        }
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn init_result() -> str {
+    let mut b: Buf = buf_new();
+    emit_byte(&mut b, 123);
+    emit_q(&mut b, "capabilities");
+    emit_str(&mut b, ":{");
+    emit_q(&mut b, "textDocumentSync");
+    emit_str(&mut b, ":1},");
+    emit_q(&mut b, "serverInfo");
+    emit_str(&mut b, ":{");
+    emit_q(&mut b, "name");
+    emit_str(&mut b, ":");
+    emit_q(&mut b, "krait-lsp");
+    emit_str(&mut b, "}}");
+    buf_str(&b)
+}
+
+fn publish(uri: str, c: &Cc, failed: i32) {
+    let mut b: Buf = buf_new();
+    emit_byte(&mut b, 123);
+    emit_q(&mut b, "jsonrpc");
+    emit_str(&mut b, ":");
+    emit_q(&mut b, "2.0");
+    emit_str(&mut b, ",");
+    emit_q(&mut b, "method");
+    emit_str(&mut b, ":");
+    emit_q(&mut b, "textDocument/publishDiagnostics");
+    emit_str(&mut b, ",");
+    emit_q(&mut b, "params");
+    emit_str(&mut b, ":{");
+    emit_q(&mut b, "uri");
+    emit_str(&mut b, ":");
+    emit_q(&mut b, json_escape(uri));
+    emit_str(&mut b, ",");
+    emit_q(&mut b, "diagnostics");
+    emit_str(&mut b, ":[");
+    if failed != 0 {
+        let mut line: usize = c.tab.diag_line;
+        if line > 0 { line = line - 1; }
+        emit_str(&mut b, "{");
+        emit_q(&mut b, "range");
+        emit_str(&mut b, ":{");
+        emit_q(&mut b, "start");
+        emit_str(&mut b, ":{");
+        emit_q(&mut b, "line");
+        emit_str(&mut b, ":");
+        emit_usize(&mut b, line);
+        emit_str(&mut b, ",");
+        emit_q(&mut b, "character");
+        emit_str(&mut b, ":0},");
+        emit_q(&mut b, "end");
+        emit_str(&mut b, ":{");
+        emit_q(&mut b, "line");
+        emit_str(&mut b, ":");
+        emit_usize(&mut b, line);
+        emit_str(&mut b, ",");
+        emit_q(&mut b, "character");
+        emit_str(&mut b, ":1}},");
+        emit_q(&mut b, "severity");
+        emit_str(&mut b, ":1,");
+        emit_q(&mut b, "code");
+        emit_str(&mut b, ":");
+        emit_q(&mut b, json_escape(diag::code_of(c)));
+        emit_str(&mut b, ",");
+        emit_q(&mut b, "source");
+        emit_str(&mut b, ":");
+        emit_q(&mut b, "krait");
+        emit_str(&mut b, ",");
+        emit_q(&mut b, "message");
+        emit_str(&mut b, ":");
+        let mut msg: Buf = buf_new();
+        emit_str(&mut msg, diag::status_of(c));
+        emit_str(&mut msg, ": ");
+        emit_str(&mut msg, diag::obligation_of(c));
+        emit_q(&mut b, json_escape(buf_str(&msg)));
+        emit_str(&mut b, "}");
+    }
+    emit_str(&mut b, "]}}");
+    send_body(buf_str(&b));
+}
+
+fn check_doc(uri: str, text: str) {
+    let path: str = "/tmp/krait-lsp-check.kr";
+    if write_file(path, text) != 0 { return; }
+    let mut c: Cc = cc_new();
+    let err: i32 = cc::compile_path(&mut c, path);
+    publish(uri, &c, err);
+}
+
+fn handle(body: str) -> i32 {
+    let method: str = json_string(body, quoted_key("method"));
+    if str_len(method) == 0 { return 0; }
+    if find_text(method, "initialize") == 0 && str_len(method) == 10 {
+        reply(json_id(body), init_result());
+        return 0;
+    }
+    if find_text(method, "shutdown") == 0 && str_len(method) == 8 {
+        reply(json_id(body), "null");
+        return 0;
+    }
+    if find_text(method, "exit") == 0 && str_len(method) == 4 { return 1; }
+    if find_text(method, "textDocument/didOpen") < str_len(method) {
+        check_doc(json_string(body, quoted_key("uri")), json_string(body, quoted_key("text")));
+    }
+    0
+}
+
+fn run() -> i32 {
+    let mut buf: Buf = buf_new();
+    load_stdin(&mut buf);
+    let mut going: i32 = 1;
+    while going == 1 && buf_len(&buf) > 0 {
+        let body_at: usize = header_end(&buf);
+        if body_at == buf_len(&buf) { return 0; }
+        let n: usize = content_len(&buf, body_at);
+        if body_at + n > buf_len(&buf) { return 0; }
+        let body: str = slice_buf(&buf, body_at, body_at + n);
+        buf = drop_front(&buf, body_at + n);
+        if handle(body) != 0 { going = 0; }
+    }
+    0
+}
