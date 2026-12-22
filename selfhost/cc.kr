@@ -200,6 +200,10 @@ fn scan_items(c: &mut Cc) {
             scan_attr(c);
         } else if eat(c, lex::kind_use()) {
             scan_use(c);
+        } else if eat(c, lex::kind_async()) {
+            c.in_async = 1;
+            expect(c, lex::kind_fn());
+            scan_fn(c);
         } else if eat(c, lex::kind_fn()) {
             scan_fn(c);
         } else if eat(c, lex::kind_extern()) {
@@ -303,6 +307,11 @@ fn scan_fn(c: &mut Cc) {
     c.in_spec = 0;
     buf_push(&mut c.tab.fn_grad, c.in_grad);
     c.in_grad = 0;
+    buf_push(&mut c.tab.fn_async, c.in_async);
+    if c.in_async != 0 && (arity != 0 || ret.kind != 1 || ret.is_ref != 0) {
+        diag::mark_now(c, "K0201", "async fn needs no parameters and an i32 result");
+    }
+    c.in_async = 0;
     let mut has_finite: i32 = 0;
     while peek(c) == lex::kind_requires() || peek(c) == lex::kind_ensures() {
         if eat(c, lex::kind_requires()) {
@@ -403,6 +412,8 @@ fn emit_items(c: &mut Cc) {
     while at_item_end(c) == false {
         if peek(c) == lex::kind_extern() {
             skip_extern(c);
+        } else if eat(c, lex::kind_async()) {
+            emit::emit_fn(c);
         } else if peek(c) == lex::kind_fn() {
             emit::emit_fn(c);
         } else if peek(c) == lex::kind_struct() {
