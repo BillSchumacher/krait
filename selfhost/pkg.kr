@@ -1,5 +1,5 @@
 // Package lockfile from krait.toml. The lock records the package, the compiler,
-// and path dependencies resolved from each [dependencies] table.
+// path dependencies, and exact registry versions from each [dependencies] table.
 mod util;
 use util::emit_str;
 
@@ -118,6 +118,7 @@ struct PkgState {
     names: Buf,
     versions: Buf,
     paths: Buf,
+    registry: str,
 }
 
 fn pop_text(st: &mut PkgState) {
@@ -175,6 +176,21 @@ fn line_key(src: str, i: usize) -> str {
 fn deps_header(src: str, i: usize) -> i32 {
     if key_at(src, i, "[dependencies]") { return 1; }
     0
+}
+
+fn is_path_dep(rel: str) -> i32 {
+    if str_len(rel) == 0 { return 0; }
+    if str_byte(rel, 0) == 46 { return 1; }
+    let mut i: usize = 0;
+    while i < str_len(rel) {
+        if str_byte(rel, i) == 47 { return 1; }
+        i = i + 1;
+    }
+    0
+}
+
+fn registry_dir(registry: str, name: str, version: str) -> str {
+    join_path(join_path(registry, name), version)
 }
 
 fn compiler_version() -> str {
@@ -242,6 +258,30 @@ fn note_dep(st: &mut PkgState, name: str, version: str, path: str) -> i32 {
     0
 }
 
+fn resolve_dep(dir: str, key: str, rel: str, st: &mut PkgState) -> i32 {
+    if has_text(&st.stack, key) == 1 { return 3; }
+    let mut child: str = join_path(dir, rel);
+    if is_path_dep(rel) == 0 {
+        if str_len(st.registry) == 0 { return 5; }
+        child = registry_dir(st.registry, key, rel);
+    }
+    let child_man: str = manifest_path(child);
+    if file_ok(child_man) == 0 { return 1; }
+    let child_src: str = read_file(child_man);
+    let child_name: str = manifest_field(child_src, "name");
+    let child_ver: str = manifest_field(child_src, "version");
+    if str_len(child_name) == 0 || str_len(child_ver) == 0 { return 1; }
+    if str_eq(child_name, key) == false { return 1; }
+    if is_path_dep(rel) == 0 && str_eq(child_ver, rel) == false { return 1; }
+    let seen: i32 = note_dep(st, child_name, child_ver, child);
+    if seen == 1 { return 4; }
+    if seen == 0 {
+        let nested: i32 = resolve_dir(child, child_name, st);
+        if nested != 0 { return nested; }
+    }
+    0
+}
+
 fn resolve_dir(dir: str, self_name: str, st: &mut PkgState) -> i32 {
     if has_text(&st.stack, self_name) == 1 { return 3; }
     push_text(&mut st.stack, self_name);
@@ -257,21 +297,8 @@ fn resolve_dir(dir: str, self_name: str, st: &mut PkgState) -> i32 {
             let key: str = line_key(src, i);
             let rel: str = quoted_after(src, i + str_len(key));
             if str_len(key) == 0 || str_len(rel) == 0 { return 1; }
-            let child: str = join_path(dir, rel);
-            if has_text(&st.stack, key) == 1 { return 3; }
-            let child_man: str = manifest_path(child);
-            if file_ok(child_man) == 0 { return 1; }
-            let child_src: str = read_file(child_man);
-            let child_name: str = manifest_field(child_src, "name");
-            let child_ver: str = manifest_field(child_src, "version");
-            if str_len(child_name) == 0 || str_len(child_ver) == 0 { return 1; }
-            if str_eq(child_name, key) == false { return 1; }
-            let seen: i32 = note_dep(st, child_name, child_ver, child);
-            if seen == 1 { return 4; }
-            if seen == 0 {
-                let nested: i32 = resolve_dir(child, child_name, st);
-                if nested != 0 { return nested; }
-            }
+            let one: i32 = resolve_dep(dir, key, rel, st);
+            if one != 0 { return one; }
         }
         i = next_line(src, i);
     }
@@ -293,10 +320,12 @@ fn run() -> i32 {
     let name: str = manifest_field(src, "name");
     let version: str = manifest_field(src, "version");
     if str_len(name) == 0 || str_len(version) == 0 { return fail("krait.toml needs name and version"); }
-    let mut st: PkgState = PkgState { stack: buf_new(), names: buf_new(), versions: buf_new(), paths: buf_new() };
+    let registry: str = manifest_field(src, "registry");
+    let mut st: PkgState = PkgState { stack: buf_new(), names: buf_new(), versions: buf_new(), paths: buf_new(), registry: registry };
     let resolved: i32 = resolve_dir("", name, &mut st);
     if resolved == 3 { return fail("dependency cycle"); }
     if resolved == 4 { return fail("dependency version conflict"); }
+    if resolved == 5 { return fail("missing registry"); }
     if resolved != 0 { return fail("cannot resolve dependencies"); }
     if write_lock(name, version, &st.names, &st.versions, &st.paths) != 0 { return fail("cannot write krait.lock"); }
     let mut ok: Buf = buf_new();

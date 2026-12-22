@@ -604,7 +604,7 @@ MIR semantics define:
 ### 5.6 Tooling
 
 - `krait build`, `krait check` (verify only), `krait test`, `krait prove --deep`, `krait mutate`, `krait axioms`.
-- Package lockfile: `krait pkg` reads `krait.toml` and writes `krait.lock`. Path dependencies in a `[dependencies]` table are resolved, including transitive paths, and recorded in the lock. Registry resolution is still planned.
+- Package lockfile: `krait pkg` reads `krait.toml` and writes `krait.lock`. Path dependencies and exact versions from a local registry are resolved, including transitive dependencies, and recorded in the lock. Version ranges and a remote registry are still planned.
 - Language server: `krait lsp` answers `initialize` and publishes diagnostics with inline goal status. Further editor requests are still planned.
 - Agent skill describing the diagnostic schema and the proof-repair loop.
 
