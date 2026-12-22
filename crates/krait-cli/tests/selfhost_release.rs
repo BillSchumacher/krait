@@ -43,9 +43,9 @@ fn selfhost_release_writes_archives_and_sha256sums_without_cargo() {
     assert!(!stderr.contains("Compiling"), "{stderr}");
 
     let sums = std::fs::read_to_string(dist.join("SHA256SUMS")).expect("SHA256SUMS");
-    assert!(sums.contains("krait-0.1.3-linux-amd64.tar.gz"), "{sums}");
+    assert!(sums.contains("krait-0.1.4-linux-amd64.tar.gz"), "{sums}");
     assert!(
-        sums.contains("krait-selfhost-0.1.3-linux-amd64.tar.gz"),
+        sums.contains("krait-selfhost-0.1.4-linux-amd64.tar.gz"),
         "{sums}"
     );
     let check = Command::new("sha256sum")
@@ -60,7 +60,7 @@ fn selfhost_release_writes_archives_and_sha256sums_without_cargo() {
         String::from_utf8_lossy(&check.stderr)
     );
 
-    let archive = dist.join("krait-0.1.3-linux-amd64.tar.gz");
+    let archive = dist.join("krait-0.1.4-linux-amd64.tar.gz");
     let listing = Command::new("tar")
         .args(["-tzf", archive.to_str().unwrap()])
         .output()

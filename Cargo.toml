@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 license = "LicenseRef-MITNC-1.0"
 description = "Krait verified systems language. License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5)."
