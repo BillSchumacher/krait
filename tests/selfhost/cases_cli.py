@@ -105,5 +105,8 @@ def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
         if "cargo build --workspace" in text or "cargo test --workspace" in text:
             raise AssertionError(f"{name} still documents the deleted Cargo workflow")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    if "previous" not in readme.lower() and "v0.1.7" not in readme:
-        raise AssertionError("README should name the release binary used to bootstrap")
+    if "v0.1.8" not in readme:
+        raise AssertionError("README should name the v0.1.8 release binary used to bootstrap")
+    bootstrap = (ROOT / "scripts" / "ci-bootstrap.sh").read_text(encoding="utf-8")
+    if 'KRAIT_BOOTSTRAP_TAG:-v0.1.8' not in bootstrap:
+        raise AssertionError("CI bootstrap should pin the v0.1.8 release")
