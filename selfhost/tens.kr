@@ -430,3 +430,65 @@ fn emit_binds(c: &mut Cc, argc: u8) {
     }
     pop_saved_bind(c);
 }
+
+fn emit_float_pred(c: &mut Cc, base: Ty, is_nan: i32, piece: str) -> Ty {
+    let b: Ty = tab::ty_deref(base);
+    c.out = buf_new();
+    c.rng_known = 0;
+    c.rng_hi_set = 0;
+    c.rng_lt_set = 0;
+    if tab::floaty(b) == false {
+        c.tab.err = 1;
+        return tab::ty_err();
+    }
+    if is_nan == 1 {
+        emit_str(&mut c.out, "__builtin_isnan(");
+    } else {
+        emit_str(&mut c.out, "__builtin_isfinite(");
+    }
+    if base.is_ref == 1 {
+        let mut vb: Buf = buf_new();
+        emit_str(&mut vb, "(*(");
+        emit_str(&mut vb, piece);
+        emit_str(&mut vb, "))");
+        emit_num(c, b, buf_str(&vb));
+    } else {
+        emit_num(c, b, piece);
+    }
+    emit_str(&mut c.out, ")");
+    tab::ty_bool()
+}
+
+fn emit_simd_cast(c: &mut Cc, base: Ty, to: Ty, piece: str) -> Ty {
+    let b: Ty = tab::ty_deref(base);
+    c.out = buf_new();
+    c.rng_known = 0;
+    c.rng_hi_set = 0;
+    c.rng_lt_set = 0;
+    if b.kind != 25 || to.is_ref != 0 || tab::elem_ok(to.kind) == false {
+        c.tab.err = 1;
+        return tab::ty_err();
+    }
+    let out_ty: Ty = tab::ty_simd(b.sid, to.kind);
+    let src_elem: Ty = tab::ty_elem(b.elem);
+    let _: Ty = emit_to(c, src_elem, to, "_ks.e[_ki]");
+    let conv: str = buf_str(&c.out);
+    c.out = buf_new();
+    emit_str(&mut c.out, "({ ");
+    emit_ty::emit_simd_ty(c, b);
+    if base.is_ref == 1 {
+        emit_str(&mut c.out, " _ks = *(");
+    } else {
+        emit_str(&mut c.out, " _ks = (");
+    }
+    emit_str(&mut c.out, piece);
+    emit_str(&mut c.out, "); ");
+    emit_ty::emit_simd_ty(c, out_ty);
+    emit_str(&mut c.out, " _kd; for (unsigned long _ki = 0; _ki < ");
+    emit_usize(&mut c.out, b.sid as usize);
+    emit_str(&mut c.out, "; _ki++) { _kd.e[_ki] = ");
+    emit_str(&mut c.out, conv);
+    emit_str(&mut c.out, "; } _kd; })");
+    out_ty
+}
+
