@@ -159,7 +159,8 @@ def test_async_map_and_locks(tmp: pathlib.Path) -> None:
         "async fn answer() -> i32 { 7 }\n"
         "fn main() -> i32 {\n"
         "    let fut: Future = answer();\n"
-        "    if block_on(fut) == 7 { 0 } else { 1 }\n"
+        "    let pinned: PinnedFuture = pin(fut);\n"
+        "    if block_on(pinned) == 7 { 0 } else { 1 }\n"
         "}\n",
     )
     build_and_run(tmp, "async", async_src, extra=["--unproved"])
@@ -395,7 +396,7 @@ def test_async_future_runs_on_block_on(tmp: pathlib.Path) -> None:
         "fn main() -> i32 {\n"
         "    let fut: Future = answer();\n"
         f"    if file_ok(\"{marker}\") != 0 {{ return 1; }}\n"
-        "    if block_on(fut) != 7 { return 2; }\n"
+        "    if block_on(pin(fut)) != 7 { return 2; }\n"
         f"    if file_ok(\"{marker}\") == 0 {{ return 3; }}\n"
         "    0\n"
         "}\n",
@@ -421,7 +422,38 @@ def test_async_future_rejects_params_and_plain_block_on(tmp: pathlib.Path) -> No
     assert_err_contains(
         run_krait("check", plain, "--unproved"),
         "K0201",
-        "block_on needs a Future",
+        "block_on needs a PinnedFuture",
+    )
+
+
+def test_async_future_requires_pin(tmp: pathlib.Path) -> None:
+    unpinned = write_file(
+        tmp / "async_unpinned.kr",
+        "async fn answer() -> i32 { 7 }\n"
+        "fn main() -> i32 {\n"
+        "    let fut: Future = answer();\n"
+        "    if block_on(fut) == 7 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    assert_err_contains(
+        run_krait("check", unpinned, "--unproved"),
+        "K0201",
+        "block_on needs a PinnedFuture",
+    )
+    moved = write_file(
+        tmp / "async_moved_pin.kr",
+        "async fn answer() -> i32 { 7 }\n"
+        "fn main() -> i32 {\n"
+        "    let fut: Future = answer();\n"
+        "    let pinned: PinnedFuture = pin(fut);\n"
+        "    let other: PinnedFuture = pinned;\n"
+        "    if block_on(pinned) == 7 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    assert_err_contains(
+        run_krait("check", moved, "--unproved"),
+        "K0501",
+        "pinned",
     )
 
 

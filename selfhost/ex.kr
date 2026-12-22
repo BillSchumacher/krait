@@ -367,8 +367,13 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
     c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
     if is_builtin(&c.tab, callee_name) {
         if tab::name_eq_lit(&c.tab, callee_name, "block_on") {
+            if argc != 1 || last_at.kind != 31 || last_at.is_ref != 0 {
+                diag::mark_now(c, "K0201", "block_on needs a PinnedFuture");
+            }
+        }
+        if tab::name_eq_lit(&c.tab, callee_name, "pin") {
             if argc != 1 || last_at.kind != 30 || last_at.is_ref != 0 {
-                diag::mark_now(c, "K0201", "block_on needs a Future");
+                diag::mark_now(c, "K0201", "pin needs a Future");
             }
         }
         return builtin_ret(&c.tab, callee_name);
