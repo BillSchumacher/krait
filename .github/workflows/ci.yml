@@ -24,8 +24,9 @@ jobs:
         run: cargo build -p krait-cli -p krait-runtime
       - name: Typecheck runtime for linux-arm64 musl
         run: cargo check -p krait-runtime --target aarch64-unknown-linux-musl
+      - uses: taiki-e/install-action@nextest
       - name: Unit and integration tests
-        run: cargo test --workspace --offline || cargo test --workspace
+        run: cargo nextest run --workspace --offline || cargo nextest run --workspace
       - name: Check Phase 1 examples
         run: |
           cargo run -p krait-cli -- check examples/at.kr
