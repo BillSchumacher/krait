@@ -33,6 +33,7 @@ CASE_MODULES = [
     "cases_restored",
     "cases_bounds",
     "cases_deferred",
+    "cases_async",
 ]
 
 

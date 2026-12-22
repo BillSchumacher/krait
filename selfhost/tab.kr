@@ -64,6 +64,7 @@ fn async_ret_ok(ret: Ty) -> bool {
     if floaty(ret) { return true; }
     if async_array(ret) { return true; }
     if async_simd(ret) { return true; }
+    if async_mapped(ret) { return true; }
     ret.kind == 2 || ret.kind == 5 || ret.kind == 6 || ret.kind == 7 || ret.kind == 8 || ret.kind == 13
 }
 fn async_struct(t: Ty) -> bool {
@@ -74,6 +75,9 @@ fn async_array(t: Ty) -> bool {
 }
 fn async_simd(t: Ty) -> bool {
     t.is_ref == 0 && t.kind == 25
+}
+fn async_mapped(t: Ty) -> bool {
+    t.is_ref == 0 && t.kind == 29
 }
 fn async_boxed(t: Ty) -> bool {
     async_struct(t) || async_array(t) || async_simd(t)
@@ -98,6 +102,7 @@ fn async_result_ty(fut: Ty) -> Ty {
     if fut.elem == 8 { return ty_struct(fut.sid); }
     if fut.elem == 9 { return Ty { kind: 9, is_ref: 0, is_mut: 0, sid: fut.sid, elem: fut.is_mut, cg: 0 }; }
     if fut.elem == 25 { return ty_simd(fut.sid, fut.is_mut); }
+    if fut.elem == 29 { return ty_mapped(fut.sid); }
     let got: Ty = ty_elem(fut.elem);
     if async_ret_ok(got) { return got; }
     ty_i32()
