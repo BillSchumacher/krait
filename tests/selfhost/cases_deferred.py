@@ -153,6 +153,49 @@ def test_lsp_publishes_goal_status(tmp: pathlib.Path) -> None:
     if not message.startswith("false:") or "4 < 4" not in message:
         raise AssertionError(message)
 
+    fixed = "fn main() -> i32 {\n    let xs: [i32; 4] = [1, 2, 3, 4];\n    xs[0]\n}\n"
+    changed = b"".join(
+        [
+            lsp_frame({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+            lsp_frame(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/didOpen",
+                    "params": {"textDocument": {"uri": "file:///tmp/oob.kr", "text": src}},
+                }
+            ),
+            lsp_frame(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/didChange",
+                    "params": {
+                        "textDocument": {"uri": "file:///tmp/oob.kr", "version": 2},
+                        "contentChanges": [{"text": fixed}],
+                    },
+                }
+            ),
+            lsp_frame(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/didClose",
+                    "params": {"textDocument": {"uri": "file:///tmp/oob.kr"}},
+                }
+            ),
+            lsp_frame({"jsonrpc": "2.0", "id": 2, "method": "shutdown"}),
+            lsp_frame({"jsonrpc": "2.0", "method": "exit"}),
+        ]
+    )
+    updated = subprocess.run([KRAIT, "lsp"], input=changed, capture_output=True, check=False)
+    if updated.returncode != 0:
+        raise AssertionError(updated.stderr)
+    notes = [m for m in lsp_messages(updated.stdout) if m.get("method") == "textDocument/publishDiagnostics"]
+    if len(notes) != 3:
+        raise AssertionError(notes)
+    if notes[1].get("params", {}).get("diagnostics"):
+        raise AssertionError(notes[1])
+    if notes[2].get("params", {}).get("diagnostics"):
+        raise AssertionError(notes[2])
+
 
 def test_async_map_and_locks(tmp: pathlib.Path) -> None:
     async_src = write_file(
