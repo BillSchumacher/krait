@@ -240,6 +240,45 @@ def test_map_seal_survives_truncate(tmp: pathlib.Path) -> None:
     build_and_run(tmp, "map_seal", src, extra=["--unproved"])
 
 
+def test_mapped_slice_try_read_and_sealed_index(tmp: pathlib.Path) -> None:
+    mapped = tmp / "slice.bin"
+    mapped.write_bytes(b"hello-map")
+    src = write_file(
+        tmp / "mapped_slice.kr",
+        "fn main() -> i32 {\n"
+        f"    let path: str = \"{mapped}\";\n"
+        "    let opened: usize = map_open(path);\n"
+        "    if opened == 0 { return 1; }\n"
+        "    let slice: MappedSlice = map_slice();\n"
+        "    if slice_len(slice) < 9 { return 2; }\n"
+        "    if slice_try_u8(slice, 0) != 104 { return 3; }\n"
+        "    if slice_try_u8(slice, 99) != -1 { return 4; }\n"
+        "    let sealed: SealedSlice = slice_seal(slice);\n"
+        "    if slice_len(sealed) == 0 { return 5; }\n"
+        "    if sealed[0] != 104 { return 6; }\n"
+        "    if write_file(path, \"\") != 0 { return 7; }\n"
+        "    if sealed[0] != 104 { return 8; }\n"
+        "    if slice_try_u8(sealed, 0) != 104 { return 9; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_and_run(tmp, "mapped_slice", src, extra=["--unproved"])
+
+    bad = write_file(
+        tmp / "mapped_slice_index.kr",
+        "fn main() -> i32 {\n"
+        "    let slice: MappedSlice = map_slice();\n"
+        "    if slice[0] == 0 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    assert_err_contains(
+        run_krait("check", bad, "--unproved"),
+        "K0201",
+        "MappedSlice indexing requires a sealed mapping",
+        "unsealed index",
+    )
+
+
 def test_llvm_file_module(tmp: pathlib.Path) -> None:
     write_file(tmp / "outer.kr", "fn one() -> i32 { 1 }\n")
     main = write_file(

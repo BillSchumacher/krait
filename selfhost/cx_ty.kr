@@ -92,6 +92,8 @@ fn parse_type(c: &mut Cc) -> Ty {
     if name_eq_lit(&c.tab, id, "u8") { t = ty_u8(); }
     if name_eq_lit(&c.tab, id, "str") { t = ty_str(); }
     if name_eq_lit(&c.tab, id, "Buf") { t = ty_buf(); }
+    if name_eq_lit(&c.tab, id, "MappedSlice") { t = tab::ty_mapped(0); }
+    if name_eq_lit(&c.tab, id, "SealedSlice") { t = tab::ty_mapped(1); }
     if name_eq_lit(&c.tab, id, "f32") { t = tab::ty_f32(); }
     if name_eq_lit(&c.tab, id, "f64") { t = tab::ty_f64(); }
     if name_eq_lit(&c.tab, id, "bf16") { t = tab::ty_bf16(); }
