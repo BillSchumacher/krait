@@ -7,7 +7,13 @@ from __future__ import annotations
 
 import pathlib
 
-from harness import assert_err_contains, build_and_run, run_krait, write_file
+from harness import (
+    assert_err_contains,
+    build_and_run,
+    build_simd_and_run,
+    run_krait,
+    write_file,
+)
 
 
 def test_async_mapped_slice_params_and_results(tmp: pathlib.Path) -> None:
@@ -116,6 +122,36 @@ def test_async_array_ref_params(tmp: pathlib.Path) -> None:
     ret = write_file(
         tmp / "async_array_ref_ret.kr",
         "async fn id(xs: &[i32; 2]) -> &[i32; 2] { xs }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    assert_err_contains(
+        run_krait("check", ret, "--unproved"),
+        "K0201",
+        "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
+    )
+
+
+def test_async_simd_ref_params(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "async_simd_ref.kr",
+        "extern \"C\" {\n"
+        "    fn seed_simd() -> Simd<i32, 4>\n"
+        "    fn simd_lane0(v: Simd<i32, 4>) -> i32\n"
+        "}\n"
+        "async fn widen(v: &Simd<i32, 4>) -> Simd<f32, 4> { v.cast::<f32>() }\n"
+        "fn main() -> i32 {\n"
+        "    let v: Simd<i32, 4> = seed_simd();\n"
+        "    let fut: Future = widen(&v);\n"
+        "    let out: Simd<f32, 4> = block_on(pin(fut));\n"
+        "    let back: Simd<i32, 4> = out.cast::<i32>();\n"
+        "    if simd_lane0(back) == 7 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    build_simd_and_run(tmp, "async_simd_ref", src)
+
+    ret = write_file(
+        tmp / "async_simd_ref_ret.kr",
+        "async fn id(v: &Simd<i32, 4>) -> &Simd<i32, 4> { v }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(

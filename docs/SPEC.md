@@ -392,7 +392,7 @@ pub fn copy_tensor(src: MappedSlice<'_, u8>, dst: &mut [u8]) -> Result<(), MapEr
 
 ### 3.8 Other language features carried over from Rattle
 
-- `async`/futures with pinning. The self-hosted compiler currently accepts an `async fn` with up to four integer, `bool`, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, `str`, or `Buf` parameters and an integer, `bool`, float, enum, unit, raw pointer, struct, array, SIMD, mapped slice, `str`, or `Buf` result. A captured reference keeps its borrow for the rest of the caller. Fixed-length array references are accepted as parameters. Calling it returns a `Future` and captures the arguments. `pin` returns a linear `PinnedFuture`, and `block_on` runs that pinned future and returns the result. Other parameter and result types are still planned.
+- `async`/futures with pinning. The self-hosted compiler currently accepts an `async fn` with up to four integer, `bool`, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, `str`, or `Buf` parameters and an integer, `bool`, float, enum, unit, raw pointer, struct, array, SIMD, mapped slice, `str`, or `Buf` result. A captured reference keeps its borrow for the rest of the caller. Fixed-length array references and SIMD references are accepted as parameters. Calling it returns a `Future` and captures the arguments. `pin` returns a linear `PinnedFuture`, and `block_on` runs that pinned future and returns the result. Other parameter and result types are still planned.
 - leveled locks for deadlock freedom (optional)
 - trait contracts
 - termination measures for loops and recursion
