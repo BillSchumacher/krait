@@ -10,6 +10,8 @@
 // An `f32` or `f64` parameter uses the SMT-LIB FloatingPoint sort. Comparisons
 // use `fp.gt` and friends, arithmetic uses `fp.add` with round-nearest-even,
 // and `x.is_finite()` is the absence of NaN and infinity.
+// A counted loop `let mut i: i32 = INIT; while i < BOUND { i = i + 1; } i`
+// sets `result` to INIT when INIT >= BOUND, and to BOUND otherwise.
 mod cx;
 mod lex;
 mod tab;
@@ -276,6 +278,121 @@ fn body_expr(c: &Cc, a: usize, b: usize) -> i32 {
     1
 }
 
+fn param_has(c: &Cc, param_a: usize, param_b: usize, name: str) -> bool {
+    let mut i: usize = param_a;
+    while i < param_b {
+        if tok_at(c, i) == lex::kind_ident() && i + 1 < param_b && tok_at(c, i + 1) == lex::kind_colon() && str_eq_lit(tok_text(c, i), name) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn counted_scan(c: &Cc, a: usize, b: usize) -> usize {
+    // Return the loop-variable token index, or `b` when the body is not a counted while.
+    let mut i: usize = a;
+    if i >= b || tok_at(c, i) != lex::kind_let() { return b; }
+    i = i + 1;
+    if i >= b || tok_at(c, i) != lex::kind_mut() { return b; }
+    i = i + 1;
+    if i >= b || tok_at(c, i) != lex::kind_ident() { return b; }
+    let name: usize = i;
+    i = i + 1;
+    if i >= b || tok_at(c, i) != lex::kind_colon() { return b; }
+    i = i + 1;
+    if i >= b || tok_at(c, i) != lex::kind_ident() { return b; }
+    i = i + 1;
+    if i >= b || tok_at(c, i) != lex::kind_eq() { return b; }
+    i = i + 1;
+    let init_b: usize = bound_end(c, i, b, lex::kind_semi(), lex::kind_semi());
+    if init_b >= b || init_b == i { return b; }
+    i = init_b + 1;
+    if i >= b || tok_at(c, i) != lex::kind_while() { return b; }
+    i = i + 1;
+    if i >= b || tok_at(c, i) != lex::kind_ident() || str_eq_lit(tok_text(c, i), tok_text(c, name)) == false { return b; }
+    i = i + 1;
+    if i >= b || tok_at(c, i) != lex::kind_lt() { return b; }
+    i = i + 1;
+    let bound_b: usize = bound_end(c, i, b, lex::kind_lbrace(), lex::kind_lbrace());
+    if bound_b >= b || bound_b == i { return b; }
+    i = counted_step(c, bound_b, b, name);
+    if i >= b || tok_at(c, i) != lex::kind_ident() || str_eq_lit(tok_text(c, i), tok_text(c, name)) == false { return b; }
+    if i + 1 != b { return b; }
+    name
+}
+
+fn counted_step(c: &Cc, brace: usize, b: usize, name: usize) -> usize {
+    let mut i: usize = brace;
+    if i >= b || tok_at(c, i) != lex::kind_lbrace() { return b; }
+    i = i + 1;
+    if i >= b || tok_at(c, i) != lex::kind_ident() || str_eq_lit(tok_text(c, i), tok_text(c, name)) == false { return b; }
+    i = i + 1;
+    if i >= b || tok_at(c, i) != lex::kind_eq() { return b; }
+    i = i + 1;
+    if i >= b || tok_at(c, i) != lex::kind_ident() || str_eq_lit(tok_text(c, i), tok_text(c, name)) == false { return b; }
+    i = i + 1;
+    if i >= b || tok_at(c, i) != lex::kind_plus() { return b; }
+    i = i + 1;
+    if i >= b || tok_at(c, i) != lex::kind_int() || str_eq_lit(tok_text(c, i), "1") == false { return b; }
+    i = i + 1;
+    if i >= b || tok_at(c, i) != lex::kind_semi() { return b; }
+    i = i + 1;
+    if i >= b || tok_at(c, i) != lex::kind_rbrace() { return b; }
+    i + 1
+}
+
+fn counted_ok(c: &Cc, a: usize, b: usize, param_a: usize, param_b: usize) -> i32 {
+    let name: usize = counted_scan(c, a, b);
+    if name >= b { return 0; }
+    let text: str = tok_text(c, name);
+    if str_eq_lit(text, "result") || param_has(c, param_a, param_b, text) { return 0; }
+    if tab::floaty(c.ret) || range_is_float(c, a, b) { return 0; }
+    1
+}
+
+fn counted_init(c: &Cc, a: usize, b: usize) -> usize {
+    let i: usize = a + 6;
+    bound_end(c, i, b, lex::kind_semi(), lex::kind_semi())
+}
+
+fn counted_bound(c: &Cc, a: usize, b: usize) -> usize {
+    let init_b: usize = counted_init(c, a, b);
+    let i: usize = init_b + 4;
+    bound_end(c, i, b, lex::kind_lbrace(), lex::kind_lbrace())
+}
+
+fn emit_counted(c: &Cc, out: &mut Buf, a: usize, b: usize) -> i32 {
+    let name_i: usize = counted_scan(c, a, b);
+    if name_i >= b { return 0; }
+    let name: str = tok_text(c, name_i);
+    let init_a: usize = a + 6;
+    let init_b: usize = counted_init(c, a, b);
+    let bound_a: usize = init_b + 4;
+    let bound_b: usize = counted_bound(c, a, b);
+    if init_b >= b || bound_b >= b || init_b == init_a || bound_b == bound_a { return 0; }
+    emit_str(out, " (or (and (>= ");
+    if emit_smt_expr(c, out, init_a, init_b) == 0 { return 0; }
+    emit_str(out, " ");
+    if emit_smt_expr(c, out, bound_a, bound_b) == 0 { return 0; }
+    emit_str(out, ") (= ");
+    emit_str(out, name);
+    emit_str(out, " ");
+    if emit_smt_expr(c, out, init_a, init_b) == 0 { return 0; }
+    emit_str(out, ")) (and (< ");
+    if emit_smt_expr(c, out, init_a, init_b) == 0 { return 0; }
+    emit_str(out, " ");
+    if emit_smt_expr(c, out, bound_a, bound_b) == 0 { return 0; }
+    emit_str(out, ") (= ");
+    emit_str(out, name);
+    emit_str(out, " ");
+    if emit_smt_expr(c, out, bound_a, bound_b) == 0 { return 0; }
+    emit_str(out, "))) (= result ");
+    emit_str(out, name);
+    emit_str(out, ")");
+    1
+}
+
 fn param_is_array(c: &Cc, colon: usize, b: usize) -> bool {
     let mut i: usize = colon + 1;
     if i < b && tok_at(c, i) == lex::kind_amp() { i = i + 1; }
@@ -423,11 +540,10 @@ fn bound_end(c: &Cc, i0: usize, b: usize, stop_a: u8, stop_b: u8) -> usize {
     let mut depth: i32 = 0;
     while i < b {
         let k: u8 = tok_at(c, i);
+        if depth == 0 && (k == stop_a || k == stop_b) { return i; }
         if k == lex::kind_lparen() || k == lex::kind_lbrace() || k == lex::kind_lbracket() { depth = depth + 1; }
         else if k == lex::kind_rparen() || k == lex::kind_rbrace() || k == lex::kind_rbracket() {
             if depth > 0 { depth = depth - 1; }
-        } else if depth == 0 && (k == stop_a || k == stop_b) {
-            return i;
         }
         i = i + 1;
     }
@@ -506,12 +622,22 @@ fn build_vc(c: &mut Cc, param_a: usize, param_b: usize, req_a: usize, req_b: usi
     emit_nl(&mut q);
     declare_params(c, &mut q, param_a, param_b);
     let need_result: bool = mentions_result(c, ens_a, ens_b);
+    let mut counted: i32 = 0;
     if need_result {
-        if body_expr(c, body_a, body_b) == 0 { return 0; }
+        if body_expr(c, body_a, body_b) == 0 {
+            if counted_ok(c, body_a, body_b, param_a, param_b) == 0 { return 0; }
+            counted = 1;
+        }
         if c.ret.kind == 14 { emit_str(&mut q, "(declare-const result Float64)"); }
         else if c.ret.kind == 10 { emit_str(&mut q, "(declare-const result Float32)"); }
         else { emit_str(&mut q, "(declare-const result Int)"); }
         emit_nl(&mut q);
+        if counted == 1 {
+            emit_str(&mut q, "(declare-const ");
+            emit_str(&mut q, tok_text(c, counted_scan(c, body_a, body_b)));
+            emit_str(&mut q, " Int)");
+            emit_nl(&mut q);
+        }
     }
     emit_str(&mut q, "(assert (not (=> (and true");
     if req_b > req_a {
@@ -519,9 +645,13 @@ fn build_vc(c: &mut Cc, param_a: usize, param_b: usize, req_a: usize, req_b: usi
         if emit_smt_expr(c, &mut q, req_a, req_b) == 0 { return 0; }
     }
     if need_result {
-        emit_str(&mut q, " (= result ");
-        if emit_smt_expr(c, &mut q, body_a, body_b) == 0 { return 0; }
-        emit_str(&mut q, ")");
+        if counted == 1 {
+            if emit_counted(c, &mut q, body_a, body_b) == 0 { return 0; }
+        } else {
+            emit_str(&mut q, " (= result ");
+            if emit_smt_expr(c, &mut q, body_a, body_b) == 0 { return 0; }
+            emit_str(&mut q, ")");
+        }
     }
     emit_str(&mut q, ") ");
     if emit_smt_expr(c, &mut q, ens_a, ens_b) == 0 { return 0; }
