@@ -49,6 +49,8 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   fi
   echo "test selfhost suite with stage3"
   KRAIT_BIN="$WORKDIR/stage3" KRAIT_TEST_LINK=--dynamic KRAIT_TARGET="$TARGET" "$ROOT/scripts/test-selfhost.sh"
+  echo "measure edit-to-binary latency with stage3"
+  KRAIT_BIN="$WORKDIR/stage3" KRAIT_TEST_LINK=--dynamic KRAIT_TARGET="$TARGET" python3 "$ROOT/scripts/bench-edit-latency.py"
   echo "release with stage3"
   KRAIT_BIN="$WORKDIR/stage3" \
     KRAIT_SELFHOST_RELEASE=1 \
@@ -64,6 +66,9 @@ KRAIT_BIN="$BIN" "$ROOT/scripts/verify-selfhost-bootstrap.sh"
 STAGE3="${KRAIT_BOOTSTRAP_DIR:-/tmp/krait-selfhost-bootstrap}/stage3"
 echo "test selfhost suite with ${STAGE3}"
 KRAIT_BIN="$STAGE3" "$ROOT/scripts/test-selfhost.sh"
+
+echo "measure edit-to-binary latency with ${STAGE3}"
+KRAIT_BIN="$STAGE3" python3 "$ROOT/scripts/bench-edit-latency.py"
 
 echo "release with ${STAGE3}"
 KRAIT_BIN="$STAGE3" \

@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import time
 
 from harness import (
@@ -275,6 +276,31 @@ def test_object_cache_reuses_unchanged_functions(tmp: pathlib.Path) -> None:
         raise AssertionError(f"one function edit rebuilt {rebuilt}")
     if len(kept) < len(first) - 1:
         raise AssertionError(f"one function edit kept {kept}")
+
+
+def test_edit_latency_benchmark_reports_measurement(tmp: pathlib.Path) -> None:
+    _ = tmp
+    env = os.environ.copy()
+    env["KRAIT_BIN"] = KRAIT
+    env["KRAIT_TEST_LINK"] = LINK_FLAG
+    if TARGET_ARGS:
+        env["KRAIT_TARGET"] = TARGET_ARGS[-1]
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "bench-edit-latency.py"), "--functions", "8"],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(proc.stderr or proc.stdout)
+    line = proc.stdout.strip().splitlines()[-1]
+    if not line.startswith("edit-to-binary "):
+        raise AssertionError(proc.stdout)
+    for field in ("functions=8", "cold_ms=", "incremental_ms=", "target_ms=100", "target_met="):
+        if field not in line:
+            raise AssertionError(line)
 
 
 def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
