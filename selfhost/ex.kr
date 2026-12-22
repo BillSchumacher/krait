@@ -615,6 +615,8 @@ fn emit_let(c: &mut Cc) {
     let init: Ty = emit_expr(c);
     c.want = saved_want;
     borrow::bind_let(c, name, init.is_ref as i32);
+    let lin_ty: Ty = if annot.kind != 0 { annot } else { init };
+    borrow::note_lin(c, name, lin_ty);
     range::note_let(c, name);
     expect(c, lex::kind_semi());
     let piece: str = buf_str(&c.out);

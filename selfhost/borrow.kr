@@ -17,10 +17,70 @@ fn begin_fn(c: &mut Cc) {
     c.br_root = 0;
     c.br_mutref = 0;
     c.br_ref = 0;
+    c.lin_name = buf_new();
+    c.lin_used = buf_new();
+}
+
+fn note_lin(c: &mut Cc, name: usize, ty: tab::Ty) {
+    if tab::is_linear(ty) == false {
+        return;
+    }
+    if tab::name_eq_lit(&c.tab, name, "_") {
+        return;
+    }
+    push_u32(&mut c.lin_name, name);
+    buf_push(&mut c.lin_used, 0);
+}
+
+fn mark_lin_used(c: &mut Cc, name: usize) {
+    let n: usize = buf_len(&c.lin_used);
+    if n == 0 {
+        return;
+    }
+    let mut i: usize = 0;
+    let mut hit: i32 = 0;
+    while i < n {
+        if read_u32(&c.lin_name, i) == name {
+            hit = 1;
+        }
+        i = i + 1;
+    }
+    if hit == 0 {
+        return;
+    }
+    let mut next: Buf = buf_new();
+    i = 0;
+    while i < n {
+        if read_u32(&c.lin_name, i) == name {
+            buf_push(&mut next, 1);
+        } else {
+            buf_push(&mut next, buf_byte(&c.lin_used, i));
+        }
+        i = i + 1;
+    }
+    c.lin_used = next;
+}
+
+fn finish_fn(c: &mut Cc) {
+    let n: usize = buf_len(&c.lin_used);
+    let mut i: usize = 0;
+    while i < n {
+        if buf_byte(&c.lin_used, i) == 0 {
+            let name: usize = read_u32(&c.lin_name, i);
+            let mut m: Buf = buf_new();
+            emit_str(&mut m, "linear value `");
+            emit_str(&mut m, cx::buf_name(c, name));
+            emit_str(&mut m, "` was not consumed");
+            diag::mark_now(c, "K0502", buf_str(&m));
+            return;
+        }
+        i = i + 1;
+    }
 }
 
 fn note_local(c: &mut Cc, name: usize) {
     c.br_root = name;
+    mark_lin_used(c, name);
 }
 
 fn see_ref(c: &mut Cc, mutable: i32) {
