@@ -732,6 +732,7 @@ def test_async_simd_params_and_results(tmp: pathlib.Path) -> None:
         str(bin_path),
     ]
     if sys.platform.startswith("linux"):
+        link_cmd[1:1] = ["-static", "-fuse-ld=lld"]
         link_cmd.insert(-2, "-ldl")
     linked = subprocess.run(
         link_cmd,
