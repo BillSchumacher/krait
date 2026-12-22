@@ -259,10 +259,39 @@ def test_async_tensor_ref_params(tmp: pathlib.Path) -> None:
     dev_ret = write_file(
         tmp / "async_tensor_ref_dev_ret.kr",
         "async fn id(t: &DeviceTensor<f32, [4], cuda>) -> &DeviceTensor<f32, [4], cuda> { t }\n"
+        "async fn slot(t: &mut DeviceTensor<f32, [4], cuda>) -> &mut DeviceTensor<f32, [4], cuda> { t }\n"
+        "fn main(t: &DeviceTensor<f32, [4], cuda>, m: &mut DeviceTensor<f32, [4], cuda>) -> i32 {\n"
+        "    let fut: Future = id(t);\n"
+        "    let got: &DeviceTensor<f32, [4], cuda> = block_on(pin(fut));\n"
+        "    let mfut: Future = slot(m);\n"
+        "    let slot_ref: &mut DeviceTensor<f32, [4], cuda> = block_on(pin(mfut));\n"
+        "    0\n"
+        "}\n",
+    )
+    assert_ok(run_krait("check", dev_ret, "--unproved"), "async device tensor ref result")
+
+    dev_mismatch = write_file(
+        tmp / "async_tensor_ref_dev_mismatch.kr",
+        "async fn id(t: &DeviceTensor<f32, [4], cuda>) -> &DeviceTensor<f32, [4], cuda> { t }\n"
+        "fn main(t: &DeviceTensor<f32, [4], cuda>) -> i32 {\n"
+        "    let fut: Future = id(t);\n"
+        "    let got: &DeviceTensor<f32, [4], metal> = block_on(pin(fut));\n"
+        "    0\n"
+        "}\n",
+    )
+    assert_err_contains(
+        run_krait("check", dev_mismatch, "--unproved"),
+        "K0201",
+        "let type mismatch: &DeviceTensor vs &DeviceTensor",
+    )
+
+    ptr_arr = write_file(
+        tmp / "async_tensor_ref_ptr_arr.kr",
+        "async fn id(p: *const [i32; 2]) -> i32 { 0 }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(
-        run_krait("check", dev_ret, "--unproved"),
+        run_krait("check", ptr_arr, "--unproved"),
         "K0201",
         "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
     )

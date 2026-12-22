@@ -53,7 +53,14 @@ fn async_simd_ref(t: Ty) -> bool {
 fn async_tensor_ref(t: Ty) -> bool {
     t.is_ref == 1 && t.kind == 12
 }
+fn async_dev_ref(t: Ty) -> bool {
+    t.is_ref == 1 && t.kind == 26
+}
 fn ty_future_of(ret: Ty) -> Ty {
+    if async_dev_ref(ret) {
+        let held: u8 = if ret.is_mut != 0 { ret.elem + 128 } else { ret.elem };
+        return Ty { kind: 30, is_ref: 0, is_mut: held, sid: ret.sid, elem: 26, cg: ret.cg };
+    }
     if async_array_ref(ret) || async_simd_ref(ret) || async_tensor_ref(ret) || slice_ref(ret) {
         let mark: u8 = if ret.is_mut != 0 { 3 } else { 1 };
         return Ty { kind: 30, is_ref: 0, is_mut: ret.elem, sid: ret.sid, elem: ret.kind, cg: mark };
@@ -70,7 +77,7 @@ fn async_pointee_ok(ret: Ty) -> bool {
     p.kind == 2 || p.kind == 5 || p.kind == 6 || p.kind == 7 || p.kind == 8 || p.kind == 13
 }
 fn async_ret_ok(ret: Ty) -> bool {
-    if async_array_ref(ret) || async_simd_ref(ret) || async_tensor_ref(ret) || slice_ref(ret) { return true; }
+    if async_array_ref(ret) || async_simd_ref(ret) || async_tensor_ref(ret) || slice_ref(ret) || async_dev_ref(ret) { return true; }
     if ret.is_ref == 1 { return async_pointee_ok(ret); }
     if ret.is_ref == 2 { return async_pointee_ok(ret); }
     if ret.is_ref != 0 { return false; }
@@ -132,6 +139,11 @@ fn async_plain_ty(fut: Ty) -> Ty {
     ty_i32()
 }
 fn async_result_ty(fut: Ty) -> Ty {
+    if fut.elem == 26 {
+        let mutab: u8 = if fut.is_mut >= 128 { 1 } else { 0 };
+        let elem: u8 = if fut.is_mut >= 128 { fut.is_mut - 128 } else { fut.is_mut };
+        return Ty { kind: 26, is_ref: 1, is_mut: mutab, sid: fut.sid, elem: elem, cg: fut.cg };
+    }
     if fut.elem == 9 && fut.sid == 0 && (fut.cg == 1 || fut.cg == 3) {
         let mutab: u8 = if fut.cg == 3 { 1 } else { 0 };
         return Ty { kind: 9, is_ref: 1, is_mut: mutab, sid: 0, elem: fut.is_mut, cg: 0 };
@@ -305,16 +317,6 @@ fn async_slots(t: &Tab, fid: usize) -> u8 {
     if fid < buf_len(&t.fn_arity) { n = buf_byte(&t.fn_arity, fid); }
     if fid < buf_len(&t.fn_cg_cnt) { n = n + buf_byte(&t.fn_cg_cnt, fid); }
     n
-}
-fn slice_len_lit(slot: u8) -> str {
-    if slot == 1 { return "_krait_slen1"; }
-    if slot == 2 { return "_krait_slen2"; }
-    if slot == 3 { return "_krait_slen3"; }
-    if slot == 4 { return "_krait_slen4"; }
-    if slot == 5 { return "_krait_slen5"; }
-    if slot == 6 { return "_krait_slen6"; }
-    if slot == 7 { return "_krait_slen7"; }
-    "_krait_slen8"
 }
 
 fn slice_arg(want: Ty, got: Ty) -> bool {
