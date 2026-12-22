@@ -1,0 +1,135 @@
+// Witness tables for compile-once generic functions.
+// Each type parameter gets a table of size, alignment, and a drop slot.
+mod cx;
+mod tab;
+mod util;
+use cx::Cc;
+use tab::Tab;
+use util::emit_str;
+use util::emit_usize;
+use util::push_u32;
+use util::read_u32;
+
+fn tp_count(t: &Tab, fid: usize) -> usize {
+    if fid >= buf_len(&t.fn_tp_cnt) { return 0; }
+    buf_byte(&t.fn_tp_cnt, fid) as usize
+}
+
+fn wants(c: &Cc, fid: usize) -> i32 {
+    if tp_count(&c.tab, fid) == 0 { return 0; }
+    if fid < buf_len(&c.tab.fn_async) && buf_byte(&c.tab.fn_async, fid) != 0 { return 0; }
+    1
+}
+
+fn emit_typedef(c: &mut Cc) {
+    emit_str(&mut c.pre, "typedef struct { unsigned long size; unsigned long align; void (*drop)(void*); } KraitWitness;");
+    util::emit_nl(&mut c.pre);
+}
+
+fn emit_params(c: &mut Cc, fid: usize, named: i32, lead: i32) {
+    if wants(c, fid) == 0 { return; }
+    let n: usize = tp_count(&c.tab, fid);
+    let mut i: usize = 0;
+    while i < n {
+        if lead != 0 || i > 0 { emit_str(&mut c.out, ", "); }
+        emit_str(&mut c.out, "KraitWitness*");
+        if named != 0 {
+            emit_str(&mut c.out, " _kw");
+            emit_usize(&mut c.out, i);
+        }
+        i = i + 1;
+    }
+}
+
+fn name_eq(t: &Tab, a: usize, b: usize) -> bool {
+    let ao: usize = read_u32(&t.noff, a);
+    let bo: usize = read_u32(&t.noff, b);
+    let n: usize = read_u32(&t.nlen, a);
+    if n != read_u32(&t.nlen, b) { return false; }
+    let mut k: usize = 0;
+    while k < n {
+        if buf_byte(&t.names, ao + k) != buf_byte(&t.names, bo + k) { return false; }
+        k = k + 1;
+    }
+    true
+}
+
+fn caller_slot(c: &Cc, name: usize) -> usize {
+    let mut i: usize = 0;
+    while i < c.tab.tp_cnt {
+        if name_eq(&c.tab, read_u32(&c.tab.tp_names, c.tab.tp_off + i), name) { return i + 1; }
+        i = i + 1;
+    }
+    0
+}
+
+fn c_name(c: &Cc, name: usize) -> str {
+    if tab::name_eq_lit(&c.tab, name, "i32") || tab::name_eq_lit(&c.tab, name, "bool") { return "int"; }
+    if tab::name_eq_lit(&c.tab, name, "usize") || tab::name_eq_lit(&c.tab, name, "u64") { return "unsigned long"; }
+    if tab::name_eq_lit(&c.tab, name, "u8") { return "unsigned char"; }
+    if tab::name_eq_lit(&c.tab, name, "i8") { return "signed char"; }
+    if tab::name_eq_lit(&c.tab, name, "i16") { return "short"; }
+    if tab::name_eq_lit(&c.tab, name, "u16") { return "unsigned short"; }
+    if tab::name_eq_lit(&c.tab, name, "u32") { return "unsigned int"; }
+    if tab::name_eq_lit(&c.tab, name, "i64") || tab::name_eq_lit(&c.tab, name, "isize") { return "long long"; }
+    if tab::name_eq_lit(&c.tab, name, "f32") { return "float"; }
+    if tab::name_eq_lit(&c.tab, name, "f64") { return "double"; }
+    if tab::name_eq_lit(&c.tab, name, "str") || tab::name_eq_lit(&c.tab, name, "Buf") { return "void*"; }
+    ""
+}
+
+fn seen(c: &Cc, name: usize) -> i32 {
+    let n: usize = buf_len(&c.wit_done) / 4;
+    let mut i: usize = 0;
+    while i < n {
+        if read_u32(&c.wit_done, i) == name { return 1; }
+        i = i + 1;
+    }
+    0
+}
+
+fn emit_table(c: &mut Cc, name: usize) {
+    if seen(c, name) == 1 { return; }
+    let ty: str = c_name(c, name);
+    if str_len(ty) == 0 { c.tab.err = 1; return; }
+    push_u32(&mut c.wit_done, name);
+    emit_str(&mut c.pre, "static KraitWitness krait_wit_");
+    emit_name(&mut c.pre, &c.tab, name);
+    emit_str(&mut c.pre, " = { sizeof(");
+    emit_str(&mut c.pre, ty);
+    emit_str(&mut c.pre, "), _Alignof(");
+    emit_str(&mut c.pre, ty);
+    emit_str(&mut c.pre, "), 0 };");
+    util::emit_nl(&mut c.pre);
+}
+
+fn emit_name(out: &mut Buf, t: &Tab, name: usize) {
+    let off: usize = read_u32(&t.noff, name);
+    let n: usize = read_u32(&t.nlen, name);
+    let mut i: usize = 0;
+    while i < n {
+        buf_push(out, buf_byte(&t.names, off + i));
+        i = i + 1;
+    }
+}
+
+fn emit_call(c: &mut Cc, fid: usize, names: &Buf, lead: i32) {
+    if wants(c, fid) == 0 { return; }
+    let n: usize = tp_count(&c.tab, fid);
+    if buf_len(names) / 4 != n { c.tab.err = 1; return; }
+    let mut i: usize = 0;
+    while i < n {
+        if lead != 0 || i > 0 { emit_str(&mut c.out, ", "); }
+        let name: usize = read_u32(names, i);
+        let slot: usize = caller_slot(c, name);
+        if slot != 0 {
+            emit_str(&mut c.out, "_kw");
+            emit_usize(&mut c.out, slot - 1);
+        } else {
+            emit_table(c, name);
+            emit_str(&mut c.out, "&krait_wit_");
+            emit_name(&mut c.out, &c.tab, name);
+        }
+        i = i + 1;
+    }
+}

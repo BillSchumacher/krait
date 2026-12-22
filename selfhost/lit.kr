@@ -17,6 +17,7 @@ use tab::is_builtin;
 use util::emit_str;
 use util::emit_byte;
 use util::emit_usize;
+use util::push_u32;
 
 fn emit_tok(c: &mut Cc, i: usize) {
     let start: usize = tok_start(c, i);
@@ -41,12 +42,7 @@ fn emit_qname(c: &mut Cc) -> usize {
     if peek(c) == lex::kind_coloncolon() && c.i + 1 < buf_len(&c.kinds) && buf_byte(&c.kinds, c.i + 1) == lex::kind_lt() {
         bump(c);
         bump(c);
-        let mut d: i32 = 1;
-        while d > 0 && peek(c) != lex::kind_eof() {
-            if eat(c, lex::kind_lt()) { d = d + 1; }
-            else if eat(c, lex::kind_gt()) { d = d - 1; }
-            else { bump(c); }
-        }
+        note_targs(c);
         name = resolve_val(c, name);
         c.last_is_fn = 2;
     } else if eat(c, lex::kind_coloncolon()) {
@@ -152,6 +148,43 @@ fn emit_str_lit(c: &mut Cc, i: usize) {
     emit_str_ref(c, c.strn as usize);
     remember_str_lit(c, start, n);
     c.strn = c.strn + 1;
+}
+
+fn kind_at(c: &Cc, i: usize) -> u8 {
+    if i >= buf_len(&c.kinds) { return lex::kind_eof(); }
+    buf_byte(&c.kinds, i)
+}
+
+fn note_one(c: &mut Cc, start: usize, simple: i32) {
+    if simple == 1 && c.i == start + 1 && kind_at(c, start) == lex::kind_ident() {
+        push_u32(&mut c.wit_names, intern_tok(c, start));
+    } else if c.i > start {
+        push_u32(&mut c.wit_names, 0);
+    }
+}
+
+fn note_targs(c: &mut Cc) {
+    c.wit_names = buf_new();
+    let mut d: i32 = 1;
+    let mut simple: i32 = 1;
+    let mut start: usize = c.i;
+    while d > 0 && peek(c) != lex::kind_eof() {
+        if eat(c, lex::kind_lt()) {
+            d = d + 1;
+            simple = 0;
+        } else if peek(c) == lex::kind_gt() {
+            if d == 1 { note_one(c, start, simple); }
+            bump(c);
+            d = d - 1;
+        } else if d == 1 && peek(c) == lex::kind_comma() {
+            note_one(c, start, simple);
+            bump(c);
+            start = c.i;
+            simple = 1;
+        } else {
+            bump(c);
+        }
+    }
 }
 
 fn emit_u64_le(out: &mut Buf, n: usize) {

@@ -2,6 +2,7 @@
 mod cx;
 mod tab;
 mod util;
+mod wit;
 use cx::Cc;
 use tab::Ty;
 use tab::get_ty;
@@ -485,6 +486,7 @@ fn emit_ret_tail(c: &mut Cc, t: Ty) {
 }
 
 fn emit_protos(c: &mut Cc) {
+    wit::emit_typedef(c);
     let n: usize = buf_len(&c.tab.fn_arity);
     let mut i: usize = 0;
     while i < n {
@@ -532,7 +534,9 @@ fn emit_proto_params(c: &mut Cc, i: usize) {
         emit_str(&mut c.out, "unsigned long");
         g = g + 1;
     }
-    if arity == 0 && cg == 0 { emit_str(&mut c.out, "void"); }
+    let lead: i32 = if arity > 0 || cg > 0 { 1 } else { 0 };
+    wit::emit_params(c, i, 0, lead);
+    if arity == 0 && cg == 0 && wit::wants(c, i) == 0 { emit_str(&mut c.out, "void"); }
 }
 
 fn main_returns_unit(c: &mut Cc) -> bool {

@@ -249,7 +249,11 @@ def test_generics_type_params_and_const_fns(tmp: pathlib.Path) -> None:
     c_path = tmp / "gen_ok.c"
     assert_ok(run_krait("build", ok_src, "--emit-c", str(c_path)), "gen_ok")
     csrc = c_path.read_text(encoding="utf-8")
-    for needle in ["void* id(void* x)", "void** take_ref(void** x)"]:
+    for needle in [
+        "typedef struct { unsigned long size; unsigned long align; void (*drop)(void*); } KraitWitness;",
+        "void* id(void*, KraitWitness*)",
+        "void** take_ref(void**, KraitWitness*)",
+    ]:
         if needle not in csrc:
             raise AssertionError(f"missing {needle!r} in:\n{csrc}")
 
@@ -260,6 +264,29 @@ def test_generics_type_params_and_const_fns(tmp: pathlib.Path) -> None:
     rejected = run_krait("check", bad)
     if rejected.returncode != 1:
         raise AssertionError(f"gen_bad expected exit 1, got {rejected.returncode}")
+
+
+def test_witness_table_stub(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "witness.kr",
+        "fn id<T>(x: T) -> T { x }\n"
+        "fn wrap<T>(x: T) -> T { id::<T>(x) }\n"
+        "fn main() -> i32 {\n"
+        "    let x: i32 = wrap::<i32>(7);\n"
+        "    if x == 7 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    c_path = tmp / "witness.c"
+    assert_ok(run_krait("build", src, "--unproved", "--emit-c", str(c_path)), "witness emit")
+    csrc = c_path.read_text(encoding="utf-8")
+    for needle in [
+        "void* id(void* x, KraitWitness* _kw0)",
+        "void* wrap(void* x, KraitWitness* _kw0)",
+        "return id(x, _kw0);",
+    ]:
+        if needle not in csrc:
+            raise AssertionError(f"missing {needle!r} in:\n{csrc}")
+    build_and_run(tmp, "witness", src, extra=["--unproved"])
 
 
 def test_methods_float_preds_and_simd_cast(tmp: pathlib.Path) -> None:
