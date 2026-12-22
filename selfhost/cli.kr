@@ -32,6 +32,7 @@ struct Job {
     bad_opt: str,
     solver: str,
     crate_type: str,
+    cache_dir: str,
 }
 
 fn run() -> i32 {
@@ -386,6 +387,7 @@ fn take_opt(job: &mut Job, a: str, i: usize) -> usize {
     else if str_eq(a, "--emit-c") { job.outc = v; }
     else if str_eq(a, "--solver") { job.solver = v; }
     else if str_eq(a, "--crate-type") { job.crate_type = v; }
+    else if str_eq(a, "--cache-dir") { job.cache_dir = v; }
     n + 1
 }
 
@@ -405,12 +407,14 @@ fn blank_job() -> Job {
         bad_opt: "",
         solver: "",
         crate_type: "",
+        cache_dir: "",
     }
 }
 
 fn arm(c: &mut Cc, job: &Job) {
     if job.unproved == 1 { c.proved = 0; }
     if str_len(job.solver) > 0 { c.solver = job.solver; }
+    if str_len(job.cache_dir) > 0 { c.cache_dir = job.cache_dir; }
     if str_eq(job.crate_type, "cdylib") { c.abi = 1; }
 }
 

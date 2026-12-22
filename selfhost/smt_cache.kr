@@ -1,0 +1,119 @@
+// Per-function proof cache. A proved unsat result is reused when the solver
+// and the verification condition match a previous check.
+mod cx;
+mod util;
+use cx::Cc;
+use util::emit_str;
+
+fn cache_dir(c: &Cc) -> str {
+    if str_len(c.cache_dir) == 0 { return ".krait-cache"; }
+    c.cache_dir
+}
+
+fn solver_tag(c: &Cc) -> str {
+    if str_len(c.solver) == 0 { return "z3"; }
+    c.solver
+}
+
+fn quote(path: str) -> str {
+    let mut b: Buf = buf_new();
+    buf_push(&mut b, 39);
+    let mut i: usize = 0;
+    while i < str_len(path) {
+        let ch: u8 = str_byte(path, i);
+        if ch != 39 { buf_push(&mut b, ch); }
+        i = i + 1;
+    }
+    buf_push(&mut b, 39);
+    buf_str(&b)
+}
+
+fn push_arg(args: &mut Buf, s: str) {
+    let mut i: usize = 0;
+    while i < str_len(s) {
+        buf_push(args, str_byte(s, i));
+        i = i + 1;
+    }
+    buf_push(args, 0);
+}
+
+fn run_capture(cmd: str, outp: str) -> str {
+    let mut full: Buf = buf_new();
+    emit_str(&mut full, cmd);
+    emit_str(&mut full, " > ");
+    emit_str(&mut full, quote(outp));
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-c");
+    push_arg(&mut args, buf_str(&full));
+    let _st: i32 = exec("/bin/sh", &args);
+    read_file(outp)
+}
+
+fn ensure_dir(path: str) -> i32 {
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-p");
+    push_arg(&mut args, path);
+    exec("mkdir", &args)
+}
+
+fn hex64(text: str) -> str {
+    if str_len(text) < 64 { return ""; }
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < 64 {
+        let ch: u8 = str_byte(text, i);
+        let digit: i32 = if ch >= 48 && ch <= 57 { 1 } else { 0 };
+        let lower: i32 = if ch >= 97 && ch <= 102 { 1 } else { 0 };
+        if digit == 0 && lower == 0 { return ""; }
+        buf_push(&mut b, ch);
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn hash_smt(smt: str) -> str {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "if command -v sha256sum >/dev/null 2>&1; then sha256sum ");
+    emit_str(&mut cmd, quote(smt));
+    emit_str(&mut cmd, "; else shasum -a 256 ");
+    emit_str(&mut cmd, quote(smt));
+    emit_str(&mut cmd, "; fi");
+    let mut outp: Buf = buf_new();
+    emit_str(&mut outp, smt);
+    emit_str(&mut outp, ".sha");
+    hex64(run_capture(buf_str(&cmd), buf_str(&outp)))
+}
+
+fn entry_path(c: &Cc, smt: str) -> str {
+    let hex: str = hash_smt(smt);
+    if str_len(hex) == 0 { return ""; }
+    let mut path: Buf = buf_new();
+    emit_str(&mut path, cache_dir(c));
+    emit_str(&mut path, "/");
+    emit_str(&mut path, solver_tag(c));
+    emit_str(&mut path, "-");
+    emit_str(&mut path, hex);
+    buf_str(&path)
+}
+
+fn hit(c: &Cc, smt: str) -> bool {
+    let path: str = entry_path(c, smt);
+    if str_len(path) == 0 { return false; }
+    if file_ok(path) == 0 { return false; }
+    let saved: str = read_file(path);
+    if str_len(saved) != str_len(c.vc) { return false; }
+    let mut i: usize = 0;
+    while i < str_len(saved) {
+        if str_byte(saved, i) != str_byte(c.vc, i) { return false; }
+        i = i + 1;
+    }
+    true
+}
+
+fn store(c: &Cc, smt: str) {
+    let dir: str = cache_dir(c);
+    if ensure_dir(dir) != 0 { return; }
+    let path: str = entry_path(c, smt);
+    if str_len(path) == 0 { return; }
+    let _w: i32 = write_file(path, c.vc);
+}
