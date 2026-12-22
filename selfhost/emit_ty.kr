@@ -88,7 +88,7 @@ fn emit_ty(c: &mut Cc, t: Ty) {
         emit_str(&mut c.out, "*");
         return;
     }
-    if t.is_ref == 1 && t.kind == 12 {
+    if t.kind == 12 && (t.is_ref == 0 || t.is_ref == 1) {
         emit_scalar(c, t.elem);
         emit_str(&mut c.out, "*");
         return;

@@ -297,6 +297,42 @@ def test_async_tensor_ref_params(tmp: pathlib.Path) -> None:
     )
 
 
+def test_async_tensor_params_and_results(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "async_tensor.kr",
+        "extern \"C\" { fn seed_owned() -> Tensor<i32, [2]> }\n"
+        "fn head(t: Tensor<i32, [2]>) -> i32 { t[0] }\n"
+        "async fn first(t: Tensor<i32, [2]>) -> i32 { t[0] }\n"
+        "async fn echo(t: Tensor<i32, [2]>) -> Tensor<i32, [2]> { t }\n"
+        "fn main() -> i32 {\n"
+        "    let t: Tensor<i32, [2]> = seed_owned();\n"
+        "    if head(t) != 7 { return 1; }\n"
+        "    let u: Tensor<i32, [2]> = seed_owned();\n"
+        "    let fut: Future = first(u);\n"
+        "    if block_on(pin(fut)) != 7 { return 2; }\n"
+        "    let v: Tensor<i32, [2]> = seed_owned();\n"
+        "    let echoed: Future = echo(v);\n"
+        "    let got: Tensor<i32, [2]> = block_on(pin(echoed));\n"
+        "    if got[0] != 7 { return 3; }\n"
+        "    if got[1] != 8 { return 4; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_tensor_and_run(tmp, "async_tensor", src)
+
+    moved = write_file(
+        tmp / "async_tensor_moved.kr",
+        "extern \"C\" { fn seed_owned() -> Tensor<i32, [2]> }\n"
+        "async fn first(t: Tensor<i32, [2]>) -> i32 { t[0] }\n"
+        "fn main() -> i32 {\n"
+        "    let t: Tensor<i32, [2]> = seed_owned();\n"
+        "    let fut: Future = first(t);\n"
+        "    t[0]\n"
+        "}\n",
+    )
+    assert_err_contains(run_krait("check", moved, "--unproved"), "K0501")
+
+
 def test_async_slice_ref_params(tmp: pathlib.Path) -> None:
     src = write_file(
         tmp / "async_slice_ref.kr",
