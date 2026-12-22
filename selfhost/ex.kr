@@ -386,7 +386,7 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
 fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str) -> Ty {
     let ret: Ty = get_ty(&c.tab.fn_ret, fid);
     if tab::async_ret_ok(ret) == false || argc > 4 || async_params_ok(c, fid, argc) == 0 {
-        diag::mark_now(c, "K0201", "async fn needs integer, bool, float, enum, str, or Buf parameters and an integer, bool, float, enum, str, or Buf result");
+        diag::mark_now(c, "K0201", "async fn needs integer, bool, float, enum, unit, str, or Buf parameters and an integer, bool, float, enum, unit, str, or Buf result");
         return ty_err();
     }
     c.out = buf_new();
@@ -428,9 +428,11 @@ fn finish_builtin(c: &mut Cc, callee_name: usize, argc: u8, last_at: Ty) -> Ty {
 fn emit_async_capture(cap: &mut Buf, pty: Ty, arg_piece: str) {
     if tab::async_f32(pty.kind) { emit_str(cap, "krait_f32_bits("); }
     else if tab::async_f64(pty.kind) { emit_str(cap, "krait_f64_bits("); }
+    else if tab::async_unit(pty.kind) { emit_str(cap, "(unsigned long)(("); }
     else { emit_str(cap, "(unsigned long)("); }
     emit_str(cap, arg_piece);
-    emit_str(cap, ")");
+    if tab::async_unit(pty.kind) { emit_str(cap, "), 0)"); }
+    else { emit_str(cap, ")"); }
 }
 fn wrap_block_on_result(c: &mut Cc, elem: u8) {
     if elem == 3 { return; }

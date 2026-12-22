@@ -50,10 +50,13 @@ fn async_ret_ok(ret: Ty) -> bool {
     if ret.is_ref != 0 { return false; }
     if ty_int(ret) { return true; }
     if floaty(ret) { return true; }
-    ret.kind == 2 || ret.kind == 5 || ret.kind == 6 || ret.kind == 13
+    ret.kind == 2 || ret.kind == 5 || ret.kind == 6 || ret.kind == 7 || ret.kind == 13
 }
 fn async_ptr(kind: u8) -> bool {
     kind == 5 || kind == 6
+}
+fn async_unit(kind: u8) -> bool {
+    kind == 7
 }
 fn async_f32(kind: u8) -> bool {
     kind == 10
