@@ -1,12 +1,10 @@
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn host() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_krait"))
 }
 
 #[test]
@@ -20,25 +18,7 @@ fn selfhost_release_writes_archives_and_sha256sums_without_cargo() {
     );
     assert!(before_cargo.contains("release --out"));
 
-    let driver = PathBuf::from("/tmp/krait-selfhost-release-bin");
-    let built = Command::new(host())
-        .current_dir(&root)
-        .args([
-            "build",
-            "selfhost/krait.kr",
-            "--unproved",
-            "--static",
-            "-o",
-            driver.to_str().unwrap(),
-        ])
-        .output()
-        .expect("build selfhost driver");
-    assert!(
-        built.status.success(),
-        "stdout={} stderr={}",
-        String::from_utf8_lossy(&built.stdout),
-        String::from_utf8_lossy(&built.stderr)
-    );
+    let driver = common::selfhost_driver();
 
     let dist = PathBuf::from("/tmp/krait-selfhost-release-dist");
     let _ = std::fs::remove_dir_all(&dist);

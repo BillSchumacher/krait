@@ -1,31 +1,8 @@
-use krait_adapters::{LlvmBackend, Z3Solver};
-use krait_application::{build_source, BuildOptions};
-use krait_domain::TargetTriple;
-use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
 mod common;
 use common::runtime_lib;
-
-fn dummy(output: PathBuf) -> BuildOptions {
-    let cache = output
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("out")
-        .to_string();
-    BuildOptions {
-        target: TargetTriple::host(),
-        proved: false,
-        release: false,
-        emit_llvm: false,
-        incremental: false,
-        output,
-        cache_dir: PathBuf::from(format!("/tmp/krait-selfhost-loop-cache-{cache}")),
-        crate_type: "bin".into(),
-        link: krait_domain::LinkMode::Default,
-    }
-}
 
 fn compile_generated_c(c_path: &str, bin_path: &str) {
     let status = Command::new("clang")
@@ -49,17 +26,7 @@ fn repo_root() -> PathBuf {
 
 #[test]
 fn krait_compiler_written_in_krait_compiles_itself() {
-    let path = repo_root().join("selfhost/krait.kr");
-    let src = fs::read_to_string(&path).expect("selfhost/krait.kr");
-    let host = PathBuf::from("/tmp/krait-selfhost-loop-host");
-    let report = build_source(
-        path.to_str().unwrap(),
-        &src,
-        &Z3Solver,
-        &LlvmBackend,
-        &dummy(host.clone()),
-    );
-    assert!(report.ok, "{:?}", report.diagnostics);
+    let host = common::selfhost_driver();
 
     let status = Command::new(&host)
         .current_dir(repo_root())

@@ -287,7 +287,11 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
         if fid < buf_len(&c.tab.fn_arity) && (argc as usize) < buf_byte(&c.tab.fn_arity, fid) as usize { pty = get_ty(&c.tab.fn_ptys, read_u32(&c.tab.fn_poff, fid) + argc as usize); c.want = pty; }
         let arg_save: Buf = c.out;
         c.out = buf_new();
+        c.br_root = 0;
         let at: Ty = emit_expr(c);
+        if tab::is_linear(at) && c.br_root != 0 && c.br_ref == 0 {
+            borrow::consume_lin(c, c.br_root);
+        }
         let arg_piece: str = buf_str(&c.out);
         c.out = arg_save;
         c.want = saved_want;
@@ -307,6 +311,7 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
     tens::emit_binds(c, argc);
     emit_str(&mut c.out, ")");
     c.last_is_fn = 0;
+    c.br_root = 0;
     c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
     if is_builtin(&c.tab, callee_name) {
         return builtin_ret(&c.tab, callee_name);
@@ -508,12 +513,15 @@ fn emit_if(c: &mut Cc) -> Ty {
     c.no_struct = 0;
     let cond_c: str = buf_str(&c.out);
     c.out = buf_new();
+    let lin_before: Buf = borrow::clone_lin(&c.lin_used);
     let t: Ty = emit_block_assign(c, id);
+    let lin_then: Buf = borrow::clone_lin(&c.lin_used);
     let then_c: str = buf_str(&c.out);
     let mut else_c: str = "";
     let mut has_else: i32 = 0;
     if eat(c, lex::kind_else()) {
         has_else = 1;
+        c.lin_used = lin_before;
         c.out = buf_new();
         if peek(c) == lex::kind_if() {
             emit_str(&mut c.out, "{ _if"); emit_usize(&mut c.out, id as usize); emit_str(&mut c.out, " = ");
@@ -522,7 +530,11 @@ fn emit_if(c: &mut Cc) -> Ty {
         } else {
             check(c, t, emit_block_assign(c, id));
         }
+        let lin_else: Buf = borrow::clone_lin(&c.lin_used);
+        borrow::merge_lin(c, &lin_then, &lin_else);
         else_c = buf_str(&c.out);
+    } else {
+        borrow::merge_lin(c, &lin_before, &lin_then);
     }
     c.out = save;
     emit_str(&mut c.out, "({ "); emit_if_tmp(c, t); emit_str(&mut c.out, " _if"); emit_usize(&mut c.out, id as usize);
@@ -571,6 +583,7 @@ fn emit_block_assign(c: &mut Cc, id: i32) -> Ty {
                 emit_str(&mut c.out, " = ");
                 fit(c, tail, emit_store(c, tail));
                 range::wrote(c, wrote);
+                borrow::reset_lin(c, wrote);
                 expect(c, lex::kind_semi());
                 assigned = 1;
                 tail = ty_unit();
@@ -612,7 +625,11 @@ fn emit_let(c: &mut Cc) {
     c.out = buf_new();
     let saved_want: Ty = c.want;
     c.want = annot;
+    c.br_root = 0;
     let init: Ty = emit_expr(c);
+    if tab::is_linear(init) && c.br_root != 0 && c.br_ref == 0 {
+        borrow::consume_lin(c, c.br_root);
+    }
     c.want = saved_want;
     borrow::bind_let(c, name, init.is_ref as i32);
     let lin_ty: Ty = if annot.kind != 0 { annot } else { init };
@@ -704,6 +721,7 @@ fn emit_stmt_expr(c: &mut Cc) -> Ty {
         emit_str(&mut c.out, " = ");
         fit(c, t, emit_store(c, t));
         range::wrote(c, wrote);
+        borrow::reset_lin(c, wrote);
         expect(c, lex::kind_semi());
         emit_str(&mut c.out, ";");
         emit_nl(&mut c.out);

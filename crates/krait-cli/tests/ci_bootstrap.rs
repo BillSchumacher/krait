@@ -44,7 +44,7 @@ fn ci_selfhost_job_does_not_install_rust() {
         .next()
         .expect("test job ends before selfhost");
     assert!(
-        test_job.contains("cargo test"),
+        test_job.contains("cargo test") || test_job.contains("cargo nextest"),
         "the Rust test job still covers crates/"
     );
 
