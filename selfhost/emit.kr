@@ -49,6 +49,10 @@ fn emit_fn(c: &mut Cc) {
         c.tab.cg_off = read_u32(&c.tab.fn_cg_off, fid);
         c.tab.cg_cnt = buf_byte(&c.tab.fn_cg_cnt, fid) as usize;
     }
+    if fid < buf_len(&c.tab.fn_tp_cnt) {
+        c.tab.tp_off = read_u32(&c.tab.fn_tp_off, fid);
+        c.tab.tp_cnt = buf_byte(&c.tab.fn_tp_cnt, fid) as usize;
+    }
     if fid < buf_len(&c.tab.fn_arity) {
         c.ret = get_ty(&c.tab.fn_ret, fid);
     }
@@ -94,4 +98,5 @@ fn emit_fn(c: &mut Cc) {
     c.want_ret = 0;
     borrow::finish_fn(c);
     c.tab.cg_cnt = 0;
+    c.tab.tp_cnt = 0;
 }

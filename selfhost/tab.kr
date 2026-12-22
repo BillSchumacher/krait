@@ -39,6 +39,7 @@ fn ty_fp8e4() -> Ty { Ty { kind: 23, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 
 fn ty_fp8e5() -> Ty { Ty { kind: 24, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
 fn ty_simd(lanes: u8, elem: u8) -> Ty { Ty { kind: 25, is_ref: 0, is_mut: 0, sid: lanes, elem: elem, cg: 0 } }
 fn ty_dev_tensor(sid: u8, elem: u8, dev: u8) -> Ty { Ty { kind: 26, is_ref: 0, is_mut: 0, sid: sid, elem: elem, cg: dev } }
+fn ty_param(slot: u8) -> Ty { Ty { kind: 27, is_ref: 0, is_mut: 0, sid: slot, elem: 0, cg: 0 } }
 
 fn elem_kind(elem: u8) -> u8 {
     if elem == 0 { return 1; }
@@ -105,6 +106,9 @@ fn ty_compat(a: Ty, b: Ty) -> bool {
     if a.kind == 26 && b.kind == 26 && a.is_ref == b.is_ref && a.elem == b.elem && a.cg == b.cg {
         return true;
     }
+    if (a.kind == 27 || b.kind == 27) && a.is_ref == b.is_ref {
+        return true;
+    }
     if a.is_ref == 1 && b.is_ref == 1 && a.kind == b.kind && a.sid == b.sid && a.elem == b.elem && a.cg == b.cg {
         return true;
     }
@@ -139,6 +143,17 @@ fn cg_slot(t: &Tab, name: usize) -> u8 {
     let mut i: usize = 0;
     while i < t.cg_cnt {
         if read_u32(&t.cg_names, t.cg_off + i) == name {
+            return (i + 1) as u8;
+        }
+        i = i + 1;
+    }
+    0
+}
+
+fn tp_slot(t: &Tab, name: usize) -> u8 {
+    let mut i: usize = 0;
+    while i < t.tp_cnt {
+        if read_u32(&t.tp_names, t.tp_off + i) == name {
             return (i + 1) as u8;
         }
         i = i + 1;
@@ -193,6 +208,11 @@ struct Tab {
     fn_fban: Buf,
     fn_fmode: Buf,
     fn_cb: Buf,
+    fn_tp_off: Buf,
+    fn_tp_cnt: Buf,
+    tp_names: Buf,
+    tp_off: usize,
+    tp_cnt: usize,
 }
 
 fn tab_new() -> Tab {
@@ -243,6 +263,11 @@ fn tab_new() -> Tab {
         fn_fban: buf_new(),
         fn_fmode: buf_new(),
         fn_cb: buf_new(),
+        fn_tp_off: buf_new(),
+        fn_tp_cnt: buf_new(),
+        tp_names: buf_new(),
+        tp_off: 0,
+        tp_cnt: 0,
     }
 }
 

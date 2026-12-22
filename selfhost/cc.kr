@@ -248,7 +248,12 @@ fn scan_fn(c: &mut Cc) {
     }
     push_u32(&mut c.tab.fn_name, name);
     let cg_off: usize = buf_len(&c.tab.cg_names) / 4;
+    let tp_off: usize = buf_len(&c.tab.tp_names) / 4;
+    c.tab.tp_off = tp_off;
+    c.tab.tp_cnt = 0;
     let cg_cnt: usize = cx::parse_const_params(c);
+    push_u32(&mut c.tab.fn_tp_off, tp_off);
+    buf_push(&mut c.tab.fn_tp_cnt, c.tab.tp_cnt as u8);
     push_u32(&mut c.tab.fn_cg_off, cg_off);
     buf_push(&mut c.tab.fn_cg_cnt, cg_cnt as u8);
     c.tab.cg_off = cg_off;
@@ -295,6 +300,7 @@ fn scan_fn(c: &mut Cc) {
         skip_braces(c);
     }
     c.tab.cg_cnt = 0;
+    c.tab.tp_cnt = 0;
 }
 
 fn scan_extern(c: &mut Cc) {
