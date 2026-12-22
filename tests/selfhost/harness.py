@@ -97,6 +97,81 @@ def build_and_run(
         )
 
 
+def simd_runtime_sources() -> tuple[str, str]:
+    runtime = "selfhost/rt_amd64.s"
+    if TARGET_ARGS[-1:] == ["darwin-arm64"]:
+        runtime = "selfhost/rt_darwin.c"
+    elif TARGET_ARGS[-1:] == ["linux-arm64"]:
+        runtime = "selfhost/rt_arm64.s"
+    stub = (
+        "typedef struct { int e[4]; } Kv_1_4;\n"
+        "Kv_1_4 seed_simd(void) {\n"
+        "    Kv_1_4 v;\n"
+        "    v.e[0] = 7;\n"
+        "    v.e[1] = 0;\n"
+        "    v.e[2] = 0;\n"
+        "    v.e[3] = 0;\n"
+        "    return v;\n"
+        "}\n"
+        "int simd_lane0(Kv_1_4 v) { return v.e[0]; }\n"
+    )
+    return runtime, stub
+
+
+def build_simd_and_run(tmp: pathlib.Path, name: str, src_path: str) -> None:
+    c_path = tmp / f"{name}.c"
+    built = run_krait(
+        "build",
+        src_path,
+        "--unproved",
+        "--dynamic",
+        *TARGET_ARGS,
+        "--emit-c",
+        str(c_path),
+        "-o",
+        str(tmp / f"{name}-unused"),
+    )
+    if not c_path.is_file():
+        raise AssertionError(built.stderr or built.stdout or "missing emitted C")
+    runtime, stub = simd_runtime_sources()
+    stub_path = tmp / "simd_stub.c"
+    stub_path.write_text(stub, encoding="utf-8")
+    rt_path = pathlib.Path(str(c_path) + ".rt.c")
+    if not rt_path.is_file():
+        raise AssertionError("missing emitted runtime C")
+    bin_path = tmp / f"{name}-bin"
+    link_cmd = [
+        "clang",
+        str(c_path),
+        str(stub_path),
+        str(rt_path),
+        runtime,
+        "selfhost/rt_map.c",
+        "selfhost/rt_async.c",
+        "-lpthread",
+        "-lm",
+        "-o",
+        str(bin_path),
+    ]
+    if sys.platform.startswith("linux"):
+        link_cmd[1:1] = ["-static", "-fuse-ld=lld"]
+        link_cmd.insert(-2, "-ldl")
+    linked = subprocess.run(
+        link_cmd,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if linked.returncode != 0:
+        raise AssertionError(linked.stderr or linked.stdout)
+    ran = subprocess.run([str(bin_path)], capture_output=True, text=True, check=False)
+    if ran.returncode != 0:
+        raise AssertionError(
+            f"{name} exited {ran.returncode}\nstdout={ran.stdout}\nstderr={ran.stderr}"
+        )
+
+
 def compile_ir_and_run(ll_path: pathlib.Path, bin_path: pathlib.Path, label: str) -> subprocess.CompletedProcess[str]:
     cc = subprocess.run(
         ["clang", "-x", "ir", str(ll_path), "-o", str(bin_path)],
