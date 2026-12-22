@@ -637,14 +637,15 @@ def test_async_future_bool_and_usize_results(tmp: pathlib.Path) -> None:
     build_and_run(tmp, "async_ptr", ptrs, extra=["--unproved"])
     arr_ptr = write_file(
         tmp / "async_arr_ptr.kr",
-        "async fn bad(p: *const [i32; 2]) -> i32 { 0 }\n"
-        "fn main() -> i32 { 0 }\n",
+        "async fn id(p: *const [u8; 2]) -> *const [u8; 2] { p }\n"
+        "fn main() -> i32 {\n"
+        "    let p: *const [u8; 2] = 0 as *const [u8; 2];\n"
+        "    let fut: Future = id(p);\n"
+        "    let got: *const [u8; 2] = block_on(pin(fut));\n"
+        "    if as_addr(got) == as_addr(p) { 0 } else { 1 }\n"
+        "}\n",
     )
-    assert_err_contains(
-        run_krait("check", arr_ptr, "--unproved"),
-        "K0201",
-        "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
-    )
+    build_and_run(tmp, "async_arr_ptr", arr_ptr, extra=["--unproved"])
     bad = write_file(
         tmp / "async_dev_tensor.kr",
         "async fn name(t: DeviceTensor<f32, [4], cuda>) -> i32 { 0 }\n"

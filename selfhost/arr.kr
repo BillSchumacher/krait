@@ -142,7 +142,7 @@ fn emit_decl(c: &mut Cc, t: Ty, name: usize) {
         emit_cname(c, name);
         return;
     }
-    if t.kind == 9 && t.sid == 0 {
+    if t.kind == 9 && t.sid == 0 && t.is_ref != 2 {
         c.tab.err = 1;
     }
     emit_ty(c, t);
