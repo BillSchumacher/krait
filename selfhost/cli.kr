@@ -2,6 +2,8 @@
 mod cc;
 mod cdylib;
 mod gpu;
+mod lsp;
+mod pkg;
 mod cx;
 mod diag;
 mod emit;
@@ -608,8 +610,7 @@ fn cmd_mutate() -> i32 {
 }
 
 fn cmd_lsp() -> i32 {
-    print_line("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"textDocumentSync\":1},\"serverInfo\":{\"name\":\"krait-lsp\"}}}");
-    0
+    lsp::run()
 }
 
 fn mutate_path(path: str) -> str {
@@ -620,11 +621,7 @@ fn mutate_path(path: str) -> str {
 }
 
 fn cmd_pkg() -> i32 {
-    let mut body: Buf = buf_new();
-    emit_str(&mut body, "name = \"krait-app\"\nversion = \"0.1.9\"\n");
-    if write_file("krait.lock", buf_str(&body)) != 0 { return 1; }
-    print_line("wrote krait.lock");
-    0
+    pkg::run()
 }
 
 fn str_eq(a: str, b: str) -> bool {
