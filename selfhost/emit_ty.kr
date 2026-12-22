@@ -258,6 +258,9 @@ fn emit_preamble(c: &mut Cc) {
     emit_decl(c, "unsigned long krait_slice_iter(unsigned long);");
     emit_decl(c, "int krait_slice_next(void);");
     emit_decl(c, "unsigned long krait_future_arg(int);");
+    emit_decl(c, "void krait_future_mark_box(int);");
+    emit_decl(c, "unsigned long krait_async_box(void*, unsigned long);");
+    emit_decl(c, "unsigned long krait_async_keep(unsigned long);");
     emit_decl(c, "unsigned long krait_future_arm(unsigned long (*)(void), int, unsigned long, unsigned long, unsigned long, unsigned long);");
     emit_decl(c, "unsigned long krait_future_pin(unsigned long);");
     emit_decl(c, "unsigned long krait_block_on(unsigned long);");
