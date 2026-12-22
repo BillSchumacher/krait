@@ -108,6 +108,9 @@ def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     if "v0.1.9" not in readme:
         raise AssertionError("README should name the v0.1.9 release binary used to bootstrap")
+    remaining = (ROOT / "docs" / "REMAINING.md").read_text(encoding="utf-8")
+    if "Counted-loop bounds" not in remaining:
+        raise AssertionError("REMAINING.md should name counted-loop bounds as the first open slice")
     bootstrap = (ROOT / "scripts" / "ci-bootstrap.sh").read_text(encoding="utf-8")
     if 'KRAIT_BOOTSTRAP_TAG:-v0.1.9' not in bootstrap:
         raise AssertionError("CI bootstrap should pin the v0.1.9 release")

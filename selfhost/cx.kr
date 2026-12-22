@@ -111,6 +111,13 @@ struct Cc {
     ens_b: usize,
     param_a: usize,
     param_b: usize,
+    wh_name: usize,
+    wh_hi: i32,
+    wh_hi_set: i32,
+    wh_lo: i32,
+    wh_lo_set: i32,
+    wh_lt: usize,
+    wh_lt_set: i32,
 }
 
 fn peek(c: &Cc) -> u8 {
@@ -388,5 +395,12 @@ fn cc_new() -> Cc {
         ens_b: 0,
         param_a: 0,
         param_b: 0,
+        wh_name: 0,
+        wh_hi: 0,
+        wh_hi_set: 0,
+        wh_lo: 0,
+        wh_lo_set: 0,
+        wh_lt: 0,
+        wh_lt_set: 0,
     }
 }

@@ -96,7 +96,7 @@ krait release [--out DIR] [--target T] [--selfhost]
 - Unit `enum` declarations, `Enum::Variant` literals, and `match` with a variant arm or `_` are accepted. `extern "C"` blocks declare foreign functions as C prototypes. `examples/gpu_dot.kr` checks.
 - `--static` adds `-static -fuse-ld=lld`. `--dynamic` leaves the link shared. When `-o` is set and neither flag is given, the link is static.
 - `--target` accepts the same Go-style aliases and musl, GNU, and Darwin triples as the host table above. Any other value is forwarded to `clang` unchanged.
-- A proved build drops an overflow, division, or bounds check whose bounds were discharged, and rejects the rest with `K0302`, `K0303`, or `K0301`. A name assigned in a loop loses its initializer bounds, so `step = step + 1` is `K0302` unless the new bounds are proved. `--unproved` and `--debug` keep those checks as calls to `krait_panic_overflow` or `krait_panic_bounds`. An `--unproved` array index is an lvalue, so `w[0] = ...` compiles.
+- A proved build drops an overflow, division, or bounds check whose bounds were discharged, and rejects the rest with `K0302`, `K0303`, or `K0301`. A name assigned in a loop loses its initializer bounds. A `while` condition `name < LIMIT`, `name <= LIMIT`, `name > LIMIT`, or `name >= LIMIT` restores that bound for the body, so `step = step + 1` inside `while step < 40` discharges. An increment whose condition does not bound the name is still `K0302`. `--unproved` and `--debug` keep those checks as calls to `krait_panic_overflow` or `krait_panic_bounds`. An `--unproved` array index is an lvalue, so `w[0] = ...` compiles.
 - A parse error (`expect` mismatch) is `K0001`, a missing `mod name;` file is `K0002`, duplicate function definitions are `K0101`, and unresolved names are `K0102`. Inline `mod name { ... }` modules are accepted, including a struct, enum, or function declared in the module. Two live named borrows of one place conflict with `K0402` when either is mutable, and an assignment to a borrowed place is `K0403`. Temporary borrows check those loans and do not create new ones. Unused owned linear values (`Buf`, `Tensor`, `DeviceTensor`, excluding `_`) are rejected with `K0502`, and using or consuming a moved linear value is rejected with `K0501`.
 - The unit type `()` is accepted on function returns, parameters, and `let` bindings. A unit `main` runs and returns 0. The never type `!` is accepted on function returns (lowered to C `void`) and coerces to any expected type.
 - Identical string literals share one object, so `"a" == "a"` and `"a" != "a"` match the host. `==` and `!=` on `str` compare those object pointers.
@@ -123,7 +123,7 @@ The self-hosted compiler in `selfhost/krait.kr` covers the following:
 - [x] Release archives and `SHA256SUMS` can be produced without invoking `crates/`
 - [x] CI runs `scripts/verify-selfhost-bootstrap.sh` and `scripts/release.sh` using only the previous static `krait` binary
 
-`crates/` has been removed. Future releases build from the prior static `krait` binary.
+`crates/` has been removed. Future releases build from the prior static `krait` binary. Planned work that is still open is listed in [REMAINING.md](REMAINING.md).
 
 ## Post-retirement compiler work
 
