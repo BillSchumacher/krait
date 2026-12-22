@@ -22,14 +22,16 @@ fn begin_fn(c: &mut Cc) {
 }
 
 fn note_lin(c: &mut Cc, name: usize, ty: tab::Ty) {
-    if tab::is_linear(ty) == false {
-        return;
-    }
     if tab::name_eq_lit(&c.tab, name, "_") {
         return;
     }
-    push_u32(&mut c.lin_name, name);
-    buf_push(&mut c.lin_used, 0);
+    if tab::is_linear(ty) {
+        push_u32(&mut c.lin_name, name);
+        buf_push(&mut c.lin_used, 0);
+    } else if tab::is_noncopy(&c.tab, ty, 0) {
+        push_u32(&mut c.lin_name, name);
+        buf_push(&mut c.lin_used, 3);
+    }
 }
 
 fn set_lin_state(c: &mut Cc, name: usize, state: u8) {
@@ -86,7 +88,17 @@ fn mark_lin_used(c: &mut Cc, name: usize) {
         diag::mark_now(c, "K0501", buf_str(&m));
         return;
     }
-    set_lin_state(c, name, 1);
+    if st == 4 {
+        let mut m: Buf = buf_new();
+        emit_str(&mut m, "use of moved value `");
+        emit_str(&mut m, cx::buf_name(c, name));
+        emit_str(&mut m, "`");
+        diag::mark_now(c, "K0401", buf_str(&m));
+        return;
+    }
+    if st == 0 {
+        set_lin_state(c, name, 1);
+    }
 }
 
 fn consume_lin(c: &mut Cc, name: usize) {
@@ -102,7 +114,19 @@ fn consume_lin(c: &mut Cc, name: usize) {
         diag::mark_now(c, "K0501", buf_str(&m));
         return;
     }
-    set_lin_state(c, name, 2);
+    if st == 4 {
+        let mut m: Buf = buf_new();
+        emit_str(&mut m, "use of moved value `");
+        emit_str(&mut m, cx::buf_name(c, name));
+        emit_str(&mut m, "`");
+        diag::mark_now(c, "K0401", buf_str(&m));
+        return;
+    }
+    if st == 3 {
+        set_lin_state(c, name, 4);
+    } else {
+        set_lin_state(c, name, 2);
+    }
 }
 
 fn reset_lin(c: &mut Cc, name: usize) {
@@ -110,7 +134,11 @@ fn reset_lin(c: &mut Cc, name: usize) {
     if st < 0 {
         return;
     }
-    set_lin_state(c, name, 1);
+    if st == 3 || st == 4 {
+        set_lin_state(c, name, 3);
+    } else {
+        set_lin_state(c, name, 1);
+    }
 }
 
 fn clone_lin(src: &Buf) -> Buf {

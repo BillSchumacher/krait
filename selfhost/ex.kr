@@ -333,7 +333,7 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
         c.out = buf_new();
         c.br_root = 0;
         let at: Ty = emit_expr(c);
-        if tab::is_linear(at) && c.br_root != 0 && c.br_ref == 0 {
+        if tab::is_move(&c.tab, at) && c.br_root != 0 && c.br_ref == 0 {
             borrow::consume_lin(c, c.br_root);
         }
         let arg_piece: str = buf_str(&c.out);
@@ -686,7 +686,7 @@ fn emit_let(c: &mut Cc) {
     c.want = annot;
     c.br_root = 0;
     let init: Ty = emit_expr(c);
-    if tab::is_linear(init) && c.br_root != 0 && c.br_ref == 0 {
+    if tab::is_move(&c.tab, init) && c.br_root != 0 && c.br_ref == 0 {
         borrow::consume_lin(c, c.br_root);
     }
     c.want = saved_want;
