@@ -190,7 +190,10 @@ fn cmd_axioms() -> i32 {
     }
     let ready: i32 = require_file(job.path);
     if ready != 0 { return ready; }
-    print_str(diag::axioms_json(job.path));
+    let mut c: Cc = cc_new();
+    arm(&mut c, &job);
+    let _ = cc::compile_path(&mut c, job.path);
+    print_str(diag::axioms_json(job.path, &c));
     0
 }
 
