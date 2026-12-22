@@ -68,10 +68,9 @@ jobs:
           (cd "$WORK" && grep -F " ${ASSET}" SHA256SUMS | shasum -a 256 -c -)
           tar -xzf "$WORK/${ASSET}" -C "$WORK"
           chmod +x "$WORK/krait-selfhost"
-          "$WORK/krait-selfhost" build selfhost/krait.kr --unproved --emit-c "$WORK/stage0.c"
-          "$WORK/krait-selfhost" build selfhost/runtime.kr --unproved --emit-c "$WORK/rt.c"
-          python3 -c 'import pathlib, re; p = pathlib.Path("'"$WORK"'/rt.c"); p.write_text(re.sub(r"\nint main\(.*?\n\}\n?", "\n", p.read_text(), flags=re.S))'
-          clang "$WORK/stage0.c" "$WORK/rt.c" selfhost/rt_darwin.c -lpthread -lm -o "$WORK/stage0"
+          "$WORK/krait-selfhost" build selfhost/krait.kr --unproved --dynamic --emit-c "$WORK/stage0.c" -o "$WORK/stage0-tmp" || true
+          test -f "$WORK/stage0.c" && test -f "$WORK/stage0.c.rt.c"
+          clang "$WORK/stage0.c" "$WORK/stage0.c.rt.c" selfhost/rt_darwin.c -lpthread -lm -o "$WORK/stage0"
           "$WORK/stage0" build selfhost/krait.kr --unproved --dynamic --emit-c "$WORK/stage1.c" -o "$WORK/stage1"
           KRAIT_BIN="$WORK/stage1" KRAIT_TEST_LINK=--dynamic ./scripts/test-selfhost.sh
           KRAIT_BIN="$WORK/stage1" KRAIT_TARGET="$KRAIT_TARGET" KRAIT_DIST="$KRAIT_DIST" ./scripts/release.sh
