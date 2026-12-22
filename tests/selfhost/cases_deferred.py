@@ -413,7 +413,7 @@ def test_async_future_rejects_params_and_plain_block_on(tmp: pathlib.Path) -> No
     assert_err_contains(
         run_krait("check", params, "--unproved"),
         "K0201",
-        "async fn needs i32, bool, usize, str, or Buf parameters",
+        "async fn needs integer, bool, str, or Buf parameters",
     )
     plain = write_file(
         tmp / "async_plain.kr",
@@ -550,6 +550,17 @@ def test_async_future_bool_and_usize_results(tmp: pathlib.Path) -> None:
         "}\n",
     )
     assert_err_contains(run_krait("check", moved, "--unproved"), "K0501")
+    wide = write_file(
+        tmp / "async_i64.kr",
+        "async fn add(a: i64, b: u8) -> i64 { a + (b as i64) }\n"
+        "fn main() -> i32 {\n"
+        "    let n: i64 = 2000000000 as i64;\n"
+        "    let fut: Future = add(n + n, 7 as u8);\n"
+        "    let got: i64 = block_on(pin(fut));\n"
+        "    if got == n + n + 7 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_i64", wide, extra=["--unproved"])
     bad = write_file(
         tmp / "async_f32.kr",
         "async fn name() -> f32 { 1.0 }\n"
@@ -558,7 +569,7 @@ def test_async_future_bool_and_usize_results(tmp: pathlib.Path) -> None:
     assert_err_contains(
         run_krait("check", bad, "--unproved"),
         "K0201",
-        "async fn needs i32, bool, usize, str, or Buf parameters",
+        "async fn needs integer, bool, str, or Buf parameters",
     )
 
 
