@@ -696,6 +696,43 @@ def test_fnattrs_total_rtchk_specialize_grad(tmp: pathlib.Path) -> None:
             raise AssertionError(f"missing {needle!r} in axioms manifest:\n{ax_text}")
 
 
+def test_monomorphized_generics(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "mono.kr",
+        "fn id<T>(x: T) -> T { x }\n"
+        "fn fst<A, B>(a: A, b: B) -> A { a }\n"
+        "fn main() -> i32 {\n"
+        "    let x: i32 = id::<i32>(42);\n"
+        "    let y: f64 = id::<f64>(4.0);\n"
+        "    let z: i32 = fst::<i32, f64>(x, y);\n"
+        "    if z == 42 && y == 4.0 { return 0; }\n"
+        "    1\n"
+        "}\n",
+    )
+    c_path = tmp / "mono.c"
+    assert_ok(run_krait("build", src, "--unproved", "--emit-c", str(c_path)), "mono --emit-c")
+    csrc = c_path.read_text(encoding="utf-8")
+    for needle in [
+        "int id__m_i32(int x)",
+        "double id__m_f64(double x)",
+        "int fst__m_i32_f64(int a, double b)",
+        "id__m_i32(42)",
+        "id__m_f64(4.0)",
+        "fst__m_i32_f64(x, y)",
+    ]:
+        if needle not in csrc:
+            raise AssertionError(f"missing {needle!r} in monomorphized C:\n{csrc}")
+
+    bin_path = tmp / "mono-bin"
+    assert_ok(
+        run_krait("build", src, "--unproved", LINK_FLAG, *TARGET_ARGS, "-o", str(bin_path)),
+        "mono build",
+    )
+    ran = subprocess.run([str(bin_path)], capture_output=True, text=True, check=False)
+    if ran.returncode != 0:
+        raise AssertionError(f"monomorphized binary exited {ran.returncode}")
+
+
 TESTS = [
     (name, fn)
     for name, fn in list(globals().items())
