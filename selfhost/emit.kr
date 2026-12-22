@@ -139,7 +139,7 @@ fn emit_async_restore(c: &mut Cc, pty: Ty) {
         emit_str(&mut c.out, "*)");
         return;
     }
-    if pty.is_ref != 0 {
+    if pty.is_ref != 0 || (pty.is_ref == 0 && pty.kind == 9 && pty.cg != 0) {
         emit_str(&mut c.out, "(");
         emit_ty(c, pty);
         emit_str(&mut c.out, ")");

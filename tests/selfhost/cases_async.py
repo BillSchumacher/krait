@@ -333,6 +333,53 @@ def test_async_tensor_params_and_results(tmp: pathlib.Path) -> None:
     assert_err_contains(run_krait("check", moved, "--unproved"), "K0501")
 
 
+def test_async_cg_array_params(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "async_cg_array.kr",
+        "async fn first<const N: usize>(xs: [i32; N]) -> i32 { xs[0] }\n"
+        "async fn head<const N: usize>(xs: &[i32; N]) -> i32 { xs[0] }\n"
+        "async fn bump<const N: usize>(xs: &mut [i32; N]) -> i32 { xs[0] = 9; xs[0] }\n"
+        "fn main() -> i32 {\n"
+        "    let a: [i32; 2] = [3, 4];\n"
+        "    let fut: Future = first(a);\n"
+        "    if block_on(pin(fut)) != 3 { return 1; }\n"
+        "    let lit: Future = first([5, 6]);\n"
+        "    if block_on(pin(lit)) != 5 { return 2; }\n"
+        "    let href: Future = head(&a);\n"
+        "    if block_on(pin(href)) != 3 { return 3; }\n"
+        "    let mut b: [i32; 2] = [3, 4];\n"
+        "    let bumped: Future = bump(&mut b);\n"
+        "    if block_on(pin(bumped)) != 9 { return 4; }\n"
+        "    if b[0] != 9 { return 5; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_cg_array", src, extra=["--unproved"])
+
+    held = write_file(
+        tmp / "async_cg_array_hold.kr",
+        "async fn bump<const N: usize>(xs: &mut [i32; N]) -> i32 { xs[0] = 9; xs[0] }\n"
+        "fn main() -> i32 {\n"
+        "    let mut a: [i32; 2] = [3, 4];\n"
+        "    let fut: Future = bump(&mut a);\n"
+        "    a[0] = 8;\n"
+        "    block_on(pin(fut))\n"
+        "}\n",
+    )
+    assert_err_contains(run_krait("check", held, "--unproved"), "K0403")
+
+    ret = write_file(
+        tmp / "async_cg_array_ret.kr",
+        "async fn id<const N: usize>(xs: [i32; N]) -> [i32; N] { xs }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    assert_err_contains(
+        run_krait("check", ret, "--unproved"),
+        "K0201",
+        "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
+    )
+
+
 def test_async_slice_ref_params(tmp: pathlib.Path) -> None:
     src = write_file(
         tmp / "async_slice_ref.kr",

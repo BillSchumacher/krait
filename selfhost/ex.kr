@@ -355,7 +355,7 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
         let arg_piece: str = buf_str(&c.out);
         if argc > 0 { emit_str(&mut cap, ", "); }
         if fid < buf_len(&c.tab.fn_async) && buf_byte(&c.tab.fn_async, fid) != 0 {
-            emit_async_capture(c, &mut cap, pty, arg_piece, argc);
+            emit_async_capture(c, &mut cap, pty, at, arg_piece, argc);
         } else {
             emit_str(&mut cap, arg_piece);
         }
@@ -475,7 +475,27 @@ fn emit_ty_cap(c: &mut Cc, cap: &mut Buf, t: Ty) {
     emit_str(cap, buf_str(&c.out));
     c.out = save;
 }
-fn emit_async_capture(c: &mut Cc, cap: &mut Buf, pty: Ty, arg_piece: str, idx: u8) {
+fn emit_async_capture(c: &mut Cc, cap: &mut Buf, pty: Ty, at: Ty, arg_piece: str, idx: u8) {
+    if arr::cg_array_val(pty) {
+        emit_str(cap, "({ ");
+        emit_ty_cap(c, cap, pty);
+        emit_str(cap, " _kp = ");
+        arr::emit_async_cg_ptr(c, cap, at, arg_piece, 1);
+        emit_str(cap, "; (krait_future_mark_box(");
+        emit_usize(cap, idx as usize);
+        emit_str(cap, "), krait_async_box(_kp, (unsigned long)(");
+        arr::emit_async_cg_len(c, cap, at);
+        emit_str(cap, ") * sizeof(");
+        emit_ty_cap(c, cap, tab::ty_elem(tab::arr_elem(pty)));
+        emit_str(cap, "))); })");
+        return;
+    }
+    if pty.is_ref == 1 && pty.kind == 9 && pty.cg != 0 {
+        emit_str(cap, "(unsigned long)(");
+        arr::emit_async_cg_ptr(c, cap, at, arg_piece, 0);
+        emit_str(cap, ")");
+        return;
+    }
     if tab::async_boxed(pty) {
         emit_str(cap, "({ ");
         emit_ty_cap(c, cap, pty);
