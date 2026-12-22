@@ -347,7 +347,13 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
         }
         let arg_piece: str = buf_str(&c.out);
         if argc > 0 { emit_str(&mut cap, ", "); }
-        emit_str(&mut cap, arg_piece);
+        if fid < buf_len(&c.tab.fn_async) && buf_byte(&c.tab.fn_async, fid) != 0 {
+            emit_str(&mut cap, "(unsigned long)(");
+            emit_str(&mut cap, arg_piece);
+            emit_str(&mut cap, ")");
+        } else {
+            emit_str(&mut cap, arg_piece);
+        }
         c.out = arg_save;
         c.want = saved_want;
         arr::emit_arg(c, pty, at, arg_piece);
@@ -381,7 +387,7 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
 fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str) -> Ty {
     let ret: Ty = get_ty(&c.tab.fn_ret, fid);
     if tab::async_ret_ok(ret) == false || argc > 4 || async_params_ok(c, fid, argc) == 0 {
-        diag::mark_now(c, "K0201", "async fn needs i32, bool, or usize parameters and an i32, bool, or usize result");
+        diag::mark_now(c, "K0201", "async fn needs i32, bool, usize, or str parameters and an i32, bool, usize, or str result");
         return ty_err();
     }
     c.out = buf_new();
@@ -409,7 +415,7 @@ fn finish_builtin(c: &mut Cc, callee_name: usize, argc: u8, last_at: Ty) -> Ty {
         if argc != 1 || last_at.kind != 31 || last_at.is_ref != 0 {
             diag::mark_now(c, "K0201", "block_on needs a PinnedFuture");
         }
-        if last_at.elem != 3 { wrap_block_on_int(c); }
+        wrap_block_on_result(c, last_at.elem);
         return tab::async_result_ty(last_at.elem);
     }
     if tab::name_eq_lit(&c.tab, callee_name, "pin") {
@@ -420,10 +426,12 @@ fn finish_builtin(c: &mut Cc, callee_name: usize, argc: u8, last_at: Ty) -> Ty {
     }
     builtin_ret(&c.tab, callee_name)
 }
-fn wrap_block_on_int(c: &mut Cc) {
+fn wrap_block_on_result(c: &mut Cc, elem: u8) {
+    if elem == 3 { return; }
     let call: str = buf_str(&c.out);
     c.out = buf_new();
-    emit_str(&mut c.out, "(int)");
+    if elem == 5 { emit_str(&mut c.out, "(void*)"); }
+    else { emit_str(&mut c.out, "(int)"); }
     emit_str(&mut c.out, call);
 }
 fn async_params_ok(c: &Cc, fid: usize, argc: u8) -> i32 {

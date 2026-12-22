@@ -392,7 +392,7 @@ pub fn copy_tensor(src: MappedSlice<'_, u8>, dst: &mut [u8]) -> Result<(), MapEr
 
 ### 3.8 Other language features carried over from Rattle
 
-- `async`/futures with pinning. The self-hosted compiler currently accepts an `async fn` with up to four `i32`, `bool`, or `usize` parameters and an `i32`, `bool`, or `usize` result. Calling it returns a `Future` and captures the arguments. `pin` returns a linear `PinnedFuture`, and `block_on` runs that pinned future and returns the result. Other parameter and result types are still planned.
+- `async`/futures with pinning. The self-hosted compiler currently accepts an `async fn` with up to four `i32`, `bool`, `usize`, or `str` parameters and an `i32`, `bool`, `usize`, or `str` result. Calling it returns a `Future` and captures the arguments. `pin` returns a linear `PinnedFuture`, and `block_on` runs that pinned future and returns the result. Other parameter and result types are still planned.
 - leveled locks for deadlock freedom (optional)
 - trait contracts
 - termination measures for loops and recursion

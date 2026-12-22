@@ -407,13 +407,13 @@ def test_async_future_runs_on_block_on(tmp: pathlib.Path) -> None:
 def test_async_future_rejects_params_and_plain_block_on(tmp: pathlib.Path) -> None:
     params = write_file(
         tmp / "async_params.kr",
-        "async fn answer(n: str) -> i32 { 1 }\n"
+        "async fn answer(n: &i32) -> i32 { 1 }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(
         run_krait("check", params, "--unproved"),
         "K0201",
-        "async fn needs i32, bool, or usize parameters",
+        "async fn needs i32, bool, usize, or str parameters",
     )
     plain = write_file(
         tmp / "async_plain.kr",
@@ -511,15 +511,25 @@ def test_async_future_bool_and_usize_results(tmp: pathlib.Path) -> None:
         "}\n",
     )
     build_and_run(tmp, "async_mixed", mixed, extra=["--unproved"])
-    bad = write_file(
+    text = write_file(
         tmp / "async_str.kr",
-        "async fn name() -> str { \"x\" }\n"
+        "async fn echo(s: str) -> str { s }\n"
+        "fn main() -> i32 {\n"
+        "    let fut: Future = echo(\"hello\");\n"
+        "    let got: str = block_on(pin(fut));\n"
+        "    if str_len(got) == 5 && str_byte(got, 0) == 104 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_str", text, extra=["--unproved"])
+    bad = write_file(
+        tmp / "async_buf.kr",
+        "async fn name() -> Buf { buf_new() }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(
         run_krait("check", bad, "--unproved"),
         "K0201",
-        "async fn needs i32, bool, or usize parameters",
+        "async fn needs i32, bool, usize, or str parameters",
     )
 
 

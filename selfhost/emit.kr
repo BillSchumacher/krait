@@ -126,6 +126,7 @@ fn emit_async_thunk(c: &mut Cc, name: usize, fid: usize) {
         if k > 0 { emit_str(&mut c.out, ", "); }
         let pty: Ty = get_ty(&c.tab.fn_ptys, off + k);
         if pty.kind == 3 { emit_str(&mut c.out, "(unsigned long)"); }
+        else if pty.kind == 5 { emit_str(&mut c.out, "(void*)"); }
         else { emit_str(&mut c.out, "(int)"); }
         emit_str(&mut c.out, "krait_future_arg(");
         emit_usize(&mut c.out, k);
