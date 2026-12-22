@@ -617,6 +617,10 @@ fn builtin_low(t: &Tab, name: usize) -> Ty {
     if name_eq_lit(t, name, "slice_len") { return ty_usize(); }
     if name_eq_lit(t, name, "slice_try_u8") { return ty_i32(); }
     if name_eq_lit(t, name, "slice_seal") { return ty_mapped(1); }
+    if name_eq_lit(t, name, "slice_try_copy") { return ty_i32(); }
+    if name_eq_lit(t, name, "slice_u8") { return ty_i32(); }
+    if name_eq_lit(t, name, "fault_enter") { return ty_i32(); }
+    if name_eq_lit(t, name, "fault_leave") { return ty_i32(); }
     ty_err()
 }
 

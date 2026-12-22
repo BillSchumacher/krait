@@ -19,11 +19,20 @@ static int krait_map_sealed;
 static sigjmp_buf krait_map_jmp;
 static volatile sig_atomic_t krait_map_armed;
 unsigned long krait_map_seal(void);
+void krait_buf_push(void **b, unsigned char byte);
+int krait_map_try_u8(unsigned long addr, unsigned long i);
+
+static int krait_map_scope;
+static int krait_map_faulted;
 
 static void krait_map_on_fault(int sig) {
     (void)sig;
     if (krait_map_armed) {
         siglongjmp(krait_map_jmp, 1);
+    }
+    {
+        static const char msg[] = "mapped file fault\n";
+        (void)write(2, msg, 18);
     }
     _exit(128 + SIGBUS);
 }
@@ -85,6 +94,92 @@ unsigned long krait_slice_seal(unsigned long addr) {
         return 0;
     }
     return krait_map_seal();
+}
+
+int krait_fault_enter(void) {
+    krait_map_scope = krait_map_scope + 1;
+    krait_map_faulted = 0;
+    return 0;
+}
+
+int krait_fault_leave(void) {
+    int hit = krait_map_faulted;
+    if (krait_map_scope > 0) {
+        krait_map_scope = krait_map_scope - 1;
+    }
+    return hit;
+}
+
+int krait_slice_u8(unsigned long addr, unsigned long i) {
+    struct sigaction sa;
+    struct sigaction old_bus;
+    struct sigaction old_segv;
+    unsigned char v;
+    if (addr == 0 || addr != krait_map_addr || i >= krait_map_n) {
+        return -1;
+    }
+    if (krait_map_sealed != 0) {
+        return (int)(*(const unsigned char *)(uintptr_t)(addr + i));
+    }
+    if (krait_map_fd >= 0) {
+        struct stat st;
+        if (fstat(krait_map_fd, &st) != 0 || st.st_size < 0 || i >= (unsigned long)st.st_size) {
+            if (krait_map_scope != 0) {
+                krait_map_faulted = 1;
+                return -1;
+            }
+            {
+                static const char msg[] = "mapped file fault\n";
+                (void)write(2, msg, 18);
+            }
+            _exit(128 + SIGBUS);
+        }
+    }
+    if (krait_map_scope == 0) {
+        sa.sa_handler = krait_map_on_fault;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = 0;
+        sigaction(SIGBUS, &sa, 0);
+        sigaction(SIGSEGV, &sa, 0);
+        v = *(const unsigned char *)(uintptr_t)(addr + i);
+        return (int)v;
+    }
+    sa.sa_handler = krait_map_on_fault;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGBUS, &sa, &old_bus);
+    sigaction(SIGSEGV, &sa, &old_segv);
+    krait_map_armed = 1;
+    if (sigsetjmp(krait_map_jmp, 1) != 0) {
+        krait_map_armed = 0;
+        krait_map_faulted = 1;
+        sigaction(SIGBUS, &old_bus, 0);
+        sigaction(SIGSEGV, &old_segv, 0);
+        return -1;
+    }
+    v = *(const unsigned char *)(uintptr_t)(addr + i);
+    krait_map_armed = 0;
+    sigaction(SIGBUS, &old_bus, 0);
+    sigaction(SIGSEGV, &old_segv, 0);
+    return (int)v;
+}
+
+int krait_slice_try_copy(unsigned long addr, void **dst) {
+    unsigned long i;
+    int b;
+    if (dst == 0 || addr == 0 || addr != krait_map_addr) {
+        return -1;
+    }
+    i = 0;
+    while (i < krait_map_n) {
+        b = krait_map_try_u8(addr, i);
+        if (b < 0) {
+            return -1;
+        }
+        krait_buf_push(dst, (unsigned char)b);
+        i = i + 1;
+    }
+    return 0;
 }
 
 int krait_map_try_u8(unsigned long addr, unsigned long i) {

@@ -279,6 +279,65 @@ def test_mapped_slice_try_read_and_sealed_index(tmp: pathlib.Path) -> None:
     )
 
 
+def test_slice_try_copy_and_fault_scope(tmp: pathlib.Path) -> None:
+    mapped = tmp / "copy.bin"
+    mapped.write_bytes(b"hello-map")
+    src = write_file(
+        tmp / "slice_copy.kr",
+        "fn main() -> i32 {\n"
+        f"    let path: str = \"{mapped}\";\n"
+        "    let opened: usize = map_open(path);\n"
+        "    if opened == 0 { return 1; }\n"
+        "    let slice: MappedSlice = map_slice();\n"
+        "    let mut dst: Buf = buf_new();\n"
+        "    if slice_try_copy(slice, &mut dst) != 0 { return 2; }\n"
+        "    if buf_len(&dst) != 9 { return 3; }\n"
+        "    if buf_byte(&dst, 0) != 104 { return 4; }\n"
+        "    if write_file(path, \"\") != 0 { return 5; }\n"
+        "    let mut again: Buf = buf_new();\n"
+        "    if slice_try_copy(slice, &mut again) != -1 { return 6; }\n"
+        "    if fault_enter() != 0 { return 7; }\n"
+        "    if slice_u8(slice, 0) != -1 { return 8; }\n"
+        "    if fault_leave() != 1 { return 9; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_and_run(tmp, "slice_copy", src, extra=["--unproved"])
+
+    mapped.write_bytes(b"hello-map")
+    abort_src = write_file(
+        tmp / "slice_fault.kr",
+        "fn main() -> i32 {\n"
+        f"    let path: str = \"{mapped}\";\n"
+        "    let opened: usize = map_open(path);\n"
+        "    if opened == 0 { return 1; }\n"
+        "    let slice: MappedSlice = map_slice();\n"
+        "    if write_file(path, \"\") != 0 { return 2; }\n"
+        "    if slice_u8(slice, 0) < 0 { return 3; }\n"
+        "    0\n"
+        "}\n",
+    )
+    c_path = tmp / "slice_fault.c"
+    bin_path = tmp / "slice_fault-bin"
+    built = run_krait(
+        "build",
+        abort_src,
+        LINK_FLAG,
+        *TARGET_ARGS,
+        "--unproved",
+        "--emit-c",
+        str(c_path),
+        "-o",
+        str(bin_path),
+    )
+    assert_ok(built, "build slice_fault")
+    ran = subprocess.run([str(bin_path)], capture_output=True, check=False)
+    if ran.returncode == 0 or b"mapped file fault" not in ran.stderr:
+        raise AssertionError(
+            f"unscoped fault exit {ran.returncode} stderr={ran.stderr!r}"
+        )
+
+
 def test_llvm_file_module(tmp: pathlib.Path) -> None:
     write_file(tmp / "outer.kr", "fn one() -> i32 { 1 }\n")
     main = write_file(
