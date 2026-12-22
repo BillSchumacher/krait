@@ -265,6 +265,60 @@ fn symbols_json(uri: str, src: str, query: str) -> str {
     buf_str(&b)
 }
 
+fn starts_with(name: str, prefix: str) -> i32 {
+    if str_len(prefix) == 0 { return 1; }
+    if str_len(prefix) > str_len(name) { return 0; }
+    let mut i: usize = 0;
+    while i < str_len(prefix) {
+        if str_byte(name, i) != str_byte(prefix, i) { return 0; }
+        i = i + 1;
+    }
+    1
+}
+
+fn completion_json(src: str, prefix: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "[");
+    let mut i: usize = 0;
+    let mut first: i32 = 1;
+    while i + 2 < str_len(src) {
+        if str_byte(src, i) == 102 && str_byte(src, i + 1) == 110 && (i == 0 || is_ident(str_byte(src, i - 1)) == 0) {
+            let at: usize = skip_ws(src, i + 2);
+            let mut end: usize = at;
+            while end < str_len(src) && is_ident(str_byte(src, end)) == 1 { end = end + 1; }
+            if end > at {
+                let mut nameb: Buf = buf_new();
+                let mut k: usize = at;
+                while k < end {
+                    buf_push(&mut nameb, str_byte(src, k));
+                    k = k + 1;
+                }
+                let name: str = buf_str(&nameb);
+                if starts_with(name, prefix) == 1 {
+                    if first == 0 { emit_str(&mut b, ","); }
+                    emit_str(&mut b, "{");
+                    emit_byte(&mut b, 34);
+                    emit_str(&mut b, "label");
+                    emit_byte(&mut b, 34);
+                    emit_str(&mut b, ":");
+                    emit_byte(&mut b, 34);
+                    emit_str(&mut b, name);
+                    emit_byte(&mut b, 34);
+                    emit_str(&mut b, ",");
+                    emit_byte(&mut b, 34);
+                    emit_str(&mut b, "kind");
+                    emit_byte(&mut b, 34);
+                    emit_str(&mut b, ":3}");
+                    first = 0;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    emit_str(&mut b, "]");
+    buf_str(&b)
+}
+
 fn find_name(name: str, query: str) -> i32 {
     if str_len(query) == 0 { return 1; }
     if str_len(query) > str_len(name) { return 0; }

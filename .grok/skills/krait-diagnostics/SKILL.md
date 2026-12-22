@@ -38,6 +38,6 @@ A constant index outside an array length is `K0301` with `status` `false`. An ov
 
 ## Language server
 
-`krait lsp` speaks LSP on stdin and stdout and stays alive until the client closes the pipe. It publishes diagnostics on `textDocument/didOpen` and `textDocument/didChange`, and it answers hover, definition, references, implementation, document symbols, workspace symbols, and `textDocument/diagnostic`.
+`krait lsp` speaks LSP on stdin and stdout and stays alive until the client closes the pipe. It publishes diagnostics on `textDocument/didOpen` and `textDocument/didChange`, and it answers hover, definition, references, implementation, document symbols, workspace symbols, completion, and `textDocument/diagnostic`.
 
 Grok Build loads the server from project `.grok/lsp.json` or from this plugin's `.lsp.json`. Passive diagnostics need that config and `krait` on `PATH`. The model-visible `lsp` tool also needs `GROK_LSP_TOOLS=1` or `[features] lsp_tools = true`.
