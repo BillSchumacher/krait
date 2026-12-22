@@ -65,8 +65,8 @@ fn ty_future_of(ret: Ty) -> Ty {
         let mark: u8 = if ret.is_mut != 0 { 3 } else { 1 };
         return Ty { kind: 30, is_ref: 0, is_mut: ret.elem, sid: ret.sid, elem: ret.kind, cg: mark };
     }
-    let held: u8 = if async_array(ret) || async_simd(ret) || (ret.is_ref == 0 && ret.kind == 12) { ret.elem } else { ret.is_mut };
-    let mark: u8 = if async_array(ret) || async_simd(ret) || (ret.is_ref == 0 && ret.kind == 12) { 0 } else { ret.is_ref };
+    let held: u8 = if async_array(ret) || async_simd(ret) || (ret.is_ref == 0 && ret.kind == 12) || (ret.is_ref == 0 && slice_ty(ret)) { ret.elem } else { ret.is_mut };
+    let mark: u8 = if async_array(ret) || async_simd(ret) || (ret.is_ref == 0 && ret.kind == 12) || (ret.is_ref == 0 && slice_ty(ret)) { 0 } else { ret.is_ref };
     Ty { kind: 30, is_ref: 0, is_mut: held, sid: ret.sid, elem: ret.kind, cg: mark }
 }
 fn ty_pinned_of(fut: Ty) -> Ty { Ty { kind: 31, is_ref: 0, is_mut: fut.is_mut, sid: fut.sid, elem: fut.elem, cg: fut.cg } }
@@ -77,7 +77,7 @@ fn async_pointee_ok(ret: Ty) -> bool {
     p.kind == 2 || p.kind == 5 || p.kind == 6 || p.kind == 7 || p.kind == 8 || p.kind == 13
 }
 fn async_ret_ok(ret: Ty) -> bool {
-    if async_array_ref(ret) || async_simd_ref(ret) || async_tensor_ref(ret) || slice_ref(ret) || async_dev_ref(ret) || (ret.kind == 9 && ret.cg != 0 && (ret.is_ref == 0 || ret.is_ref == 1)) { return true; }
+    if async_array_ref(ret) || async_simd_ref(ret) || async_tensor_ref(ret) || slice_ref(ret) || async_dev_ref(ret) || (ret.is_ref == 0 && slice_ty(ret)) || (ret.kind == 9 && ret.cg != 0 && (ret.is_ref == 0 || ret.is_ref == 1)) { return true; }
     if ret.is_ref == 1 { return async_pointee_ok(ret); }
     if ret.is_ref == 2 { return async_pointee_ok(ret); }
     if ret.is_ref != 0 { return false; }
@@ -310,7 +310,7 @@ fn slice_params(t: &Tab, fid: usize) -> usize {
     let mut n: usize = 0;
     let mut k: usize = 0;
     while k < arity {
-        if slice_ref(get_ty(&t.fn_ptys, off + k)) { n = n + 1; }
+        if slice_ty(get_ty(&t.fn_ptys, off + k)) { n = n + 1; }
         k = k + 1;
     }
     n
@@ -323,10 +323,9 @@ fn async_slots(t: &Tab, fid: usize) -> u8 {
 }
 
 fn slice_arg(want: Ty, got: Ty) -> bool {
-    if want.is_ref != 1 || got.is_ref != 1 { return false; }
-    if slice_ty(want) == false { return false; }
-    if got.kind != 9 { return false; }
-    if want.is_mut == 1 && got.is_mut == 0 { return false; }
+    if slice_ty(want) == false || got.kind != 9 { return false; }
+    if want.is_ref == 1 && got.is_ref != 1 { return false; }
+    if want.is_ref == 1 && want.is_mut == 1 && got.is_mut == 0 { return false; }
     arr_elem(want) == arr_elem(got)
 }
 

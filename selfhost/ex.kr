@@ -346,9 +346,10 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
         if tab::is_move(&c.tab, at) && c.br_root != 0 && c.br_ref == 0 {
             borrow::consume_lin(c, c.br_root);
         }
-        if fid < buf_len(&c.tab.fn_async) && buf_byte(&c.tab.fn_async, fid) != 0 && pty.is_ref == 1 {
-            if at.is_ref == 1 && c.br_ref == 0 && c.br_root != 0 {
-                borrow::see_ref(c, at.is_mut as i32);
+        if fid < buf_len(&c.tab.fn_async) && buf_byte(&c.tab.fn_async, fid) != 0 && (pty.is_ref == 1 || (pty.is_ref == 0 && tab::slice_ty(pty))) {
+            if c.br_ref == 0 && c.br_root != 0 {
+                let held: i32 = if at.is_ref == 1 { at.is_mut as i32 } else { 0 };
+                borrow::see_ref(c, held);
             }
             borrow::bind_let(c, callee_name, 1);
         }
@@ -401,7 +402,7 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
 }
 fn slice_ret_call(c: &Cc, fid: usize) -> i32 {
     if fid >= buf_len(&c.tab.fn_arity) { return 0; }
-    if tab::slice_ref(get_ty(&c.tab.fn_ret, fid)) { return 1; }
+    if tab::slice_ty(get_ty(&c.tab.fn_ret, fid)) { return 1; }
     0
 }
 fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str, len_piece: str, ret: Ty) -> Ty {
@@ -411,7 +412,7 @@ fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str, l
         return ty_err();
     }
     c.out = buf_new();
-    if tab::slice_ref(ret) {
+    if tab::slice_ty(ret) {
         emit_str(&mut c.out, "(krait_future_set_len(");
         emit_str(&mut c.out, len_piece);
         emit_str(&mut c.out, "), ");
@@ -422,7 +423,7 @@ fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str, l
     emit_usize(&mut c.out, slots as usize);
     emit_async_arm_args(c, slots, args);
     emit_str(&mut c.out, ")");
-    if tab::slice_ref(ret) { emit_str(&mut c.out, ")"); }
+    if tab::slice_ty(ret) { emit_str(&mut c.out, ")"); }
     tab::ty_future_of(ret)
 }
 fn emit_async_lens(c: &mut Cc, fid: usize, cap: &mut Buf) {
@@ -477,6 +478,12 @@ fn emit_ty_cap(c: &mut Cc, cap: &mut Buf, t: Ty) {
     c.out = save;
 }
 fn emit_async_capture(c: &mut Cc, cap: &mut Buf, pty: Ty, at: Ty, arg_piece: str, idx: u8) {
+    if pty.is_ref == 0 && tab::slice_ty(pty) {
+        emit_str(cap, "(unsigned long)(");
+        arr::emit_slice_cap(c, cap, at, arg_piece);
+        emit_str(cap, ")");
+        return;
+    }
     if arr::cg_array_val(pty) {
         emit_str(cap, "({ ");
         emit_ty_cap(c, cap, pty);
@@ -530,7 +537,7 @@ fn wrap_block_on_result(c: &mut Cc, got: Ty) {
     if got.is_ref == 0 && got.kind == 3 { return; }
     let call: str = buf_str(&c.out);
     c.out = buf_new();
-    if got.is_ref != 0 {
+    if got.is_ref != 0 || (got.is_ref == 0 && tab::slice_ty(got)) {
         emit_str(&mut c.out, "(");
         emit_ty(c, got);
         emit_str(&mut c.out, ")");

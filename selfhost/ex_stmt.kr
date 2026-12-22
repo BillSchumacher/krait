@@ -326,7 +326,8 @@ fn emit_block(c: &mut Cc) -> Ty {
                 }
                 fit(c, c.ret, ret_ty);
                 let ret_piece: str = buf_str(&c.out); c.out = save_ret; c.want = saved_want;
-                arr::emit_val(c, c.ret, ret_piece);
+                if tab::slice_ty(c.ret) && c.ret.is_ref == 0 { arr::emit_slice_piece(c, ret_ty, ret_piece); }
+                else { arr::emit_val(c, c.ret, ret_piece); }
             }
             expect(c, lex::kind_semi());
             emit_str(&mut c.out, ";");
@@ -399,7 +400,8 @@ fn emit_stmt_expr(c: &mut Cc) -> Ty {
         }
         fit(c, c.ret, t);
         emit_str(&mut c.out, "return ");
-        arr::emit_val(c, c.ret, piece);
+        if tab::slice_ty(c.ret) && c.ret.is_ref == 0 { arr::emit_slice_piece(c, t, piece); }
+        else { arr::emit_val(c, c.ret, piece); }
     } else { emit_str(&mut c.out, piece); }
     t
 }

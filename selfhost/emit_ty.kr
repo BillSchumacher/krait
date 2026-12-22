@@ -83,7 +83,7 @@ fn emit_ty(c: &mut Cc, t: Ty) {
         emit_arr_name(c, t);
         return;
     }
-    if cg_arr(t) {
+    if cg_arr(t) || (t.kind == 9 && t.is_ref == 0 && t.sid == 0 && t.cg == 0) {
         emit_arr_elem(c, t);
         emit_str(&mut c.out, "*");
         return;

@@ -267,6 +267,10 @@ fn emit_init(c: &mut Cc, ty: Ty, init: Ty, piece: str) {
         return;
     }
     if arr::by_val(ty) { arr::emit_val(c, ty, piece); return; }
+    if tab::slice_ty(ty) && ty.is_ref == 0 {
+        arr::emit_slice_piece(c, init, piece);
+        return;
+    }
     emit_str(&mut c.out, piece);
 }
 
@@ -362,7 +366,7 @@ fn bind_arg(c: &mut Cc, fid: usize, pty: Ty, at: Ty) {
         else { bind_len(c, pty.cg, got.sid as i32); }
         return;
     }
-    if tab::slice_ref(pty) {
+    if tab::slice_ty(pty) {
         bind_slice_len(c, fid, at);
         return;
     }
@@ -487,7 +491,7 @@ fn wrap_slice_ret(c: &mut Cc, len_piece: str) {
     emit_str(&mut c.out, ")");
 }
 fn keep_slice_len(c: &mut Cc, ty: Ty, init: Ty) -> Ty {
-    if tab::slice_ref(ty) == false { return ty; }
+    if tab::slice_ty(ty) == false { return ty; }
     let mut out: Ty = ty;
     if init.cg != 0 {
         out.cg = init.cg;
@@ -502,7 +506,10 @@ fn keep_slice_len(c: &mut Cc, ty: Ty, init: Ty) -> Ty {
     util::push_u32(&mut c.rlen, id);
     emit_str(&mut c.out, "unsigned long ");
     emit_cname(c, id);
-    emit_str(&mut c.out, " = krait_slice_ret_len();");
+    emit_str(&mut c.out, " = ");
+    if init.sid != 0 { emit_usize(&mut c.out, init.sid as usize); }
+    else { emit_str(&mut c.out, "krait_slice_ret_len()"); }
+    emit_str(&mut c.out, ";");
     emit_nl(&mut c.out);
     out.cg = (128 + slot) as u8;
     out

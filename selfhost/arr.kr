@@ -108,6 +108,12 @@ fn emit_decl(c: &mut Cc, t: Ty, name: usize) {
         emit_cname(c, name);
         return;
     }
+    if t.kind == 9 && t.is_ref == 0 && t.sid == 0 {
+        emit_elem(c, elem_of(t));
+        emit_str(&mut c.out, "* ");
+        emit_cname(c, name);
+        return;
+    }
     if t.kind == 9 && t.is_ref == 0 {
         emit_ty::need_arr(c, t);
         emit_ty(c, t);
@@ -307,13 +313,42 @@ fn emit_arg(c: &mut Cc, pty: Ty, at: Ty, piece: str) {
         emit_cg_arg(c, at, piece);
         return;
     }
-    if tab::slice_ty(pty) && pty.is_ref == 1 {
+    if tab::slice_ty(pty) {
         emit_cast_open(c, tab::arr_elem(pty));
-        emit_str(&mut c.out, piece);
+        emit_slice_piece(c, at, piece);
         emit_str(&mut c.out, ")");
         return;
     }
     emit_val(c, pty, piece);
+}
+
+fn slice_decay(at: Ty) -> bool {
+    at.is_ref == 0 && at.kind == 9 && at.sid != 0 && at.cg == 0
+}
+
+fn emit_slice_piece(c: &mut Cc, at: Ty, piece: str) {
+    if slice_decay(at) == false {
+        emit_str(&mut c.out, piece);
+        return;
+    }
+    emit_str(&mut c.out, "({ ");
+    emit_ty(c, at);
+    emit_str(&mut c.out, " _sl");
+    emit_usize(&mut c.out, c.tmpn as usize);
+    c.tmpn = c.tmpn + 1;
+    emit_str(&mut c.out, " = ");
+    emit_val(c, at, piece);
+    emit_str(&mut c.out, "; _sl");
+    emit_usize(&mut c.out, (c.tmpn - 1) as usize);
+    emit_str(&mut c.out, ".e; })");
+}
+
+fn emit_slice_cap(c: &mut Cc, cap: &mut Buf, at: Ty, piece: str) {
+    let save: Buf = c.out;
+    c.out = buf_new();
+    emit_slice_piece(c, at, piece);
+    emit_str(cap, buf_str(&c.out));
+    c.out = save;
 }
 
 fn emit_cg_arg(c: &mut Cc, at: Ty, piece: str) {

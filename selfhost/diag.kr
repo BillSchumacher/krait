@@ -91,9 +91,11 @@ fn push_ty(out: &mut Buf, c: &Cc, t: Ty) {
         emit_str(out, "[");
         if t.elem >= 32 { push_ty(out, c, tab::nest_ty(&c.tab, t.elem)); }
         else { push_elem(out, tab::arr_elem(t)); }
-        emit_str(out, "; ");
-        if t.cg != 0 { emit_str(out, "N"); }
-        else { emit_usize(out, t.sid as usize); }
+        if t.sid != 0 || t.cg != 0 {
+            emit_str(out, "; ");
+            if t.cg != 0 { emit_str(out, "N"); }
+            else { emit_usize(out, t.sid as usize); }
+        }
         emit_str(out, "]");
     }
     else if t.kind == 12 { emit_str(out, "Tensor"); }
