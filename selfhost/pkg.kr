@@ -1,4 +1,5 @@
-// Package lockfile from krait.toml. The lock records the package and the compiler.
+// Package lockfile from krait.toml. The lock records the package, the compiler,
+// and path dependencies resolved from each [dependencies] table.
 mod util;
 use util::emit_str;
 
@@ -38,16 +39,142 @@ fn quoted_after(src: str, start: usize) -> str {
     buf_str(&b)
 }
 
+fn line_start(src: str, i: usize) -> bool {
+    i == 0 || str_byte(src, i - 1) == 10
+}
+
+fn next_line(src: str, i: usize) -> usize {
+    let mut p: usize = i;
+    while p < str_len(src) && str_byte(src, p) != 10 { p = p + 1; }
+    if p < str_len(src) { return p + 1; }
+    p
+}
+
 fn manifest_field(src: str, key: str) -> str {
     let mut i: usize = 0;
     while i < str_len(src) {
-        if (i == 0 || str_byte(src, i - 1) == 10) && key_at(src, i, key) {
+        if line_start(src, i) && str_byte(src, i) == 91 { return ""; }
+        if line_start(src, i) && key_at(src, i, key) {
             let got: str = quoted_after(src, i + str_len(key));
             if str_len(got) != 0 { return got; }
         }
         i = i + 1;
     }
     ""
+}
+
+fn str_eq(a: str, b: str) -> bool {
+    if str_len(a) != str_len(b) { return false; }
+    let mut i: usize = 0;
+    while i < str_len(a) {
+        if str_byte(a, i) != str_byte(b, i) { return false; }
+        i = i + 1;
+    }
+    true
+}
+
+fn push_text(dst: &mut Buf, s: str) {
+    emit_str(dst, s);
+    buf_push(dst, 0);
+}
+
+fn text_at(buf: &Buf, want: usize) -> str {
+    let n: usize = buf_len(buf);
+    let mut i: usize = 0;
+    let mut seen: usize = 0;
+    let mut start: usize = 0;
+    while i < n {
+        if buf_byte(buf, i) == 0 {
+            if seen == want {
+                let mut one: Buf = buf_new();
+                let mut k: usize = start;
+                while k < i {
+                    buf_push(&mut one, buf_byte(buf, k));
+                    k = k + 1;
+                }
+                return buf_str(&one);
+            }
+            seen = seen + 1;
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    ""
+}
+
+fn text_count(buf: &Buf) -> usize {
+    let n: usize = buf_len(buf);
+    let mut i: usize = 0;
+    let mut seen: usize = 0;
+    while i < n {
+        if buf_byte(buf, i) == 0 { seen = seen + 1; }
+        i = i + 1;
+    }
+    seen
+}
+
+struct PkgState {
+    stack: Buf,
+    names: Buf,
+    versions: Buf,
+    paths: Buf,
+}
+
+fn pop_text(st: &mut PkgState) {
+    let n: usize = buf_len(&st.stack);
+    if n == 0 { return; }
+    let mut end: usize = n - 1;
+    if buf_byte(&st.stack, end) == 0 && end > 0 { end = end - 1; }
+    let mut start: usize = end;
+    while start > 0 && buf_byte(&st.stack, start - 1) != 0 { start = start - 1; }
+    let mut kept: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < start {
+        buf_push(&mut kept, buf_byte(&st.stack, i));
+        i = i + 1;
+    }
+    st.stack = kept;
+}
+
+fn has_text(buf: &Buf, want: str) -> i32 {
+    let n: usize = text_count(buf);
+    let mut i: usize = 0;
+    while i < n {
+        if str_eq(text_at(buf, i), want) { return 1; }
+        i = i + 1;
+    }
+    0
+}
+
+fn join_path(dir: str, rel: str) -> str {
+    if str_len(dir) == 0 { return rel; }
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, dir);
+    buf_push(&mut b, 47);
+    emit_str(&mut b, rel);
+    buf_str(&b)
+}
+
+fn manifest_path(dir: str) -> str {
+    if str_len(dir) == 0 { return "krait.toml"; }
+    join_path(dir, "krait.toml")
+}
+
+fn line_key(src: str, i: usize) -> str {
+    let mut b: Buf = buf_new();
+    let mut p: usize = i;
+    while p < str_len(src) {
+        let ch: u8 = str_byte(src, p);
+        if ch == 32 || ch == 9 || ch == 61 || ch == 10 { return buf_str(&b); }
+        buf_push(&mut b, ch);
+        p = p + 1;
+    }
+    buf_str(&b)
+}
+
+fn deps_header(src: str, i: usize) -> i32 {
+    if key_at(src, i, "[dependencies]") { return 1; }
+    0
 }
 
 fn compiler_version() -> str {
@@ -71,7 +198,7 @@ fn emit_quoted(body: &mut Buf, value: str) {
     buf_push(body, 34);
 }
 
-fn write_lock(name: str, version: str) -> i32 {
+fn write_lock(name: str, version: str, names: &Buf, versions: &Buf, paths: &Buf) -> i32 {
     let mut body: Buf = buf_new();
     emit_str(&mut body, "name = ");
     emit_quoted(&mut body, name);
@@ -82,7 +209,74 @@ fn write_lock(name: str, version: str) -> i32 {
     emit_str(&mut body, "compiler = ");
     emit_quoted(&mut body, compiler_version());
     buf_push(&mut body, 10);
+    let n: usize = text_count(names);
+    let mut i: usize = 0;
+    while i < n {
+        emit_str(&mut body, "package = ");
+        emit_quoted(&mut body, text_at(names, i));
+        buf_push(&mut body, 10);
+        emit_str(&mut body, "package_version = ");
+        emit_quoted(&mut body, text_at(versions, i));
+        buf_push(&mut body, 10);
+        emit_str(&mut body, "package_path = ");
+        emit_quoted(&mut body, text_at(paths, i));
+        buf_push(&mut body, 10);
+        i = i + 1;
+    }
     write_file("krait.lock", buf_str(&body))
+}
+
+fn note_dep(st: &mut PkgState, name: str, version: str, path: str) -> i32 {
+    let n: usize = text_count(&st.names);
+    let mut i: usize = 0;
+    while i < n {
+        if str_eq(text_at(&st.names, i), name) {
+            if str_eq(text_at(&st.versions, i), version) == false { return 1; }
+            return 2;
+        }
+        i = i + 1;
+    }
+    push_text(&mut st.names, name);
+    push_text(&mut st.versions, version);
+    push_text(&mut st.paths, path);
+    0
+}
+
+fn resolve_dir(dir: str, self_name: str, st: &mut PkgState) -> i32 {
+    if has_text(&st.stack, self_name) == 1 { return 3; }
+    push_text(&mut st.stack, self_name);
+    let man: str = manifest_path(dir);
+    if file_ok(man) == 0 { return 1; }
+    let src: str = read_file(man);
+    let mut i: usize = 0;
+    let mut in_deps: i32 = 0;
+    while i < str_len(src) {
+        if line_start(src, i) && str_byte(src, i) == 91 {
+            in_deps = deps_header(src, i);
+        } else if in_deps == 1 && line_start(src, i) && str_byte(src, i) != 10 {
+            let key: str = line_key(src, i);
+            let rel: str = quoted_after(src, i + str_len(key));
+            if str_len(key) == 0 || str_len(rel) == 0 { return 1; }
+            let child: str = join_path(dir, rel);
+            if has_text(&st.stack, key) == 1 { return 3; }
+            let child_man: str = manifest_path(child);
+            if file_ok(child_man) == 0 { return 1; }
+            let child_src: str = read_file(child_man);
+            let child_name: str = manifest_field(child_src, "name");
+            let child_ver: str = manifest_field(child_src, "version");
+            if str_len(child_name) == 0 || str_len(child_ver) == 0 { return 1; }
+            if str_eq(child_name, key) == false { return 1; }
+            let seen: i32 = note_dep(st, child_name, child_ver, child);
+            if seen == 1 { return 4; }
+            if seen == 0 {
+                let nested: i32 = resolve_dir(child, child_name, st);
+                if nested != 0 { return nested; }
+            }
+        }
+        i = next_line(src, i);
+    }
+    pop_text(st);
+    0
 }
 
 fn fail(msg: str) -> i32 {
@@ -99,7 +293,12 @@ fn run() -> i32 {
     let name: str = manifest_field(src, "name");
     let version: str = manifest_field(src, "version");
     if str_len(name) == 0 || str_len(version) == 0 { return fail("krait.toml needs name and version"); }
-    if write_lock(name, version) != 0 { return fail("cannot write krait.lock"); }
+    let mut st: PkgState = PkgState { stack: buf_new(), names: buf_new(), versions: buf_new(), paths: buf_new() };
+    let resolved: i32 = resolve_dir("", name, &mut st);
+    if resolved == 3 { return fail("dependency cycle"); }
+    if resolved == 4 { return fail("dependency version conflict"); }
+    if resolved != 0 { return fail("cannot resolve dependencies"); }
+    if write_lock(name, version, &st.names, &st.versions, &st.paths) != 0 { return fail("cannot write krait.lock"); }
     let mut ok: Buf = buf_new();
     emit_str(&mut ok, "wrote krait.lock");
     buf_push(&mut ok, 10);
