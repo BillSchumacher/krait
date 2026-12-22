@@ -150,9 +150,41 @@ fn scan_uses(c: &mut Cc) {
     }
 }
 
+fn scan_fban_attr(c: &mut Cc) {
+    if eat(c, lex::kind_lbracket()) == false { return; }
+    if peek(c) == lex::kind_ident() {
+        let id: usize = intern_tok(c, c.i);
+        if tab::name_eq_lit(&c.tab, id, "forbid_nan") {
+            c.in_fban = 1;
+        }
+    }
+    while peek(c) != lex::kind_rbracket() && peek(c) != lex::kind_eof() {
+        bump(c);
+    }
+    let _ = eat(c, lex::kind_rbracket());
+}
+
+fn skip_req_finite(c: &mut Cc) -> i32 {
+    let mut found: i32 = 0;
+    if eat(c, lex::kind_lbrace()) == false { return 0; }
+    let mut depth: i32 = 1;
+    while depth > 0 && peek(c) != lex::kind_eof() {
+        if peek(c) == lex::kind_lbrace() { depth = depth + 1; }
+        else if peek(c) == lex::kind_rbrace() { depth = depth - 1; }
+        else if peek(c) == lex::kind_ident() {
+            let id: usize = intern_tok(c, c.i);
+            if tab::name_eq_lit(&c.tab, id, "is_finite") { found = 1; }
+        }
+        bump(c);
+    }
+    found
+}
+
 fn scan_items(c: &mut Cc) {
     while at_item_end(c) == false {
-        if eat(c, lex::kind_use()) {
+        if eat(c, lex::kind_hash()) {
+            scan_fban_attr(c);
+        } else if eat(c, lex::kind_use()) {
             scan_use(c);
         } else if eat(c, lex::kind_fn()) {
             scan_fn(c);
@@ -229,10 +261,15 @@ fn scan_fn(c: &mut Cc) {
     }
     push_ty(&mut c.tab.fn_ret, ret);
     buf_push(&mut c.tab.fn_arity, arity);
+    let mut has_finite: i32 = 0;
     while peek(c) == lex::kind_requires() || peek(c) == lex::kind_ensures() {
-        if eat(c, lex::kind_requires()) { skip_braces(c); }
-        else if eat(c, lex::kind_ensures()) { skip_braces(c); }
+        if eat(c, lex::kind_requires()) {
+            if skip_req_finite(c) == 1 { has_finite = 1; }
+        } else if eat(c, lex::kind_ensures()) { skip_braces(c); }
     }
+    let fban_flag: u8 = if c.in_fban == 1 && has_finite == 0 { 1 } else { 0 };
+    buf_push(&mut c.tab.fn_fban, fban_flag);
+    c.in_fban = 0;
     if peek(c) == lex::kind_lbrace() {
         skip_braces(c);
     }

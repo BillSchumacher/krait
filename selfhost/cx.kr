@@ -85,6 +85,8 @@ struct Cc {
     flt: i32,
     want: Ty,
     arr_seen: Buf,
+    in_fban: u8,
+    cur_fban: u8,
 }
 
 fn peek(c: &Cc) -> u8 {
@@ -640,5 +642,7 @@ fn cc_new() -> Cc {
         flt: 0,
         want: ty_err(),
         arr_seen: buf_new(),
+        in_fban: 0,
+        cur_fban: 0,
     }
 }
