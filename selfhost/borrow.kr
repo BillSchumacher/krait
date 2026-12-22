@@ -32,7 +32,7 @@ fn note_lin(c: &mut Cc, name: usize, ty: tab::Ty) {
     buf_push(&mut c.lin_used, 0);
 }
 
-fn mark_lin_used(c: &mut Cc, name: usize) {
+fn set_lin_state(c: &mut Cc, name: usize, state: u8) {
     let n: usize = buf_len(&c.lin_used);
     if n == 0 {
         return;
@@ -52,13 +52,95 @@ fn mark_lin_used(c: &mut Cc, name: usize) {
     i = 0;
     while i < n {
         if read_u32(&c.lin_name, i) == name {
-            buf_push(&mut next, 1);
+            buf_push(&mut next, state);
         } else {
             buf_push(&mut next, buf_byte(&c.lin_used, i));
         }
         i = i + 1;
     }
     c.lin_used = next;
+}
+
+fn lin_state(c: &Cc, name: usize) -> i32 {
+    let n: usize = buf_len(&c.lin_used);
+    let mut i: usize = 0;
+    while i < n {
+        if read_u32(&c.lin_name, i) == name {
+            return buf_byte(&c.lin_used, i) as i32;
+        }
+        i = i + 1;
+    }
+    -1
+}
+
+fn mark_lin_used(c: &mut Cc, name: usize) {
+    let st: i32 = lin_state(c, name);
+    if st < 0 {
+        return;
+    }
+    if st == 2 {
+        let mut m: Buf = buf_new();
+        emit_str(&mut m, "use of moved linear value `");
+        emit_str(&mut m, cx::buf_name(c, name));
+        emit_str(&mut m, "`");
+        diag::mark_now(c, "K0501", buf_str(&m));
+        return;
+    }
+    set_lin_state(c, name, 1);
+}
+
+fn consume_lin(c: &mut Cc, name: usize) {
+    let st: i32 = lin_state(c, name);
+    if st < 0 {
+        return;
+    }
+    if st == 2 {
+        let mut m: Buf = buf_new();
+        emit_str(&mut m, "linear value `");
+        emit_str(&mut m, cx::buf_name(c, name));
+        emit_str(&mut m, "` used more than once");
+        diag::mark_now(c, "K0501", buf_str(&m));
+        return;
+    }
+    set_lin_state(c, name, 2);
+}
+
+fn reset_lin(c: &mut Cc, name: usize) {
+    let st: i32 = lin_state(c, name);
+    if st < 0 {
+        return;
+    }
+    set_lin_state(c, name, 1);
+}
+
+fn clone_lin(src: &Buf) -> Buf {
+    let mut out: Buf = buf_new();
+    let n: usize = buf_len(src);
+    let mut i: usize = 0;
+    while i < n {
+        buf_push(&mut out, buf_byte(src, i));
+        i = i + 1;
+    }
+    out
+}
+
+fn merge_lin(c: &mut Cc, a: &Buf, b: &Buf) {
+    let na: usize = buf_len(a);
+    let nb: usize = buf_len(b);
+    let n: usize = if na > nb { na } else { nb };
+    let mut out: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < n {
+        let va: u8 = if i < na { buf_byte(a, i) } else { 0 };
+        let vb: u8 = if i < nb { buf_byte(b, i) } else { 0 };
+        if va > vb {
+            buf_push(&mut out, va);
+        } else {
+            buf_push(&mut out, vb);
+        }
+        i = i + 1;
+    }
+    c.lin_used = out;
 }
 
 fn finish_fn(c: &mut Cc) {
