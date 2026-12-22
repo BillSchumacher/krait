@@ -13,6 +13,7 @@ from __future__ import annotations
 import concurrent.futures
 import os
 import pathlib
+import platform
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,11 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 KRAIT = os.environ.get("KRAIT_BIN", "/tmp/krait-selfhost-bootstrap/stage3")
 LINK_FLAG = os.environ.get("KRAIT_TEST_LINK", "--static")
+TARGET_ARGS = (
+    ["--target", "darwin-arm64"]
+    if sys.platform == "darwin" and platform.machine() in ("arm64", "aarch64")
+    else []
+)
 
 
 def run_krait(*args: str) -> subprocess.CompletedProcess[str]:
@@ -63,7 +69,9 @@ def build_and_run(
 ) -> None:
     c_path = tmp / f"{name}.c"
     bin_path = tmp / f"{name}-bin"
-    built = run_krait("build", src_path, LINK_FLAG, "--emit-c", str(c_path), "-o", str(bin_path))
+    built = run_krait(
+        "build", src_path, LINK_FLAG, *TARGET_ARGS, "--emit-c", str(c_path), "-o", str(bin_path)
+    )
     assert_ok(built, f"build {name}")
     if needles:
         csrc = c_path.read_text(encoding="utf-8")

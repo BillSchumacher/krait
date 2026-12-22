@@ -71,7 +71,7 @@ jobs:
           "$WORK/krait-selfhost" build selfhost/krait.kr --unproved --dynamic --emit-c "$WORK/stage0.c" -o "$WORK/stage0-tmp" || true
           test -f "$WORK/stage0.c" && test -f "$WORK/stage0.c.rt.c"
           clang "$WORK/stage0.c" "$WORK/stage0.c.rt.c" selfhost/rt_darwin.c -lpthread -lm -o "$WORK/stage0"
-          "$WORK/stage0" build selfhost/krait.kr --unproved --dynamic --emit-c "$WORK/stage1.c" -o "$WORK/stage1"
+          "$WORK/stage0" build selfhost/krait.kr --unproved --dynamic --target "$KRAIT_TARGET" --emit-c "$WORK/stage1.c" -o "$WORK/stage1"
           KRAIT_BIN="$WORK/stage1" KRAIT_TEST_LINK=--dynamic ./scripts/test-selfhost.sh
           KRAIT_BIN="$WORK/stage1" KRAIT_TARGET="$KRAIT_TARGET" KRAIT_DIST="$KRAIT_DIST" ./scripts/release.sh
       - name: Upload target archives
