@@ -48,12 +48,16 @@ fn ty_future_of(ret: u8) -> Ty { Ty { kind: 30, is_ref: 0, is_mut: 0, sid: 0, el
 fn ty_pinned_of(ret: u8) -> Ty { Ty { kind: 31, is_ref: 0, is_mut: 0, sid: 0, elem: ret, cg: 0 } }
 fn async_ret_ok(ret: Ty) -> bool {
     if ret.is_ref != 0 { return false; }
-    ret.kind == 1 || ret.kind == 2 || ret.kind == 3 || ret.kind == 5
+    ret.kind == 1 || ret.kind == 2 || ret.kind == 3 || ret.kind == 5 || ret.kind == 6
+}
+fn async_ptr(kind: u8) -> bool {
+    kind == 5 || kind == 6
 }
 fn async_result_ty(elem: u8) -> Ty {
     if elem == 2 { return ty_bool(); }
     if elem == 3 { return ty_usize(); }
     if elem == 5 { return ty_str(); }
+    if elem == 6 { return ty_buf(); }
     ty_i32()
 }
 fn adopt_async_ret(annot: Ty, init: Ty) -> Ty {

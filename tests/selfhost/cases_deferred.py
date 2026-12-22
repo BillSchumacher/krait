@@ -413,7 +413,7 @@ def test_async_future_rejects_params_and_plain_block_on(tmp: pathlib.Path) -> No
     assert_err_contains(
         run_krait("check", params, "--unproved"),
         "K0201",
-        "async fn needs i32, bool, usize, or str parameters",
+        "async fn needs i32, bool, usize, str, or Buf parameters",
     )
     plain = write_file(
         tmp / "async_plain.kr",
@@ -521,15 +521,44 @@ def test_async_future_bool_and_usize_results(tmp: pathlib.Path) -> None:
         "}\n",
     )
     build_and_run(tmp, "async_str", text, extra=["--unproved"])
-    bad = write_file(
+    buf = write_file(
         tmp / "async_buf.kr",
-        "async fn name() -> Buf { buf_new() }\n"
+        "async fn echo(b: Buf) -> Buf { b }\n"
+        "async fn make() -> Buf {\n"
+        "    let mut b: Buf = buf_new();\n"
+        "    buf_push(&mut b, 9);\n"
+        "    b\n"
+        "}\n"
+        "fn main() -> i32 {\n"
+        "    let mut src: Buf = buf_new();\n"
+        "    buf_push(&mut src, 7);\n"
+        "    let fut: Future = echo(src);\n"
+        "    let got: Buf = block_on(pin(fut));\n"
+        "    let made: Future = make();\n"
+        "    let out: Buf = block_on(pin(made));\n"
+        "    if buf_len(&got) == 1 && buf_byte(&got, 0) == 7 && buf_len(&out) == 1 && buf_byte(&out, 0) == 9 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_buf", buf, extra=["--unproved"])
+    moved = write_file(
+        tmp / "async_buf_moved.kr",
+        "async fn echo(b: Buf) -> Buf { b }\n"
+        "fn main() -> i32 {\n"
+        "    let b: Buf = buf_new();\n"
+        "    let fut: Future = echo(b);\n"
+        "    if buf_len(&b) == 0 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    assert_err_contains(run_krait("check", moved, "--unproved"), "K0501")
+    bad = write_file(
+        tmp / "async_f32.kr",
+        "async fn name() -> f32 { 1.0 }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(
         run_krait("check", bad, "--unproved"),
         "K0201",
-        "async fn needs i32, bool, usize, or str parameters",
+        "async fn needs i32, bool, usize, str, or Buf parameters",
     )
 
 
