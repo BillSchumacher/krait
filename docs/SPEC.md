@@ -646,7 +646,7 @@ All phases use strict TDD (a failing test before production code), clean archite
 - Scoped float modes and foreign-call float-state save/restore.
 - Proved `cdylib` with a stable C ABI, generated boundary wrappers and axiom manifests, plus the thin Python wrapper package over that ABI.
 - C FFI with callbacks through checked trampolines.
-- Mapped files: `map_open`, `map_try_u8`, `map_lock`, `map_advise`, `read_direct`, and `map_seal`. `map_u8` reads a sealed mapping. `MappedSlice` is read with `slice_try_u8`. Indexing a `MappedSlice` is a compile error. `slice_seal` returns a `SealedSlice`, which allows indexing. `try_copy_to` and a scoped fault handler are still planned.
+- Mapped files: `map_open`, `map_try_u8`, `map_lock`, `map_advise`, `read_direct`, and `map_seal`. `map_u8` reads a sealed mapping. `MappedSlice` is read with `slice_try_u8`. Indexing a `MappedSlice` is a compile error. `slice_seal` returns a `SealedSlice`, which allows indexing. `slice_try_copy` copies a slice into a `Buf` and returns `-1` on a fault. `fault_enter` and `fault_leave` bound a fault scope for `slice_u8`. A fault outside that scope aborts with `mapped file fault`. `try_iter` is still planned.
 - Scalable allocator, NUMA, affinity, shared memory, true relaxed atomics.
 - Exit criteria: a Python-callable bf16 kernel library with proofs kept; loading a multi-GB safetensors file by mmap.
 
