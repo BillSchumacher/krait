@@ -162,7 +162,7 @@ fn emit_to(c: &mut Cc, base: Ty, to: Ty, piece: str) -> Ty {
     c.rng_known = 0;
     c.rng_hi_set = 0;
     c.rng_lt_set = 0;
-    if to.is_ref == 1 || tab::elem_ok(to.kind) == false || tab::elem_ok(b.kind) == false {
+    if to.is_ref != 0 || tab::elem_ok(to.kind) == false || tab::elem_ok(b.kind) == false {
         c.tab.err = 1;
         return tab::ty_err();
     }

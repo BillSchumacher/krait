@@ -160,7 +160,7 @@ fn finish_index(c: &mut Cc, base: Ty, inner: Ty, base_c: str, idx_c: str, idx: T
     if inner.kind != 9 {
         c.tab.err = 1;
     }
-    if idx.is_ref == 1 || (idx.kind != 1 && idx.kind != 3 && idx.kind != 4) {
+    if idx.is_ref != 0 || (idx.kind != 1 && idx.kind != 3 && idx.kind != 4) {
         c.tab.err = 1;
     }
     if known == 1 && lo == hi && inner.sid != 0 && inner.cg == 0 {
