@@ -318,6 +318,7 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
     }
     tens::begin_bind(c, fid);
     let mut argc: u8 = 0;
+    let mut last_at: Ty = ty_err();
     let mut going: i32 = 1;
     while going == 1 && peek(c) != lex::kind_rparen() && peek(c) != lex::kind_eof() {
         if argc > 0 { emit_str(&mut c.out, ", "); }
@@ -339,6 +340,7 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
         c.out = buf_new();
         c.br_root = 0;
         let at: Ty = emit_expr(c);
+        last_at = at;
         if tab::is_move(&c.tab, at) && c.br_root != 0 && c.br_ref == 0 {
             borrow::consume_lin(c, c.br_root);
         }
@@ -364,11 +366,31 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
     c.br_root = 0;
     c.rng_known = 0; c.rng_hi_set = 0; c.rng_lt_set = 0;
     if is_builtin(&c.tab, callee_name) {
+        if tab::name_eq_lit(&c.tab, callee_name, "block_on") {
+            if argc != 1 || last_at.kind != 30 || last_at.is_ref != 0 {
+                diag::mark_now(c, "K0201", "block_on needs a Future");
+            }
+        }
         return builtin_ret(&c.tab, callee_name);
     }
     if fid >= buf_len(&c.tab.fn_arity) { fail(c); return ty_err(); }
     if buf_byte(&c.tab.fn_arity, fid) != argc { fail(c); }
+    if fid < buf_len(&c.tab.fn_async) && buf_byte(&c.tab.fn_async, fid) != 0 {
+        return emit_async_future(c, callee_name, fid, argc);
+    }
     get_ty(&c.tab.fn_ret, fid)
+}
+fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8) -> Ty {
+    let ret: Ty = get_ty(&c.tab.fn_ret, fid);
+    if argc != 0 || ret.kind != 1 || ret.is_ref != 0 {
+        diag::mark_now(c, "K0201", "async fn needs no parameters and an i32 result");
+        return ty_err();
+    }
+    c.out = buf_new();
+    emit_str(&mut c.out, "krait_future_arm(");
+    emit_fn_cname(c, name);
+    emit_str(&mut c.out, ")");
+    tab::ty_future()
 }
 fn emit_array_lit(c: &mut Cc) -> Ty {
     expect(c, lex::kind_lbracket());

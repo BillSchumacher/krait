@@ -309,7 +309,8 @@ fn emit_module(src: str, target: str, out_ll: str, proved: i32) -> i32 {
         let before: usize = c.i;
         skip_attrs(&mut c);
         let _pb: bool = ll_eat(&mut c, lex::kind_pub());
-        if ll_eat(&mut c, lex::kind_fn()) {
+        if ll_eat(&mut c, lex::kind_async()) || ll_peek(&c) == lex::kind_fn() {
+            let _fn: bool = ll_eat(&mut c, lex::kind_fn());
             lv_emit_fn(&mut c);
             if c.err != 0 { return 1; }
         } else if ll_eat(&mut c, lex::kind_enum()) {

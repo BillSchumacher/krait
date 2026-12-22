@@ -703,7 +703,8 @@ fn scan_sigs(c: &mut Ll) {
         let _pb2: bool = ll_eat(c, lex::kind_pub());
         if ll_eat(c, lex::kind_extern()) {
             lv_scan_extern(c);
-        } else if ll_eat(c, lex::kind_fn()) {
+        } else if ll_eat(c, lex::kind_async()) || ll_peek(c) == lex::kind_fn() {
+            let _fn: bool = ll_eat(c, lex::kind_fn());
             let nidx: usize = c.i;
             ll_expect(c, lex::kind_ident());
             let name: usize = ll_intern(c, nidx);

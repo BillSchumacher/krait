@@ -156,7 +156,11 @@ def test_lsp_publishes_goal_status(tmp: pathlib.Path) -> None:
 def test_async_map_and_locks(tmp: pathlib.Path) -> None:
     async_src = write_file(
         tmp / "async.kr",
-        "async fn answer() -> i32 { 7 }\nfn main() -> i32 { if answer() == 7 { 0 } else { 1 } }\n",
+        "async fn answer() -> i32 { 7 }\n"
+        "fn main() -> i32 {\n"
+        "    let fut: Future = answer();\n"
+        "    if block_on(fut) == 7 { 0 } else { 1 }\n"
+        "}\n",
     )
     build_and_run(tmp, "async", async_src, extra=["--unproved"])
 
@@ -365,6 +369,60 @@ def test_slice_try_iter(tmp: pathlib.Path) -> None:
         "}\n",
     )
     build_and_run(tmp, "slice_iter", src, extra=["--unproved"])
+
+
+def test_async_future_requires_block_on(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "async_future.kr",
+        "async fn answer() -> i32 { 7 }\n"
+        "fn main() -> i32 { if answer() == 7 { 0 } else { 1 } }\n",
+    )
+    assert_err_contains(
+        run_krait("check", src, "--unproved"),
+        "K0201",
+        "Future",
+    )
+
+
+def test_async_future_runs_on_block_on(tmp: pathlib.Path) -> None:
+    marker = tmp / "async_ran"
+    src = write_file(
+        tmp / "async_defer.kr",
+        "async fn answer() -> i32 {\n"
+        f"    write_file(\"{marker}\", \"ran\");\n"
+        "    7\n"
+        "}\n"
+        "fn main() -> i32 {\n"
+        "    let fut: Future = answer();\n"
+        f"    if file_ok(\"{marker}\") != 0 {{ return 1; }}\n"
+        "    if block_on(fut) != 7 { return 2; }\n"
+        f"    if file_ok(\"{marker}\") == 0 {{ return 3; }}\n"
+        "    0\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_defer", src, extra=["--unproved"])
+
+
+def test_async_future_rejects_params_and_plain_block_on(tmp: pathlib.Path) -> None:
+    params = write_file(
+        tmp / "async_params.kr",
+        "async fn answer(n: i32) -> i32 { n }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    assert_err_contains(
+        run_krait("check", params, "--unproved"),
+        "K0201",
+        "async fn needs no parameters",
+    )
+    plain = write_file(
+        tmp / "async_plain.kr",
+        "fn main() -> i32 { if block_on(7) == 7 { 0 } else { 1 } }\n",
+    )
+    assert_err_contains(
+        run_krait("check", plain, "--unproved"),
+        "K0201",
+        "block_on needs a Future",
+    )
 
 
 def test_llvm_file_module(tmp: pathlib.Path) -> None:

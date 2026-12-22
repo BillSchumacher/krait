@@ -106,6 +106,7 @@ fn push_ty(out: &mut Buf, c: &Cc, t: Ty) {
         if t.sid == 0 { emit_str(out, "MappedSlice"); }
         else { emit_str(out, "SealedSlice"); }
     }
+    else if t.kind == 30 { emit_str(out, "Future"); }
     else { push_scalar(out, t.kind); }
 }
 
