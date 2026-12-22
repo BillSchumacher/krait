@@ -532,6 +532,50 @@ def test_emit_llvm_direct(tmp: pathlib.Path) -> None:
         raise AssertionError(f"direct LLVM IR binary exited {ran.returncode}\n{ir}")
 
 
+def test_emit_llvm_direct_composites(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "comp.kr",
+        "struct Point { x: i32, y: i32 }\n"
+        "fn bump_x(p: &mut Point) -> () { p.x = p.x + 1; }\n"
+        "fn main() -> i32 {\n"
+        "    let mut p: Point = Point { x: 4, y: 6 };\n"
+        "    bump_x(&mut p);\n"
+        "    let mut xs: [i32; 3] = [10, 20, 30];\n"
+        "    xs[1] = 25;\n"
+        "    let v: i32 = xs[0] + xs[1] + xs[2];\n"
+        "    if p.x == 5 && p.y == 6 && v == 65 { return 0; }\n"
+        "    1\n"
+        "}\n",
+    )
+    ll_path = tmp / "comp.ll"
+    bin_path = tmp / "comp-bin"
+    proc = run_krait(
+        "build", src, "--emit-llvm-direct", "--unproved", *TARGET_ARGS, "-o", str(ll_path)
+    )
+    assert_ok(proc, "emit-llvm-direct composites")
+    ir = ll_path.read_text(encoding="utf-8")
+    for needle in [
+        "%struct.Point = type { i32, i32 }",
+        "[3 x i32]",
+        "getelementptr inbounds %struct.Point",
+        "getelementptr inbounds [3 x i32]",
+        "define void @bump_x(ptr %p0)",
+    ]:
+        if needle not in ir:
+            raise AssertionError(f"missing {needle!r} in direct LLVM IR:\n{ir}")
+    cc = subprocess.run(
+        ["clang", "-x", "ir", str(ll_path), "-o", str(bin_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if cc.returncode != 0:
+        raise AssertionError(f"clang rejected direct LLVM IR:\n{cc.stderr}\n{ir}")
+    ran = subprocess.run([str(bin_path)], capture_output=True, text=True, check=False)
+    if ran.returncode != 0:
+        raise AssertionError(f"direct LLVM IR binary exited {ran.returncode}\n{ir}")
+
+
 TESTS = [
     (name, fn)
     for name, fn in list(globals().items())
