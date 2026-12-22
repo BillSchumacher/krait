@@ -188,6 +188,21 @@ fn mark_const_oob(c: &mut Cc, lo: i32, lim: i32) {
     emit_str(&mut m, " < ");
     emit_usize(&mut m, lim as usize);
     diag::mark_bounds(c, at, buf_str(&m));
+    let mut cx: Buf = buf_new();
+    emit_byte(&mut cx, 123);
+    emit_byte(&mut cx, 34);
+    emit_str(&mut cx, "index");
+    emit_byte(&mut cx, 34);
+    emit_str(&mut cx, ": ");
+    emit_bound(&mut cx, lo);
+    emit_str(&mut cx, ", ");
+    emit_byte(&mut cx, 34);
+    emit_str(&mut cx, "len");
+    emit_byte(&mut cx, 34);
+    emit_str(&mut cx, ": ");
+    emit_usize(&mut cx, lim as usize);
+    emit_byte(&mut cx, 125);
+    diag::note_counter(c, buf_str(&cx));
 }
 
 fn emit_bound(out: &mut Buf, n: i32) {

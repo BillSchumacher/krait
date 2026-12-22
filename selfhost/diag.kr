@@ -380,8 +380,8 @@ fn json_diag(c: &Cc) -> str {
     emit_str(&mut b, "{");
     nl(&mut b);
     field_str(&mut b, 4, "code", code_of(c), 1);
-    field_str(&mut b, 4, "kind", "error", 1);
-    field_str(&mut b, 4, "status", "error", 1);
+    field_str(&mut b, 4, "kind", kind_of(c), 1);
+    field_str(&mut b, 4, "status", status_of(c), 1);
     field_str(&mut b, 4, "function", fn_of(c), 1);
     spaces(&mut b, 4);
     q(&mut b, "span");
@@ -393,10 +393,15 @@ fn json_diag(c: &Cc) -> str {
     spaces(&mut b, 4);
     emit_str(&mut b, "},");
     nl(&mut b);
-    field_str(&mut b, 4, "obligation", "", 1);
+    field_str(&mut b, 4, "obligation", obligation_of(c), 1);
     field_raw(&mut b, 4, "assumptions", "[]", 1);
-    field_raw(&mut b, 4, "counterexample", "{}", 1);
-    field_raw(&mut b, 4, "suggested_fixes", "[]", 1);
+    field_raw(&mut b, 4, "counterexample", counter_of(c), 1);
+    spaces(&mut b, 4);
+    q(&mut b, "suggested_fixes");
+    emit_str(&mut b, ": ");
+    emit_fixes(&mut b, c);
+    emit_str(&mut b, ",");
+    nl(&mut b);
     field_raw(&mut b, 4, "trust", "[]", 1);
     field_str(&mut b, 4, "message", msg_of(c), 0);
     spaces(&mut b, 2);
@@ -405,6 +410,65 @@ fn json_diag(c: &Cc) -> str {
     emit_str(&mut b, "]");
     nl(&mut b);
     buf_str(&b)
+}
+
+fn kind_of(c: &Cc) -> str {
+    let code: str = code_of(c);
+    if str_eq_code(code, "K0301") { return "bounds"; }
+    if str_eq_code(code, "K0302") { return "overflow"; }
+    if str_eq_code(code, "K0303") { return "division"; }
+    if str_eq_code(code, "K0304") { return "float"; }
+    if str_eq_code(code, "K0320") || str_eq_code(code, "K0310") { return "contract"; }
+    if str_eq_code(code, "K0201") { return "type"; }
+    "error"
+}
+
+fn status_of(c: &Cc) -> str {
+    if str_len(c.diag_cx) > 0 { return "false"; }
+    let code: str = code_of(c);
+    if str_eq_code(code, "K0301") || str_eq_code(code, "K0302") || str_eq_code(code, "K0303") || str_eq_code(code, "K0320") {
+        return "unknown";
+    }
+    "error"
+}
+
+fn obligation_of(c: &Cc) -> str {
+    let code: str = code_of(c);
+    if str_len(c.diag_goal) > 0 && (str_eq_code(code, "K0301") || str_eq_code(code, "K0302") || str_eq_code(code, "K0303") || str_eq_code(code, "K0320")) {
+        return c.diag_goal;
+    }
+    msg_of(c)
+}
+
+fn counter_of(c: &Cc) -> str {
+    if str_eq_code(code_of(c), "K0301") && str_len(c.diag_cx) > 0 { return c.diag_cx; }
+    "{}"
+}
+
+fn emit_fixes(b: &mut Buf, c: &Cc) {
+    if str_eq_code(code_of(c), "K0301") && str_len(c.diag_cx) == 0 {
+        emit_str(b, "[");
+        q(b, "add requires that the index is below the length");
+        emit_str(b, ", ");
+        q(b, "use a counted loop whose bound is the array length");
+        emit_str(b, "]");
+        return;
+    }
+    emit_str(b, "[]");
+}
+
+fn str_eq_code(a: str, b: str) -> bool {
+    if str_len(a) != str_len(b) { return false; }
+    let mut i: usize = 0;
+    while i < str_len(a) {
+        if str_byte(a, i) != str_byte(b, i) { return false; }
+        i = i + 1;
+    }
+    true
+}
+
+fn note_goal(c: &mut Cc, goal: str) {
+    c.diag_goal = goal;
 }
 
 fn nl(b: &mut Buf) { emit_byte(b, 10); }
@@ -464,6 +528,7 @@ fn mark_now(c: &mut Cc, code: str, msg: str) {
     let mut m: Buf = buf_new();
     emit_str(&mut m, msg);
     c.tab.diag_msg = m;
+    note_goal(c, msg);
 }
 
 fn mark_bounds(c: &mut Cc, tok: usize, msg: str) {
@@ -476,6 +541,7 @@ fn mark_bounds(c: &mut Cc, tok: usize, msg: str) {
     let mut m: Buf = buf_new();
     emit_str(&mut m, msg);
     c.ovf_msg = m;
+    note_goal(c, msg);
 }
 
 fn mark_overflow(c: &mut Cc, tok: usize, lhs: str, rhs: str, op: str, code: str, divz: i32) {
@@ -498,6 +564,11 @@ fn mark_overflow(c: &mut Cc, tok: usize, lhs: str, rhs: str, op: str, code: str,
         emit_str(&mut m, rhs);
     }
     c.ovf_msg = m;
+    note_goal(c, buf_str(&c.ovf_msg));
+}
+
+fn note_counter(c: &mut Cc, text: str) {
+    c.diag_cx = text;
 }
 
 fn measure(c: &mut Cc, tok: usize) {
