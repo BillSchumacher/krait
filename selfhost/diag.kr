@@ -107,6 +107,7 @@ fn push_ty(out: &mut Buf, c: &Cc, t: Ty) {
         else { emit_str(out, "SealedSlice"); }
     }
     else if t.kind == 30 { emit_str(out, "Future"); }
+    else if t.kind == 31 { emit_str(out, "PinnedFuture"); }
     else { push_scalar(out, t.kind); }
 }
 

@@ -43,6 +43,7 @@ fn ty_param(slot: u8) -> Ty { Ty { kind: 27, is_ref: 0, is_mut: 0, sid: slot, el
 fn ty_never() -> Ty { Ty { kind: 28, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
 fn ty_mapped(sealed: u8) -> Ty { Ty { kind: 29, is_ref: 0, is_mut: 0, sid: sealed, elem: 0, cg: 0 } }
 fn ty_future() -> Ty { Ty { kind: 30, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
+fn ty_pinned() -> Ty { Ty { kind: 31, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
 
 fn elem_kind(elem: u8) -> u8 {
     if elem == 0 { return 1; }
@@ -71,7 +72,7 @@ fn widef(t: Ty) -> bool {
 }
 
 fn is_linear(t: Ty) -> bool {
-    t.is_ref == 0 && (t.kind == 6 || t.kind == 12 || t.kind == 26)
+    t.is_ref == 0 && (t.kind == 6 || t.kind == 12 || t.kind == 26 || t.kind == 31)
 }
 
 fn is_noncopy(tab: &Tab, t: Ty, depth: i32) -> bool {
@@ -625,6 +626,7 @@ fn builtin_low(t: &Tab, name: usize) -> Ty {
     if name_eq_lit(t, name, "fault_enter") { return ty_i32(); }
     if name_eq_lit(t, name, "fault_leave") { return ty_i32(); }
     if name_eq_lit(t, name, "block_on") { return ty_i32(); }
+    if name_eq_lit(t, name, "pin") { return ty_pinned(); }
     if name_eq_lit(t, name, "slice_iter") { return ty_usize(); }
     if name_eq_lit(t, name, "slice_next") { return ty_i32(); }
     ty_err()

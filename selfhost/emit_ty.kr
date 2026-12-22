@@ -178,7 +178,7 @@ fn emit_simd_ty(c: &mut Cc, t: Ty) {
 
 fn emit_scalar_c(c: &mut Cc, kind: u8) {
     if kind == 4 || kind == 23 || kind == 24 { emit_str(&mut c.out, "unsigned char"); }
-    else if kind == 3 || kind == 29 || kind == 30 { emit_str(&mut c.out, "unsigned long"); }
+    else if kind == 3 || kind == 29 || kind == 30 || kind == 31 { emit_str(&mut c.out, "unsigned long"); }
     else if kind == 10 { emit_str(&mut c.out, "float"); }
     else if kind == 14 { emit_str(&mut c.out, "double"); }
     else if kind == 11 || kind == 19 || kind == 22 { emit_str(&mut c.out, "unsigned short"); }
@@ -258,6 +258,7 @@ fn emit_preamble(c: &mut Cc) {
     emit_decl(c, "unsigned long krait_slice_iter(unsigned long);");
     emit_decl(c, "int krait_slice_next(void);");
     emit_decl(c, "unsigned long krait_future_arm(int (*)(void));");
+    emit_decl(c, "unsigned long krait_future_pin(unsigned long);");
     emit_decl(c, "int krait_block_on(unsigned long);");
     emit_decl(c, "static float krait_bf16_to_f32(unsigned short x) { union { unsigned int u; float f; } v; v.u = ((unsigned int)x) << 16; return v.f; }");
     emit_decl(c, "static unsigned short krait_f32_to_bf16(float x) { union { unsigned int u; float f; } v; v.f = x; return (unsigned short)(v.u >> 16); }");
