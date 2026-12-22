@@ -50,8 +50,11 @@ fn async_array_ref(t: Ty) -> bool {
 fn async_simd_ref(t: Ty) -> bool {
     t.is_ref == 1 && t.kind == 25
 }
+fn async_tensor_ref(t: Ty) -> bool {
+    t.is_ref == 1 && t.kind == 12
+}
 fn ty_future_of(ret: Ty) -> Ty {
-    if async_array_ref(ret) || async_simd_ref(ret) {
+    if async_array_ref(ret) || async_simd_ref(ret) || async_tensor_ref(ret) {
         let mark: u8 = if ret.is_mut != 0 { 3 } else { 1 };
         return Ty { kind: 30, is_ref: 0, is_mut: ret.elem, sid: ret.sid, elem: ret.kind, cg: mark };
     }
@@ -67,7 +70,7 @@ fn async_pointee_ok(ret: Ty) -> bool {
     p.kind == 2 || p.kind == 5 || p.kind == 6 || p.kind == 7 || p.kind == 8 || p.kind == 13
 }
 fn async_ret_ok(ret: Ty) -> bool {
-    if async_array_ref(ret) || async_simd_ref(ret) { return true; }
+    if async_array_ref(ret) || async_simd_ref(ret) || async_tensor_ref(ret) { return true; }
     if ret.is_ref == 1 { return async_pointee_ok(ret); }
     if ret.is_ref == 2 { return async_pointee_ok(ret); }
     if ret.is_ref != 0 { return false; }
@@ -138,6 +141,10 @@ fn async_result_ty(fut: Ty) -> Ty {
         got.is_ref = 1;
         got.is_mut = if fut.cg == 3 { 1 } else { 0 };
         return got;
+    }
+    if fut.elem == 12 && (fut.cg == 1 || fut.cg == 3) {
+        let mutab: u8 = if fut.cg == 3 { 1 } else { 0 };
+        return Ty { kind: 12, is_ref: 1, is_mut: mutab, sid: fut.sid, elem: fut.is_mut, cg: 0 };
     }
     if fut.cg == 2 {
         return Ty { kind: fut.elem, is_ref: 2, is_mut: fut.is_mut, sid: fut.sid, elem: 0, cg: 0 };

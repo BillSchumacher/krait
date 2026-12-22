@@ -191,16 +191,6 @@ def test_async_simd_ref_params(tmp: pathlib.Path) -> None:
     )
     build_simd_and_run(tmp, "async_simd_ref_ret", ret)
 
-    tensor_ret = write_file(
-        tmp / "async_simd_ref_tensor_ret.kr",
-        "async fn id(t: &Tensor<i32, [2]>) -> &Tensor<i32, [2]> { t }\n"
-        "fn main() -> i32 { 0 }\n",
-    )
-    assert_err_contains(
-        run_krait("check", tensor_ret, "--unproved"),
-        "K0201",
-        "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
-    )
 
 
 def test_async_tensor_ref_params(tmp: pathlib.Path) -> None:
@@ -245,11 +235,34 @@ def test_async_tensor_ref_params(tmp: pathlib.Path) -> None:
 
     ret = write_file(
         tmp / "async_tensor_ref_ret.kr",
+        "extern \"C\" {\n"
+        "    fn seed_tensor() -> &Tensor<i32, [2]>\n"
+        "    fn seed_tensor_mut() -> &mut Tensor<i32, [2]>\n"
+        "}\n"
         "async fn id(t: &Tensor<i32, [2]>) -> &Tensor<i32, [2]> { t }\n"
+        "async fn slot(t: &mut Tensor<i32, [2]>) -> &mut Tensor<i32, [2]> { t }\n"
+        "fn main() -> i32 {\n"
+        "    let t: &Tensor<i32, [2]> = seed_tensor();\n"
+        "    let fut: Future = id(t);\n"
+        "    let got: &Tensor<i32, [2]> = block_on(pin(fut));\n"
+        "    if got[0] != 7 { return 1; }\n"
+        "    let m: &mut Tensor<i32, [2]> = seed_tensor_mut();\n"
+        "    let mfut: Future = slot(m);\n"
+        "    let slot_ref: &mut Tensor<i32, [2]> = block_on(pin(mfut));\n"
+        "    slot_ref[0] = 9;\n"
+        "    if m[0] != 9 { return 2; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_tensor_and_run(tmp, "async_tensor_ref_ret", ret)
+
+    slice_ret = write_file(
+        tmp / "async_tensor_ref_slice_ret.kr",
+        "async fn id(xs: &[i32]) -> &[i32] { xs }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(
-        run_krait("check", ret, "--unproved"),
+        run_krait("check", slice_ret, "--unproved"),
         "K0201",
         "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
     )
