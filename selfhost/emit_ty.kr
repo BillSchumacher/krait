@@ -257,16 +257,8 @@ fn emit_preamble(c: &mut Cc) {
     emit_decl(c, "int krait_fault_leave(void);");
     emit_decl(c, "unsigned long krait_slice_iter(unsigned long);");
     emit_decl(c, "int krait_slice_next(void);");
-    emit_decl(c, "unsigned long krait_future_arm(int (*)(void));");
-    emit_decl(c, "unsigned long krait_future_arm1(int (*)(int), int);");
-    emit_decl(c, "unsigned long krait_future_arm2(int (*)(int, int), int, int);");
-    emit_decl(c, "unsigned long krait_future_arm3(int (*)(int, int, int), int, int, int);");
-    emit_decl(c, "unsigned long krait_future_arm4(int (*)(int, int, int, int), int, int, int, int);");
-    emit_decl(c, "unsigned long krait_future_armu(unsigned long (*)(void));");
-    emit_decl(c, "unsigned long krait_future_armu1(unsigned long (*)(int), int);");
-    emit_decl(c, "unsigned long krait_future_armu2(unsigned long (*)(int, int), int, int);");
-    emit_decl(c, "unsigned long krait_future_armu3(unsigned long (*)(int, int, int), int, int, int);");
-    emit_decl(c, "unsigned long krait_future_armu4(unsigned long (*)(int, int, int, int), int, int, int, int);");
+    emit_decl(c, "unsigned long krait_future_arg(int);");
+    emit_decl(c, "unsigned long krait_future_arm(unsigned long (*)(void), int, unsigned long, unsigned long, unsigned long, unsigned long);");
     emit_decl(c, "unsigned long krait_future_pin(unsigned long);");
     emit_decl(c, "unsigned long krait_block_on(unsigned long);");
     emit_decl(c, "static float krait_bf16_to_f32(unsigned short x) { union { unsigned int u; float f; } v; v.u = ((unsigned int)x) << 16; return v.f; }");
@@ -478,6 +470,14 @@ fn emit_protos(c: &mut Cc) {
         emit_str(&mut c.out, ");");
         emit_nl(&mut c.out);
         emit_str(&mut c.pre, buf_str(&c.out));
+        if i < buf_len(&c.tab.fn_async) && buf_byte(&c.tab.fn_async, i) != 0 {
+            c.out = buf_new();
+            emit_str(&mut c.out, "static unsigned long krait_async_thunk_");
+            emit_export_name(c, nid);
+            emit_str(&mut c.out, "(void);");
+            emit_nl(&mut c.out);
+            emit_str(&mut c.pre, buf_str(&c.out));
+        }
         c.out = save;
         i = i + 1;
     }
