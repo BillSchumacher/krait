@@ -22,11 +22,19 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 KRAIT = os.environ.get("KRAIT_BIN", "/tmp/krait-selfhost-bootstrap/stage3")
 LINK_FLAG = os.environ.get("KRAIT_TEST_LINK", "--static")
-TARGET_ARGS = (
-    ["--target", "darwin-arm64"]
-    if sys.platform == "darwin" and platform.machine() in ("arm64", "aarch64")
-    else []
-)
+def _default_target_args() -> list[str]:
+    env_target = os.environ.get("KRAIT_TARGET", "")
+    if env_target:
+        return ["--target", env_target]
+    mach = platform.machine()
+    if sys.platform == "darwin" and mach in ("arm64", "aarch64"):
+        return ["--target", "darwin-arm64"]
+    if sys.platform.startswith("linux") and mach in ("arm64", "aarch64"):
+        return ["--target", "linux-arm64"]
+    return []
+
+
+TARGET_ARGS = _default_target_args()
 
 
 def run_krait(*args: str) -> subprocess.CompletedProcess[str]:

@@ -17,17 +17,22 @@ WORKDIR="${KRAIT_BOOTSTRAP_DIR:-/tmp/krait-selfhost-bootstrap}"
 rm -rf "$WORKDIR"
 mkdir -p "$WORKDIR"
 
+TARGET_ARGS=()
+if [[ -n "${KRAIT_TARGET:-}" ]]; then
+  TARGET_ARGS=(--target "$KRAIT_TARGET")
+fi
+
 echo "stage0: krait compiles selfhost/krait.kr"
-"$KRAIT_BIN" build selfhost/krait.kr --unproved --static -o "$WORKDIR/stage0-kraitc"
+"$KRAIT_BIN" build selfhost/krait.kr --unproved --static "${TARGET_ARGS[@]}" -o "$WORKDIR/stage0-kraitc"
 
 echo "stage1: stage0 compiler compiles and links selfhost/krait.kr"
-"$WORKDIR/stage0-kraitc" build selfhost/krait.kr --unproved --static --emit-c "$WORKDIR/stage1.c" -o "$WORKDIR/stage1"
+"$WORKDIR/stage0-kraitc" build selfhost/krait.kr --unproved --static "${TARGET_ARGS[@]}" --emit-c "$WORKDIR/stage1.c" -o "$WORKDIR/stage1"
 
 echo "stage2: stage1 compiler compiles and links selfhost/krait.kr"
-"$WORKDIR/stage1" build selfhost/krait.kr --unproved --static --emit-c "$WORKDIR/stage2.c" -o "$WORKDIR/stage2"
+"$WORKDIR/stage1" build selfhost/krait.kr --unproved --static "${TARGET_ARGS[@]}" --emit-c "$WORKDIR/stage2.c" -o "$WORKDIR/stage2"
 
 echo "stage3: stage2 compiler compiles and links selfhost/krait.kr"
-"$WORKDIR/stage2" build selfhost/krait.kr --unproved --static --emit-c "$WORKDIR/stage3.c" -o "$WORKDIR/stage3"
+"$WORKDIR/stage2" build selfhost/krait.kr --unproved --static "${TARGET_ARGS[@]}" --emit-c "$WORKDIR/stage3.c" -o "$WORKDIR/stage3"
 
 if cmp -s "$WORKDIR/stage2.c" "$WORKDIR/stage3.c"; then
   echo "fixed-point: stage2 and stage3 emitted C are equivalent"
@@ -38,7 +43,7 @@ else
 fi
 
 echo "stage3 compiles examples/add.kr"
-"$WORKDIR/stage3" build examples/add.kr --static --emit-c "$WORKDIR/add.c" -o "$WORKDIR/add"
+"$WORKDIR/stage3" build examples/add.kr --static "${TARGET_ARGS[@]}" --emit-c "$WORKDIR/add.c" -o "$WORKDIR/add"
 "$WORKDIR/add"
 echo "stage3 add.kr ok"
 
