@@ -13,6 +13,7 @@ mod range;
 mod lex;
 mod tab;
 mod util;
+mod wit;
 use emit_ty::emit_ty;
 use emit_ty::emit_sname;
 use emit_ty::emit_cname;
@@ -313,6 +314,7 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
     let callee_name: usize = c.last_fn;
     expect(c, lex::kind_lparen());
     emit_str(&mut c.out, "(");
+    let wit_saved: Buf = c.wit_names;
     let fid: usize = lookup_fn(&c.tab, callee_name);
     if c.last_is_fn != 2 && fid < buf_len(&c.tab.fn_tp_cnt) && buf_byte(&c.tab.fn_tp_cnt, fid) != 0 {
         diag::mark_now(c, "K0201", "generic call needs explicit type arguments");
@@ -383,7 +385,9 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
     let mut len_piece: Buf = buf_new();
     let slice_ret: i32 = slice_ret_call(c, fid);
     if slice_ret != 0 { tens::capture_slice_ret_len(c, fid, &mut len_piece); }
+    let wit_lead: i32 = if argc > 0 || buf_len(&c.cg_bind) > 0 { 1 } else { 0 };
     tens::emit_binds(c, argc);
+    wit::emit_call(c, fid, &wit_saved, wit_lead);
     emit_str(&mut c.out, ")");
     c.last_is_fn = 0;
     c.br_root = 0;
