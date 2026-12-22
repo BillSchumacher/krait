@@ -33,6 +33,32 @@ def test_cli_check_build_test_and_errors(tmp: pathlib.Path) -> None:
     diags = json.loads(rejected.stdout)
     if not any(d.get("code") == "K0201" for d in diags):
         raise AssertionError(diags)
+    typed = next(d for d in diags if d.get("code") == "K0201")
+    if typed.get("kind") != "type" or not typed.get("obligation"):
+        raise AssertionError(typed)
+
+    bounds = run_krait("check", "examples/failing_bounds.kr", "--json")
+    if bounds.returncode != 1:
+        raise AssertionError(bounds.stderr)
+    bound_diags = json.loads(bounds.stdout)
+    goal = next(d for d in bound_diags if d.get("code") == "K0301")
+    if goal.get("kind") != "bounds" or goal.get("status") != "unknown":
+        raise AssertionError(goal)
+    if "index" not in goal.get("obligation", ""):
+        raise AssertionError(goal)
+    if not goal.get("suggested_fixes"):
+        raise AssertionError(goal)
+
+    oob = write_file(tmp / "oob.kr", "fn main() -> i32 {\n    let xs: [i32; 4] = [1, 2, 3, 4];\n    xs[4]\n}\n")
+    oob_proc = run_krait("check", oob, "--json")
+    if oob_proc.returncode != 1:
+        raise AssertionError(oob_proc.stderr)
+    oob_diag = next(d for d in json.loads(oob_proc.stdout) if d.get("code") == "K0301")
+    if oob_diag.get("status") != "false":
+        raise AssertionError(oob_diag)
+    counter = oob_diag.get("counterexample") or {}
+    if counter.get("index") != 4 or counter.get("len") != 4:
+        raise AssertionError(oob_diag)
 
     missing = run_krait("check", "/tmp/krait-no-such-audit.kr")
     if missing.returncode == 0:
@@ -109,8 +135,8 @@ def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
     if "v0.1.9" not in readme:
         raise AssertionError("README should name the v0.1.9 release binary used to bootstrap")
     remaining = (ROOT / "docs" / "REMAINING.md").read_text(encoding="utf-8")
-    if "Counted-loop bounds" not in remaining:
-        raise AssertionError("REMAINING.md should name counted-loop bounds as the first open slice")
+    if "JSON diagnostics" not in remaining:
+        raise AssertionError("REMAINING.md should name JSON diagnostics")
     bootstrap = (ROOT / "scripts" / "ci-bootstrap.sh").read_text(encoding="utf-8")
     if 'KRAIT_BOOTSTRAP_TAG:-v0.1.9' not in bootstrap:
         raise AssertionError("CI bootstrap should pin the v0.1.9 release")

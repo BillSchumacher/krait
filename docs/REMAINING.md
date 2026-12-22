@@ -8,8 +8,8 @@ Several items from the post-retirement list exist only in a reduced form. Those 
 
 ## Order
 
-1. **Counted-loop bounds.** In progress in this slice: a proved `while` comparison restores the condition bound for the body, so `step = step + 1` inside `while step < 40` can discharge, including `examples/tiny_transformer.kr`.
-2. **JSON diagnostics.** `krait check --json` still emits an empty `obligation`, `assumptions`, `counterexample`, and `suggested_fixes`. A failed bounds or overflow goal should name the obligation and, when the goal is false, a counterexample.
+1. **Counted-loop bounds.** Done. A proved `while` comparison restores the condition bound for the body, so `step = step + 1` inside `while step < 40` discharges, including `examples/tiny_transformer.kr`.
+2. **JSON diagnostics.** In progress in this slice: `krait check --json` names the obligation, classifies bounds and overflow goals, and gives a counterexample for a constant index outside the array length. Assumptions are still empty.
 3. **SMT beyond integer contracts.** Tier 1 discharge is QF_LIA for integer `requires` and `ensures`. Bit-vectors, arrays, floating-point goals, quantifiers, loop invariants, and a per-function proof cache are still open. `krait prove --deep` currently runs that same Tier 1 check.
 4. **Tooling stubs.** `krait pkg` writes a fixed `krait.lock`. `krait lsp` returns one initialize response. The package manager and the language server with inline goal status are still planned.
 5. **Mapped files.** `map_open`, `map_len`, and `map_try_u8` read a mapping and return `-1` on a fault or an out-of-range index. `MappedSlice`, sealed mappings, `mlock`, `madvise`, and `O_DIRECT` are still open.
@@ -21,4 +21,4 @@ Several items from the post-retirement list exist only in a reduced form. Those 
 
 ## Current slice
 
-The first slice is counted-loop bounds. Later slices stay listed here until they land.
+Counted-loop bounds are done. The current slice is JSON diagnostics. Later slices stay listed here until they land.

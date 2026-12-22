@@ -118,6 +118,9 @@ struct Cc {
     wh_lo_set: i32,
     wh_lt: usize,
     wh_lt_set: i32,
+    diag_goal: str,
+    diag_cx: str,
+    diag_fix: str,
 }
 
 fn peek(c: &Cc) -> u8 {
@@ -402,5 +405,8 @@ fn cc_new() -> Cc {
         wh_lo_set: 0,
         wh_lt: 0,
         wh_lt_set: 0,
+        diag_goal: "",
+        diag_cx: "",
+        diag_fix: "",
     }
 }
