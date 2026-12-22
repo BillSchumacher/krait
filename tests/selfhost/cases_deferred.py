@@ -408,7 +408,7 @@ def test_async_future_runs_on_block_on(tmp: pathlib.Path) -> None:
 def test_async_future_rejects_params_and_plain_block_on(tmp: pathlib.Path) -> None:
     params = write_file(
         tmp / "async_params.kr",
-        "async fn answer(n: &[i32; 2]) -> i32 { 1 }\n"
+        "async fn answer(n: &[i32]) -> i32 { 1 }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(
