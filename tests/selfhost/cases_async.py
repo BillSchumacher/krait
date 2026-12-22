@@ -105,17 +105,6 @@ def test_async_ref_params(tmp: pathlib.Path) -> None:
     )
     build_and_run(tmp, "async_ref_ret", ret, extra=["--unproved"])
 
-    array_ret = write_file(
-        tmp / "async_ref_array_ret.kr",
-        "async fn id(xs: &[i32; 2]) -> &[i32; 2] { xs }\n"
-        "fn main() -> i32 { 0 }\n",
-    )
-    assert_err_contains(
-        run_krait("check", array_ret, "--unproved"),
-        "K0201",
-        "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
-    )
-
 
 def test_async_array_ref_params(tmp: pathlib.Path) -> None:
     src = write_file(
@@ -149,10 +138,29 @@ def test_async_array_ref_params(tmp: pathlib.Path) -> None:
     ret = write_file(
         tmp / "async_array_ref_ret.kr",
         "async fn id(xs: &[i32; 2]) -> &[i32; 2] { xs }\n"
+        "async fn slot(xs: &mut [i32; 2]) -> &mut [i32; 2] { xs }\n"
+        "fn main() -> i32 {\n"
+        "    let a: [i32; 2] = [3, 4];\n"
+        "    let fut: Future = id(&a);\n"
+        "    let got: &[i32; 2] = block_on(pin(fut));\n"
+        "    if got[0] != 3 { return 1; }\n"
+        "    let mut b: [i32; 2] = [3, 4];\n"
+        "    let mfut: Future = slot(&mut b);\n"
+        "    let slot_ref: &mut [i32; 2] = block_on(pin(mfut));\n"
+        "    slot_ref[0] = 9;\n"
+        "    if b[0] != 9 { return 2; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_array_ref_ret", ret, extra=["--unproved"])
+
+    simd_ret = write_file(
+        tmp / "async_array_ref_simd_ret.kr",
+        "async fn id(v: &Simd<i32, 4>) -> &Simd<i32, 4> { v }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(
-        run_krait("check", ret, "--unproved"),
+        run_krait("check", simd_ret, "--unproved"),
         "K0201",
         "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
     )

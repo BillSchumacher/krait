@@ -13,6 +13,8 @@ mod util;
 use emit_ty::emit_ty;
 use emit_ty::emit_cname;
 use emit_ty::emit_scalar_c;
+use emit_ty::emit_ret_head;
+use emit_ty::emit_ret_tail;
 use cx::Cc;
 use cx::peek;
 use cx::eat;
@@ -65,8 +67,7 @@ fn emit_fn(c: &mut Cc) {
     if fid < buf_len(&c.tab.fn_arity) {
         c.ret = get_ty(&c.tab.fn_ret, fid);
     }
-    emit_ty(c, c.ret);
-    emit_str(&mut c.out, " ");
+    emit_ret_head(c, c.ret);
     ex::emit_fn_cname(c, name);
     emit_str(&mut c.out, "(");
     expect(c, lex::kind_lparen());
@@ -99,7 +100,9 @@ fn emit_fn(c: &mut Cc) {
     if k == 0 && c.tab.cg_cnt == 0 { emit_str(&mut c.out, "void"); }
     expect(c, lex::kind_rparen());
     c.param_b = c.i - 1;
-    emit_str(&mut c.out, ") ");
+    emit_str(&mut c.out, ")");
+    emit_ret_tail(c, c.ret);
+    emit_str(&mut c.out, " ");
     if eat(c, lex::kind_arrow()) { let _ = parse_type(c); }
     let ens_nontrue: i32 = take_contracts(c);
     c.want_ret = 1;
