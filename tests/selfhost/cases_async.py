@@ -82,11 +82,36 @@ def test_async_ref_params(tmp: pathlib.Path) -> None:
 
     ret = write_file(
         tmp / "async_ref_ret.kr",
+        "struct Point { x: i32 }\n"
         "async fn id(p: &i32) -> &i32 { p }\n"
+        "async fn point(p: &Point) -> &Point { p }\n"
+        "async fn slot(p: &mut Point) -> &mut Point { p }\n"
+        "fn main() -> i32 {\n"
+        "    let x: i32 = 4;\n"
+        "    let seen: Future = id(&x);\n"
+        "    let got: &i32 = block_on(pin(seen));\n"
+        "    if got != &x { return 1; }\n"
+        "    let p: Point = Point { x: 5 };\n"
+        "    let pref: Future = point(&p);\n"
+        "    let viewed: &Point = block_on(pin(pref));\n"
+        "    if viewed.x != 5 { return 2; }\n"
+        "    let mut q: Point = Point { x: 1 };\n"
+        "    let mref: Future = slot(&mut q);\n"
+        "    let slot_ref: &mut Point = block_on(pin(mref));\n"
+        "    slot_ref.x = 9;\n"
+        "    if q.x != 9 { return 3; }\n"
+        "    0\n"
+        "}\n",
+    )
+    build_and_run(tmp, "async_ref_ret", ret, extra=["--unproved"])
+
+    array_ret = write_file(
+        tmp / "async_ref_array_ret.kr",
+        "async fn id(xs: &[i32; 2]) -> &[i32; 2] { xs }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(
-        run_krait("check", ret, "--unproved"),
+        run_krait("check", array_ret, "--unproved"),
         "K0201",
         "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
     )
