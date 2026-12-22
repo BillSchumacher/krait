@@ -474,6 +474,32 @@ def test_emit_llvm(tmp: pathlib.Path) -> None:
             raise AssertionError(f"missing {needle!r} in emitted LLVM IR:\n{ir[:500]}")
 
 
+def test_emit_llvm_uses_direct_by_default(tmp: pathlib.Path) -> None:
+    ll_path = tmp / "add_direct.ll"
+    bin_path = tmp / "add_direct-bin"
+    proc = run_krait("build", "examples/add.kr", "--emit-llvm", *TARGET_ARGS, "-o", str(ll_path))
+    assert_ok(proc, "emit-llvm default direct")
+    ir = ll_path.read_text(encoding="utf-8")
+    for needle in [
+        "; Generated directly by krait --emit-llvm-direct",
+        "define i32 @add(i32 %p0, i32 %p1)",
+        "define i32 @main()",
+    ]:
+        if needle not in ir:
+            raise AssertionError(f"missing {needle!r} in default --emit-llvm IR:\n{ir}")
+    cc = subprocess.run(
+        ["clang", "-x", "ir", str(ll_path), "-o", str(bin_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if cc.returncode != 0:
+        raise AssertionError(f"clang rejected default --emit-llvm IR:\n{cc.stderr}\n{ir}")
+    ran = subprocess.run([str(bin_path)], capture_output=True, text=True, check=False)
+    if ran.returncode != 0:
+        raise AssertionError(f"default --emit-llvm binary exited {ran.returncode}\n{ir}")
+
+
 def test_emit_llvm_direct(tmp: pathlib.Path) -> None:
     src = write_file(
         tmp / "direct.kr",

@@ -85,11 +85,18 @@ fn cmd_build() -> i32 {
     if job.emit_llvm_direct == 1 {
         let llpath: str = if str_len(job.binp) > 0 { job.binp } else { with_dot_ll(job.path) };
         if ll::emit_module(read_file(job.path), job.target, llpath) != 0 {
-            eprint_line("direct llvm ir emission failed");
+            eprint_k0901("direct llvm ir emission failed");
             return 1;
         }
         print_pref("emitted ", llpath);
         return 0;
+    }
+    if job.emit_llvm == 1 && str_len(job.outc) == 0 {
+        let llpath: str = if str_len(job.binp) > 0 { job.binp } else { with_dot_ll(job.path) };
+        if ll::emit_module(read_file(job.path), job.target, llpath) == 0 {
+            print_pref("emitted ", llpath);
+            return 0;
+        }
     }
     let linked: i32 = emit_and_link(&mut c, &job);
     if linked == 2 { return 1; }
