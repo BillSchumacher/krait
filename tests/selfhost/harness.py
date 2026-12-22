@@ -118,7 +118,7 @@ def simd_runtime_sources() -> tuple[str, str]:
     return runtime, stub
 
 
-def build_simd_and_run(tmp: pathlib.Path, name: str, src_path: str) -> None:
+def build_stub_and_run(tmp: pathlib.Path, name: str, src_path: str, stub: str) -> None:
     c_path = tmp / f"{name}.c"
     built = run_krait(
         "build",
@@ -133,8 +133,8 @@ def build_simd_and_run(tmp: pathlib.Path, name: str, src_path: str) -> None:
     )
     if not c_path.is_file():
         raise AssertionError(built.stderr or built.stdout or "missing emitted C")
-    runtime, stub = simd_runtime_sources()
-    stub_path = tmp / "simd_stub.c"
+    runtime, _ = simd_runtime_sources()
+    stub_path = tmp / f"{name}_stub.c"
     stub_path.write_text(stub, encoding="utf-8")
     rt_path = pathlib.Path(str(c_path) + ".rt.c")
     if not rt_path.is_file():
@@ -170,6 +170,20 @@ def build_simd_and_run(tmp: pathlib.Path, name: str, src_path: str) -> None:
         raise AssertionError(
             f"{name} exited {ran.returncode}\nstdout={ran.stdout}\nstderr={ran.stderr}"
         )
+
+
+def build_simd_and_run(tmp: pathlib.Path, name: str, src_path: str) -> None:
+    _, stub = simd_runtime_sources()
+    build_stub_and_run(tmp, name, src_path, stub)
+
+
+def build_tensor_and_run(tmp: pathlib.Path, name: str, src_path: str) -> None:
+    stub = (
+        "static int cells[2] = {7, 8};\n"
+        "int* seed_tensor(void) { return cells; }\n"
+        "int* seed_tensor_mut(void) { return cells; }\n"
+    )
+    build_stub_and_run(tmp, name, src_path, stub)
 
 
 def compile_ir_and_run(ll_path: pathlib.Path, bin_path: pathlib.Path, label: str) -> subprocess.CompletedProcess[str]:

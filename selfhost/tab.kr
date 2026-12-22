@@ -85,7 +85,7 @@ fn async_ref_ok(t: Ty) -> bool {
     if ty_int(p) { return true; }
     if floaty(p) { return true; }
     if p.kind == 9 && t.sid != 0 && t.cg == 0 { return true; }
-    if p.kind == 25 { return true; }
+    if p.kind == 25 || p.kind == 12 || p.kind == 26 { return true; }
     p.kind == 2 || p.kind == 5 || p.kind == 6 || p.kind == 7 || p.kind == 8 || p.kind == 13
 }
 fn async_param_ok(t: Ty) -> bool {
