@@ -1,0 +1,280 @@
+// Reverse-mode scalar gradients for `#[grad]` functions.
+// A supported function `fn f(x: f32, y: f32) -> f32` gains `f_grad0` and `f_grad1`.
+mod lex;
+mod util;
+use lex::Tokens;
+use util::emit_nl;
+use util::emit_str;
+use util::push_u32;
+use util::read_u32;
+
+fn tok_kind(t: &Tokens, i: usize) -> u8 {
+    if i >= buf_len(&t.kinds) { return lex::kind_eof(); }
+    buf_byte(&t.kinds, i)
+}
+fn tok_start(t: &Tokens, i: usize) -> usize { read_u32(&t.starts, i) }
+fn tok_len(t: &Tokens, i: usize) -> usize { read_u32(&t.lens, i) }
+
+fn emit_slice(out: &mut Buf, src: str, s: usize, l: usize) {
+    let mut k: usize = 0;
+    while k < l {
+        buf_push(out, str_byte(src, s + k));
+        k = k + 1;
+    }
+}
+
+fn slice_is(src: str, t: &Tokens, i: usize, lit: str) -> bool {
+    let s: usize = tok_start(t, i);
+    let n: usize = tok_len(t, i);
+    if n != str_len(lit) { return false; }
+    let mut k: usize = 0;
+    while k < n {
+        if str_byte(src, s + k) != str_byte(lit, k) { return false; }
+        k = k + 1;
+    }
+    true
+}
+
+fn has_grad(src: str) -> bool {
+    let n: usize = str_len(src);
+    let mut i: usize = 0;
+    while i + 6 < n {
+        if str_byte(src, i) == 35 && str_byte(src, i + 1) == 91 && str_byte(src, i + 2) == 103 && str_byte(src, i + 3) == 114 && str_byte(src, i + 4) == 97 && str_byte(src, i + 5) == 100 {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn skip_angles(t: &Tokens, n: usize, start: usize) -> usize {
+    let mut j: usize = start;
+    let mut d: i32 = 1;
+    while j < n && d > 0 {
+        if tok_kind(t, j) == lex::kind_lt() { d = d + 1; }
+        else if tok_kind(t, j) == lex::kind_gt() { d = d - 1; }
+        j = j + 1;
+    }
+    j
+}
+
+fn body_end(t: &Tokens, n: usize, open: usize) -> usize {
+    let mut i: usize = open;
+    let mut d: i32 = 0;
+    while i < n {
+        if tok_kind(t, i) == lex::kind_lbrace() { d = d + 1; }
+        else if tok_kind(t, i) == lex::kind_rbrace() {
+            d = d - 1;
+            if d == 0 { return i; }
+        }
+        i = i + 1;
+    }
+    n
+}
+
+fn expr_text(src: str, t: &Tokens, a: usize, b: usize) -> str {
+    if b <= a { return ""; }
+    let s: usize = tok_start(t, a);
+    let e: usize = tok_start(t, b - 1) + tok_len(t, b - 1);
+    let mut out: Buf = buf_new();
+    emit_slice(&mut out, src, s, e - s);
+    buf_str(&out)
+}
+
+fn supported(t: &Tokens, a: usize, b: usize) -> bool {
+    let mut i: usize = a;
+    while i < b {
+        let k: u8 = tok_kind(t, i);
+        if k == lex::kind_ident() || k == lex::kind_int() || k == lex::kind_float() || k == lex::kind_plus() || k == lex::kind_minus() || k == lex::kind_star() || k == lex::kind_lparen() || k == lex::kind_rparen() {
+            i = i + 1;
+        } else {
+            return false;
+        }
+    }
+    b > a
+}
+
+fn deriv(src: str, t: &Tokens, a: usize, b: usize, wrt_s: usize, wrt_l: usize) -> str {
+    // Derivative of a +,-,* expression. Empty means the form is unsupported.
+    if supported(t, a, b) == false { return ""; }
+    diff(src, t, a, b, wrt_s, wrt_l)
+}
+
+fn find_op(t: &Tokens, a: usize, b: usize, want_add: i32) -> usize {
+    let mut i: usize = b;
+    let mut depth: i32 = 0;
+    let mut found: usize = b;
+    while i > a {
+        i = i - 1;
+        let k: u8 = tok_kind(t, i);
+        if k == lex::kind_rparen() { depth = depth + 1; }
+        else if k == lex::kind_lparen() { depth = depth - 1; }
+        else if depth == 0 {
+            if want_add == 1 && (k == lex::kind_plus() || k == lex::kind_minus()) { return i; }
+            if want_add == 0 && k == lex::kind_star() && found == b { found = i; }
+        }
+    }
+    found
+}
+
+fn diff(src: str, t: &Tokens, a: usize, b: usize, wrt_s: usize, wrt_l: usize) -> str {
+    if b <= a { return ""; }
+    if tok_kind(t, a) == lex::kind_lparen() && tok_kind(t, b - 1) == lex::kind_rparen() {
+        return diff(src, t, a + 1, b - 1, wrt_s, wrt_l);
+    }
+    let add: usize = find_op(t, a, b, 1);
+    if add < b {
+        let left: str = diff(src, t, a, add, wrt_s, wrt_l);
+        let right: str = diff(src, t, add + 1, b, wrt_s, wrt_l);
+        if str_len(left) == 0 || str_len(right) == 0 { return ""; }
+        let mut out: Buf = buf_new();
+        emit_str(&mut out, "(");
+        emit_str(&mut out, left);
+        if tok_kind(t, add) == lex::kind_minus() { emit_str(&mut out, " - "); }
+        else { emit_str(&mut out, " + "); }
+        emit_str(&mut out, right);
+        emit_str(&mut out, ")");
+        return buf_str(&out);
+    }
+    let mul: usize = find_op(t, a, b, 0);
+    if mul < b {
+        return diff_mul(src, t, a, b, mul, wrt_s, wrt_l);
+    }
+    if b == a + 1 && tok_kind(t, a) == lex::kind_ident() {
+        let s: usize = tok_start(t, a);
+        let n: usize = tok_len(t, a);
+        if n == wrt_l {
+            let mut eq: i32 = 1;
+            let mut k: usize = 0;
+            while k < n {
+                if str_byte(src, s + k) != str_byte(src, wrt_s + k) { eq = 0; }
+                k = k + 1;
+            }
+            if eq == 1 { return "1.0"; }
+        }
+        return "0.0";
+    }
+    if b == a + 1 && (tok_kind(t, a) == lex::kind_int() || tok_kind(t, a) == lex::kind_float()) {
+        return "0.0";
+    }
+    if tok_kind(t, a) == lex::kind_minus() {
+        let inner: str = diff(src, t, a + 1, b, wrt_s, wrt_l);
+        if str_len(inner) == 0 { return ""; }
+        let mut out: Buf = buf_new();
+        emit_str(&mut out, "(- ");
+        emit_str(&mut out, inner);
+        emit_str(&mut out, ")");
+        return buf_str(&out);
+    }
+    ""
+}
+
+fn diff_mul(src: str, t: &Tokens, a: usize, b: usize, mul: usize, wrt_s: usize, wrt_l: usize) -> str {
+    let dl: str = diff(src, t, a, mul, wrt_s, wrt_l);
+    let dr: str = diff(src, t, mul + 1, b, wrt_s, wrt_l);
+    if str_len(dl) == 0 || str_len(dr) == 0 { return ""; }
+    let lv: str = expr_text(src, t, a, mul);
+    let rv: str = expr_text(src, t, mul + 1, b);
+    let mut out: Buf = buf_new();
+    emit_str(&mut out, "(");
+    emit_str(&mut out, dl);
+    emit_str(&mut out, " * ");
+    emit_str(&mut out, rv);
+    emit_str(&mut out, " + ");
+    emit_str(&mut out, lv);
+    emit_str(&mut out, " * ");
+    emit_str(&mut out, dr);
+    emit_str(&mut out, ")");
+    buf_str(&out)
+}
+
+fn attr_grad(src: str, t: &Tokens, fn_i: usize) -> bool {
+    if fn_i == 0 { return false; }
+    let mut k: usize = fn_i - 1;
+    while k > 0 && tok_kind(t, k) != lex::kind_hash() && tok_kind(t, k) != lex::kind_fn() && tok_kind(t, k) != lex::kind_rbrace() {
+        k = k - 1;
+    }
+    if tok_kind(t, k) != lex::kind_hash() { return false; }
+    let mut p: usize = k;
+    while p < fn_i {
+        if tok_kind(t, p) == lex::kind_ident() && slice_is(src, t, p, "grad") { return true; }
+        p = p + 1;
+    }
+    false
+}
+
+fn emit_one_grad(out: &mut Buf, src: str, t: &Tokens, name_i: usize, pn_s: &Buf, pn_l: &Buf, body_a: usize, body_b: usize, which: usize) {
+    emit_nl(out);
+    emit_str(out, "fn ");
+    emit_slice(out, src, tok_start(t, name_i), tok_len(t, name_i));
+    emit_str(out, "_grad");
+    util::emit_usize(out, which);
+    emit_str(out, "(");
+    let pc: usize = buf_len(pn_s) / 4;
+    let mut i: usize = 0;
+    while i < pc {
+        if i > 0 { emit_str(out, ", "); }
+        emit_slice(out, src, read_u32(pn_s, i), read_u32(pn_l, i));
+        emit_str(out, ": f32");
+        i = i + 1;
+    }
+    emit_str(out, ") -> f32 { ");
+    let d: str = deriv(src, t, body_a, body_b, read_u32(pn_s, which), read_u32(pn_l, which));
+    if str_len(d) == 0 { emit_str(out, "0.0"); }
+    else { emit_str(out, d); }
+    emit_str(out, " }");
+    emit_nl(out);
+}
+
+fn expand(src: str) -> str {
+    if has_grad(src) == false { return src; }
+    let t: Tokens = lex::tokenize(src);
+    let n: usize = buf_len(&t.kinds);
+    let mut extra: Buf = buf_new();
+    let mut i: usize = 0;
+    let mut depth: i32 = 0;
+    while i < n {
+        if tok_kind(&t, i) == lex::kind_lbrace() { depth = depth + 1; }
+        else if tok_kind(&t, i) == lex::kind_rbrace() { depth = depth - 1; }
+        else if depth == 0 && tok_kind(&t, i) == lex::kind_fn() && i + 1 < n && attr_grad(src, &t, i) {
+            emit_grads(&mut extra, src, &t, n, i);
+        }
+        i = i + 1;
+    }
+    if buf_len(&extra) == 0 { return src; }
+    let mut out: Buf = buf_new();
+    emit_str(&mut out, src);
+    emit_str(&mut out, buf_str(&extra));
+    buf_str(&out)
+}
+
+fn emit_grads(extra: &mut Buf, src: str, t: &Tokens, n: usize, fn_i: usize) {
+    let name_i: usize = fn_i + 1;
+    let mut j: usize = name_i + 1;
+    if j < n && tok_kind(t, j) == lex::kind_lt() { j = skip_angles(t, n, j + 1); }
+    if j >= n || tok_kind(t, j) != lex::kind_lparen() { return; }
+    let mut pn_s: Buf = buf_new();
+    let mut pn_l: Buf = buf_new();
+    j = j + 1;
+    while j < n && tok_kind(t, j) != lex::kind_rparen() {
+        if tok_kind(t, j) == lex::kind_ident() && j + 1 < n && tok_kind(t, j + 1) == lex::kind_colon() {
+            push_u32(&mut pn_s, tok_start(t, j));
+            push_u32(&mut pn_l, tok_len(t, j));
+        }
+        j = j + 1;
+    }
+    while j < n && tok_kind(t, j) != lex::kind_lbrace() { j = j + 1; }
+    if j >= n { return; }
+    let end: usize = body_end(t, n, j);
+    let mut a: usize = j + 1;
+    let mut b: usize = end;
+    if b > a && tok_kind(t, b - 1) == lex::kind_rbrace() { b = b; }
+    // Body expression sits between `{` and `}`.
+    let pc: usize = buf_len(&pn_s) / 4;
+    let mut w: usize = 0;
+    while w < pc {
+        emit_one_grad(extra, src, t, name_i, &pn_s, &pn_l, a, end, w);
+        w = w + 1;
+    }
+}
+

@@ -1,0 +1,247 @@
+// Generate stable C ABI exports and boundary wrappers for `--crate-type cdylib`.
+mod util;
+use util::emit_nl;
+use util::emit_str;
+
+fn has_export(src: str) -> bool {
+    let n: usize = str_len(src);
+    let mut i: usize = 0;
+    while i + 8 < n {
+        if str_byte(src, i) == 35 && str_byte(src, i + 2) == 101 && str_byte(src, i + 3) == 120 && str_byte(src, i + 4) == 112 && str_byte(src, i + 5) == 111 && str_byte(src, i + 6) == 114 && str_byte(src, i + 7) == 116 {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn find_lit(src: str, from: usize, lit: str) -> usize {
+    let n: usize = str_len(src);
+    let m: usize = str_len(lit);
+    let mut i: usize = from;
+    while i + m <= n {
+        let mut k: usize = 0;
+        let mut ok: i32 = 1;
+        while k < m {
+            if str_byte(src, i + k) != str_byte(lit, k) { ok = 0; }
+            k = k + 1;
+        }
+        if ok == 1 { return i; }
+        i = i + 1;
+    }
+    n
+}
+
+fn slice(src: str, a: usize, b: usize) -> str {
+    let mut out: Buf = buf_new();
+    let mut i: usize = a;
+    while i < b && i < str_len(src) {
+        buf_push(&mut out, str_byte(src, i));
+        i = i + 1;
+    }
+    buf_str(&out)
+}
+
+fn export_name(src: str, attr: usize) -> str {
+    let q: usize = find_lit(src, attr, "name");
+    if q >= str_len(src) { return ""; }
+    let mut i: usize = q;
+    while i < str_len(src) && str_byte(src, i) != 34 { i = i + 1; }
+    if i >= str_len(src) { return ""; }
+    let a: usize = i + 1;
+    i = a;
+    while i < str_len(src) && str_byte(src, i) != 34 { i = i + 1; }
+    slice(src, a, i)
+}
+
+fn fn_name_after(src: str, attr: usize) -> str {
+    let f: usize = find_lit(src, attr, "fn ");
+    if f >= str_len(src) { return ""; }
+    let mut i: usize = f + 3;
+    let a: usize = i;
+    while i < str_len(src) {
+        let ch: u8 = str_byte(src, i);
+        let ok: bool = (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95;
+        if ok == false { return slice(src, a, i); }
+        i = i + 1;
+    }
+    slice(src, a, i)
+}
+
+fn proto_of(csrc: str, name: str) -> str {
+    let mut key: Buf = buf_new();
+    emit_str(&mut key, name);
+    emit_str(&mut key, "(");
+    let mut at: usize = find_lit(csrc, 0, buf_str(&key));
+    let mut chosen: usize = at;
+    while at < str_len(csrc) {
+        let mut end: usize = at;
+        while end < str_len(csrc) && str_byte(csrc, end) != 59 && str_byte(csrc, end) != 123 && str_byte(csrc, end) != 10 { end = end + 1; }
+        if end < str_len(csrc) && str_byte(csrc, end) == 123 { chosen = at; }
+        at = find_lit(csrc, at + 1, buf_str(&key));
+    }
+    if chosen >= str_len(csrc) { return ""; }
+    let mut start: usize = chosen;
+    while start > 0 && str_byte(csrc, start - 1) != 10 { start = start - 1; }
+    let mut end: usize = chosen;
+    while end < str_len(csrc) && str_byte(csrc, end) != 59 && str_byte(csrc, end) != 123 { end = end + 1; }
+    slice(csrc, start, end)
+}
+
+fn rewrite_params(proto: str) -> str {
+    // `unsigned short (*)[8]` becomes `unsigned short*` in the public ABI.
+    let mut out: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < str_len(proto) {
+        if str_byte(proto, i) == 40 && i + 1 < str_len(proto) && str_byte(proto, i + 1) == 42 {
+            buf_push(&mut out, 42);
+            i = i + 2;
+            while i < str_len(proto) && str_byte(proto, i) != 41 { 
+                buf_push(&mut out, str_byte(proto, i));
+                i = i + 1;
+            }
+            if i < str_len(proto) && str_byte(proto, i) == 41 { i = i + 1; }
+            if i < str_len(proto) && str_byte(proto, i) == 91 {
+                while i < str_len(proto) && str_byte(proto, i) != 93 { i = i + 1; }
+            } else {
+                i = i - 1;
+            }
+        } else {
+            buf_push(&mut out, str_byte(proto, i));
+        }
+        i = i + 1;
+    }
+    buf_str(&out)
+}
+
+fn ret_and_name(proto: str, name: str) -> str {
+    let at: usize = find_lit(proto, 0, name);
+    if at >= str_len(proto) { return ""; }
+    slice(proto, 0, at)
+}
+
+fn append_one(out: &mut Buf, csrc: str, src: str, attr: usize) {
+    let sym: str = export_name(src, attr);
+    let inner: str = fn_name_after(src, attr);
+    if str_len(sym) == 0 || str_len(inner) == 0 { return; }
+    let proto: str = proto_of(csrc, inner);
+    if str_len(proto) == 0 { return; }
+    let public: str = rewrite_params(proto);
+    let ret: str = ret_and_name(public, inner);
+    emit_nl(out);
+    emit_str(out, ret);
+    emit_str(out, sym);
+    let args_at: usize = find_lit(public, 0, inner);
+    if args_at < str_len(public) {
+        emit_str(out, slice(public, args_at + str_len(inner), str_len(public)));
+    }
+    emit_str(out, " { return ");
+    emit_str(out, inner);
+    emit_str(out, "(");
+    emit_call_args(out, public, proto);
+    emit_str(out, "); }");
+    emit_nl(out);
+    emit_str(out, "int ");
+    emit_str(out, sym);
+    emit_str(out, "_boundary(");
+    emit_boundary_params(out, public, ret);
+    emit_str(out, ") {");
+    emit_nl(out);
+    emit_str(out, "  if (out == 0) return 1;");
+    emit_nl(out);
+    if find_lit(public, 0, "*") < str_len(public) {
+        emit_str(out, "  if (len != 8) return 2;");
+        emit_nl(out);
+    }
+    emit_boundary_check(out, src, attr);
+    emit_str(out, "  *out = ");
+    let _keep: i32 = 0;
+    emit_str(out, sym);
+    emit_str(out, "(");
+    emit_call_args(out, public, proto);
+    emit_str(out, ");");
+    emit_nl(out);
+    emit_str(out, "  return 0;");
+    emit_nl(out);
+    emit_str(out, "}");
+    emit_nl(out);
+}
+
+fn emit_call_args(out: &mut Buf, public: str, proto: str) {
+    let cast: i32 = if find_lit(proto, 0, "[") < str_len(proto) { 1 } else { 0 };
+    let lp: usize = find_lit(public, 0, "(");
+    let mut i: usize = lp + 1;
+    let mut first: i32 = 1;
+    while i < str_len(public) && str_byte(public, i) != 41 {
+        // emit identifier just before comma or close
+        let start: usize = i;
+        while i < str_len(public) && str_byte(public, i) != 44 && str_byte(public, i) != 41 { i = i + 1; }
+        let mut j: usize = i;
+        while j > start && str_byte(public, j - 1) == 32 { j = j - 1; }
+        let mut k: usize = j;
+        let mut scanning: i32 = 1;
+        while k > start && scanning == 1 {
+            let ch: u8 = str_byte(public, k - 1);
+            let ok: bool = (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95;
+            if ok == false { scanning = 0; }
+            else { k = k - 1; }
+        }
+        if k < j {
+            if first == 0 { emit_str(out, ", "); }
+            if cast == 1 {
+                emit_str(out, "(unsigned short (*)[8])");
+            }
+            emit_str(out, slice(public, k, j));
+            first = 0;
+        }
+        if i < str_len(public) && str_byte(public, i) == 44 { i = i + 1; }
+    }
+}
+
+fn close_paren(public: str) -> usize {
+    let mut i: usize = str_len(public);
+    while i > 0 {
+        i = i - 1;
+        if str_byte(public, i) == 41 { return i; }
+    }
+    str_len(public)
+}
+
+fn emit_boundary_params(out: &mut Buf, public: str, ret: str) {
+    let lp: usize = find_lit(public, 0, "(");
+    let inner: str = slice(public, lp + 1, close_paren(public));
+    if str_len(inner) > 0 { emit_str(out, inner); }
+    if find_lit(public, 0, "*") < str_len(public) {
+        if str_len(inner) > 0 { emit_str(out, ", "); }
+        emit_str(out, "long long len");
+    }
+    if str_len(inner) > 0 || find_lit(public, 0, "*") < str_len(public) { emit_str(out, ", "); }
+    emit_str(out, ret);
+    emit_str(out, "* out");
+}
+
+fn emit_boundary_check(out: &mut Buf, src: str, attr: usize) {
+    let next: usize = find_lit(src, attr + 8, "#[export");
+    let n_eq: usize = find_lit(src, attr, "n == 8");
+    if n_eq < str_len(src) && n_eq < next {
+        emit_str(out, "  if (n != 8) return 2;");
+        emit_nl(out);
+    }
+}
+
+fn wrap(src: str, csrc: str) -> str {
+    if has_export(src) == false { return csrc; }
+    let mut out: Buf = buf_new();
+    emit_str(&mut out, csrc);
+    let mut at: usize = 0;
+    while at < str_len(src) {
+        let hit: usize = find_lit(src, at, "#[export");
+        if hit >= str_len(src) { at = str_len(src); }
+        else {
+            append_one(&mut out, csrc, src, hit);
+            at = hit + 8;
+        }
+    }
+    buf_str(&out)
+}
+

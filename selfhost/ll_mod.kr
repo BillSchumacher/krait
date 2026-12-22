@@ -6,6 +6,7 @@ mod ll;
 mod ll_ops;
 mod ll_emit;
 mod ll_stmt;
+mod grad;
 mod mono;
 mod util;
 use lex::Tokens;
@@ -190,8 +191,106 @@ fn lv_emit_fn(c: &mut Ll) {
     emit_nl(&mut c.out);
 }
 
+fn gather_mods(path: str, src: str) -> str {
+    let t: Tokens = lex::tokenize(src);
+    let n: usize = buf_len(&t.kinds);
+    let mut out: Buf = buf_new();
+    emit_str(&mut out, src);
+    let mut i: usize = 0;
+    while i + 2 < n {
+        if buf_byte(&t.kinds, i) == lex::kind_mod() && buf_byte(&t.kinds, i + 1) == lex::kind_ident() && buf_byte(&t.kinds, i + 2) == lex::kind_semi() {
+            let name_i: usize = i + 1;
+            let s: usize = read_u32(&t.starts, name_i);
+            let l: usize = read_u32(&t.lens, name_i);
+            let mut nb: Buf = buf_new();
+            let mut k: usize = 0;
+            while k < l {
+                buf_push(&mut nb, str_byte(src, s + k));
+                k = k + 1;
+            }
+            let child: str = util::sibling_path(path, buf_str(&nb));
+            if file_ok(child) == 1 {
+                emit_nl(&mut out);
+                emit_str(&mut out, read_file(child));
+            }
+        }
+        i = i + 1;
+    }
+    rewrite_paths(buf_str(&out), mod_names(src))
+}
+
+fn mod_names(src: str) -> Buf {
+    let t: Tokens = lex::tokenize(src);
+    let n: usize = buf_len(&t.kinds);
+    let mut names: Buf = buf_new();
+    let mut i: usize = 0;
+    while i + 1 < n {
+        if buf_byte(&t.kinds, i) == lex::kind_mod() && buf_byte(&t.kinds, i + 1) == lex::kind_ident() {
+            let s: usize = read_u32(&t.starts, i + 1);
+            let l: usize = read_u32(&t.lens, i + 1);
+            let mut k: usize = 0;
+            while k < l {
+                buf_push(&mut names, str_byte(src, s + k));
+                k = k + 1;
+            }
+            buf_push(&mut names, 0);
+        }
+        i = i + 1;
+    }
+    names
+}
+
+fn is_mod_name(names: &Buf, src: str, s: usize, l: usize) -> bool {
+    let n: usize = buf_len(names);
+    let mut i: usize = 0;
+    while i < n {
+        let mut k: usize = 0;
+        let mut eq: i32 = 1;
+        while i + k < n && buf_byte(names, i + k) != 0 {
+            if k >= l || buf_byte(names, i + k) != str_byte(src, s + k) { eq = 0; }
+            k = k + 1;
+        }
+        if eq == 1 && k == l { return true; }
+        i = i + k + 1;
+    }
+    false
+}
+
+fn rewrite_paths(src: str, names: Buf) -> str {
+    let t: Tokens = lex::tokenize(src);
+    let n: usize = buf_len(&t.kinds);
+    let mut out: Buf = buf_new();
+    let mut pos: usize = 0;
+    let mut i: usize = 0;
+    while i + 2 < n {
+        if buf_byte(&t.kinds, i) == lex::kind_ident() && buf_byte(&t.kinds, i + 1) == lex::kind_coloncolon() && buf_byte(&t.kinds, i + 2) == lex::kind_ident() {
+            let s: usize = read_u32(&t.starts, i);
+            let l: usize = read_u32(&t.lens, i);
+            if is_mod_name(&names, src, s, l) {
+                emit_slice_ll(&mut out, src, pos, s - pos);
+                pos = read_u32(&t.starts, i + 2);
+                i = i + 2;
+            } else {
+                i = i + 1;
+            }
+        } else {
+            i = i + 1;
+        }
+    }
+    emit_slice_ll(&mut out, src, pos, str_len(src) - pos);
+    buf_str(&out)
+}
+
+fn emit_slice_ll(out: &mut Buf, src: str, s: usize, l: usize) {
+    let mut k: usize = 0;
+    while k < l {
+        buf_push(out, str_byte(src, s + k));
+        k = k + 1;
+    }
+}
+
 fn emit_module(src: str, target: str, out_ll: str, proved: i32) -> i32 {
-    let msrc: str = mono::specialize(src);
+    let msrc: str = mono::specialize(grad::expand(src));
     let toks: Tokens = lex::tokenize(msrc);
     let mut c: Ll = ll_new(msrc, toks);
     c.proved = proved;
@@ -224,6 +323,20 @@ fn emit_module(src: str, target: str, out_ll: str, proved: i32) -> i32 {
         } else if ll_eat(&mut c, lex::kind_extern()) {
             if ll_peek(&c) == lex::kind_str() { ll_bump(&mut c); }
             skip_braced(&mut c);
+        } else if ll_eat(&mut c, lex::kind_mod()) || ll_eat(&mut c, lex::kind_use()) {
+            while ll_peek(&c) != lex::kind_semi() && ll_peek(&c) != lex::kind_lbrace() && ll_peek(&c) != lex::kind_eof() {
+                ll_bump(&mut c);
+            }
+            if ll_eat(&mut c, lex::kind_lbrace()) {
+                let mut d: i32 = 1;
+                while d > 0 && ll_peek(&c) != lex::kind_eof() {
+                    if ll_eat(&mut c, lex::kind_lbrace()) { d = d + 1; }
+                    else if ll_eat(&mut c, lex::kind_rbrace()) { d = d - 1; }
+                    else { ll_bump(&mut c); }
+                }
+            } else {
+                let _ = ll_eat(&mut c, lex::kind_semi());
+            }
         } else {
             return 1;
         }

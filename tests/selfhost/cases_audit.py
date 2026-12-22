@@ -120,13 +120,18 @@ def test_audit_nested_turbofish_and_implicit_generic(tmp: pathlib.Path) -> None:
 
     implicit = write_file(
         tmp / "implicit.kr",
-        "fn id<T>(x: T) -> T { x }\nfn main() -> i32 { id(7) }\n",
+        "fn id<T>(x: T) -> T { x }\nfn main() -> i32 { if id(7) == 7 { 0 } else { 1 } }\n",
+    )
+    build_and_run(tmp, "implicit", implicit, ["id__m_i32"], extra=["--unproved"])
+    missing = write_file(
+        tmp / "missing_ty.kr",
+        "fn make<T>() -> i32 { 0 }\nfn main() -> i32 { make() }\n",
     )
     assert_err_contains(
-        run_krait("check", implicit, "--unproved"),
+        run_krait("check", missing, "--unproved"),
         "K0201",
         "generic call needs explicit type arguments",
-        "implicit generic",
+        "uninferred generic",
     )
 
 

@@ -32,6 +32,7 @@ CASE_MODULES = [
     "cases_cli",
     "cases_restored",
     "cases_bounds",
+    "cases_deferred",
 ]
 
 

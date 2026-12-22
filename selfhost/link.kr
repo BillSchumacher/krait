@@ -108,11 +108,30 @@ fn link_c(c_path: str, bin_path: str, target: str, static_link: i32, runtime: st
     } else {
         if str_len(rt_c) != 0 { push_arg(&mut args, rt_c); }
         if str_len(rt_s) != 0 { push_arg(&mut args, rt_s); }
+        if str_len(rt_c) != 0 || str_len(rt_s) != 0 { push_arg(&mut args, "selfhost/rt_map.c"); }
     }
     push_arg(&mut args, "-lpthread");
     if apple_target(triple) == 0 {
         push_arg(&mut args, "-ldl");
     }
+    push_arg(&mut args, "-lm");
+    push_arg(&mut args, "-o");
+    push_arg(&mut args, bin_path);
+    exec("clang", &args)
+}
+
+fn link_shared(c_path: str, bin_path: str, target: str, rt_c: str, rt_s: str) -> i32 {
+    let mut args: Buf = buf_new();
+    let triple: str = canonical_target(target);
+    if str_len(target) != 0 {
+        push_arg(&mut args, "-target");
+        push_arg(&mut args, triple);
+    }
+    push_arg(&mut args, "-shared");
+    push_arg(&mut args, "-fPIC");
+    push_arg(&mut args, c_path);
+    if str_len(rt_c) != 0 { push_arg(&mut args, rt_c); }
+    if str_len(rt_s) != 0 { push_arg(&mut args, rt_s); }
     push_arg(&mut args, "-lm");
     push_arg(&mut args, "-o");
     push_arg(&mut args, bin_path);

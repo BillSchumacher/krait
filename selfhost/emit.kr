@@ -7,6 +7,7 @@ mod emit_ty;
 mod ex;
 mod lex;
 mod range;
+mod smt;
 mod tab;
 mod util;
 use emit_ty::emit_ty;
@@ -66,6 +67,7 @@ fn emit_fn(c: &mut Cc) {
     ex::emit_fn_cname(c, name);
     emit_str(&mut c.out, "(");
     expect(c, lex::kind_lparen());
+    c.param_a = c.i;
     let mut k: u8 = 0;
     let mut going: i32 = 1;
     while going == 1 && peek(c) != lex::kind_rparen() && peek(c) != lex::kind_eof() {
@@ -92,29 +94,89 @@ fn emit_fn(c: &mut Cc) {
     }
     if k == 0 && c.tab.cg_cnt == 0 { emit_str(&mut c.out, "void"); }
     expect(c, lex::kind_rparen());
+    c.param_b = c.i - 1;
     emit_str(&mut c.out, ") ");
     if eat(c, lex::kind_arrow()) { let _ = parse_type(c); }
-    let mut ens_nontrue: i32 = 0;
-    while peek(c) == lex::kind_requires() || peek(c) == lex::kind_ensures() {
-        if eat(c, lex::kind_requires()) { range::take_requires(c); }
-        else if eat(c, lex::kind_ensures()) {
-            let is_triv: i32 = check_ensures_true(c);
-            if is_triv == 0 {
-                if ens_nontrue >= 1 {
-                    diag::mark_now(c, "K0310", "repeated non-trivial ensures clause");
-                } else if c.proved == 1 {
-                    diag::mark_now(c, "K0320", "unproved ensures contract obligation");
-                }
-                ens_nontrue = ens_nontrue + 1;
-            }
-        }
-    }
+    let ens_nontrue: i32 = take_contracts(c);
     c.want_ret = 1;
+    let body_a: usize = c.i + 1;
     let _ = ex::emit_block(c);
+    let body_b: usize = if c.i > 0 { c.i - 1 } else { 0 };
+    finish_proofs(c, fid, ens_nontrue, body_a, body_b);
     c.want_ret = 0;
     borrow::finish_fn(c);
     c.tab.cg_cnt = 0;
     c.tab.tp_cnt = 0;
+}
+
+fn take_contracts(c: &mut Cc) -> i32 {
+    let mut ens_nontrue: i32 = 0;
+    c.req_a = 0;
+    c.req_b = 0;
+    c.ens_a = 0;
+    c.ens_b = 0;
+    while peek(c) == lex::kind_requires() || peek(c) == lex::kind_ensures() {
+        if eat(c, lex::kind_requires()) {
+            let ra: usize = c.i;
+            range::take_requires(c);
+            if c.req_b == 0 {
+                c.req_a = ra + 1;
+                if c.i > 0 { c.req_b = c.i - 1; }
+            }
+        } else if eat(c, lex::kind_ensures()) {
+            let ea: usize = c.i;
+            let is_triv: i32 = check_ensures_true(c);
+            if is_triv == 0 {
+                if ens_nontrue >= 1 {
+                    diag::mark_now(c, "K0310", "repeated non-trivial ensures clause");
+                }
+                ens_nontrue = ens_nontrue + 1;
+                c.ens_a = ea + 1;
+                if c.i > 0 { c.ens_b = c.i - 1; }
+            }
+        }
+    }
+    ens_nontrue
+}
+
+fn finish_proofs(c: &mut Cc, fid: usize, ens_nontrue: i32, body_a: usize, body_b: usize) {
+    if ens_nontrue == 1 && c.proved == 1 {
+        if smt::discharge(c, c.param_a, c.param_b, c.req_a, c.req_b, c.ens_a, c.ens_b, body_a, body_b) == false {
+            diag::mark_now(c, "K0320", "unproved ensures contract obligation");
+        }
+    }
+    if c.cur_total == 1 && body_has_while(c, body_a, body_b) == 1 {
+        diag::mark_now(c, "K0305", "#[total] function has no termination proof");
+    }
+    if fid < buf_len(&c.tab.fn_grad) && buf_byte(&c.tab.fn_grad, fid) == 1 {
+        check_grad(c, body_a, body_b);
+    }
+}
+
+fn body_has_while(c: &Cc, a: usize, b: usize) -> i32 {
+    let mut i: usize = a;
+    while i < b {
+        if buf_byte(&c.kinds, i) == lex::kind_while() { return 1; }
+        i = i + 1;
+    }
+    0
+}
+
+fn check_grad(c: &mut Cc, a: usize, b: usize) {
+    if c.ret.kind != 10 {
+        diag::mark_now(c, "K0330", "#[grad] requires an f32 return");
+        return;
+    }
+    let mut i: usize = a;
+    while i < b {
+        let k: u8 = buf_byte(&c.kinds, i);
+        if k == lex::kind_ident() || k == lex::kind_int() || k == lex::kind_float() || k == lex::kind_plus() || k == lex::kind_minus() || k == lex::kind_star() || k == lex::kind_lparen() || k == lex::kind_rparen() {
+            i = i + 1;
+        } else {
+            diag::mark_now(c, "K0331", "#[grad] body is not a differentiable expression");
+            return;
+        }
+    }
 }
 
 fn check_ensures_true(c: &mut Cc) -> i32 {

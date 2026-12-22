@@ -517,6 +517,9 @@ fn emit_ident_primary(c: &mut Cc) -> Ty {
         return builtin_ret(&c.tab, name);
     }
     let fid: usize = lookup_fn(&c.tab, name);
+    if c.cur_total == 1 && str_len(c.cur_name) > 0 && tab::name_eq_lit(&c.tab, name, c.cur_name) {
+        diag::mark_now(c, "K0305", "#[total] function cannot recurse");
+    }
     emit_fn_cname(c, name);
     if fid < buf_len(&c.tab.fn_arity) { return get_ty(&c.tab.fn_ret, fid); }
     let mut m: Buf = buf_new();

@@ -359,7 +359,7 @@ fn axioms_json(path: str, c: &Cc) -> str {
             if i < buf_len(&c.tab.fn_grad) && buf_byte(&c.tab.fn_grad, i) == 1 {
                 emitted = emitted + 1;
                 let more_gr: i32 = if emitted < count { 1 } else { 0 };
-                emit_axiom_obj(&mut b, c, pref_name("grad:", nm), "autodiff: gradient marker (lowering deferred)", i, 1, more_gr);
+                emit_axiom_obj(&mut b, c, pref_name("grad:", nm), "autodiff: reverse-mode scalar gradient", i, 1, more_gr);
             }
             i = i + 1;
         }

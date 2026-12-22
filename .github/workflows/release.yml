@@ -43,6 +43,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld gcc libc6-dev
+      - name: Install SMT solvers
+        run: ./scripts/install-solvers.sh
       - name: Bootstrap, test, and build release archives
         env:
           KRAIT_TARGET: ${{ matrix.target }}
