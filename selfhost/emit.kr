@@ -12,6 +12,7 @@ mod tab;
 mod util;
 use emit_ty::emit_ty;
 use emit_ty::emit_cname;
+use emit_ty::emit_scalar_c;
 use cx::Cc;
 use cx::peek;
 use cx::eat;
@@ -125,9 +126,10 @@ fn emit_async_thunk(c: &mut Cc, name: usize, fid: usize) {
     while k < arity {
         if k > 0 { emit_str(&mut c.out, ", "); }
         let pty: Ty = get_ty(&c.tab.fn_ptys, off + k);
-        if pty.kind == 3 { emit_str(&mut c.out, "(unsigned long)"); }
-        else if tab::async_ptr(pty.kind) { emit_str(&mut c.out, "(void*)"); }
-        else { emit_str(&mut c.out, "(int)"); }
+        emit_str(&mut c.out, "(");
+        if tab::async_ptr(pty.kind) { emit_str(&mut c.out, "void*"); }
+        else { emit_scalar_c(c, pty.kind); }
+        emit_str(&mut c.out, ")");
         emit_str(&mut c.out, "krait_future_arg(");
         emit_usize(&mut c.out, k);
         emit_str(&mut c.out, ")");

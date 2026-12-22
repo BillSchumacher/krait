@@ -17,6 +17,7 @@ use emit_ty::emit_ty;
 use emit_ty::emit_sname;
 use emit_ty::emit_cname;
 use emit_ty::emit_export_name;
+use emit_ty::emit_scalar_c;
 use cx::Cc;
 use cx::peek;
 use cx::bump;
@@ -387,7 +388,7 @@ fn emit_call_after(c: &mut Cc, callee: Ty) -> Ty {
 fn emit_async_future(c: &mut Cc, name: usize, fid: usize, argc: u8, args: str) -> Ty {
     let ret: Ty = get_ty(&c.tab.fn_ret, fid);
     if tab::async_ret_ok(ret) == false || argc > 4 || async_params_ok(c, fid, argc) == 0 {
-        diag::mark_now(c, "K0201", "async fn needs i32, bool, usize, str, or Buf parameters and an i32, bool, usize, str, or Buf result");
+        diag::mark_now(c, "K0201", "async fn needs integer, bool, str, or Buf parameters and an integer, bool, str, or Buf result");
         return ty_err();
     }
     c.out = buf_new();
@@ -430,8 +431,10 @@ fn wrap_block_on_result(c: &mut Cc, elem: u8) {
     if elem == 3 { return; }
     let call: str = buf_str(&c.out);
     c.out = buf_new();
-    if tab::async_ptr(elem) { emit_str(&mut c.out, "(void*)"); }
-    else { emit_str(&mut c.out, "(int)"); }
+    emit_str(&mut c.out, "(");
+    if tab::async_ptr(elem) { emit_str(&mut c.out, "void*"); }
+    else { emit_scalar_c(c, tab::elem_kind(elem)); }
+    emit_str(&mut c.out, ")");
     emit_str(&mut c.out, call);
 }
 fn async_params_ok(c: &Cc, fid: usize, argc: u8) -> i32 {
