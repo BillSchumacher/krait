@@ -183,6 +183,72 @@ def test_smt_forall_contracts(tmp: pathlib.Path) -> None:
         raise AssertionError(f"expected K0320 for a false forall, got: {rejected.stderr}")
 
 
+def test_smt_array_contracts(tmp: pathlib.Path) -> None:
+    first = write_file(
+        tmp / "arr_first.kr",
+        "fn first(xs: &[i32; 4]) -> i32\n"
+        "    ensures { result == xs[0] }\n"
+        "{ xs[0] }\n"
+        "fn main() -> i32 {\n"
+        "    let a: [i32; 4] = [7, 2, 3, 4];\n"
+        "    first(&a)\n"
+        "}\n",
+    )
+    assert_ok(run_krait("check", first), "array first")
+    assert_ok(run_krait("check", first, "--solver", "cvc5"), "array first cvc5")
+
+    kept = write_file(
+        tmp / "arr_kept.kr",
+        "fn kept(xs: &[i32; 4]) -> i32\n"
+        "    requires { xs[0] >= 0 }\n"
+        "    ensures { xs[0] >= 0 }\n"
+        "{ xs[0] }\n"
+        "fn main() -> i32 {\n"
+        "    let a: [i32; 4] = [7, 2, 3, 4];\n"
+        "    kept(&a)\n"
+        "}\n",
+    )
+    assert_ok(run_krait("check", kept), "array requires")
+
+    same = write_file(
+        tmp / "arr_forall.kr",
+        "fn same(xs: &[i32; 4]) -> i32\n"
+        "    ensures { forall i in 0..4 { xs[i] == xs[i] } }\n"
+        "{ 0 }\n"
+        "fn main() -> i32 {\n"
+        "    let a: [i32; 4] = [7, 2, 3, 4];\n"
+        "    same(&a)\n"
+        "}\n",
+    )
+    assert_ok(run_krait("check", same), "array forall")
+
+    shifted = write_file(
+        tmp / "arr_shift.kr",
+        "fn third(xs: &[i32; 4]) -> i32\n"
+        "    ensures { result == xs[1 + 1] }\n"
+        "{ xs[2] }\n"
+        "fn main() -> i32 {\n"
+        "    let a: [i32; 4] = [7, 2, 3, 4];\n"
+        "    third(&a)\n"
+        "}\n",
+    )
+    assert_ok(run_krait("check", shifted), "array index expr")
+
+    bad = write_file(
+        tmp / "arr_bad.kr",
+        "fn first(xs: &[i32; 4]) -> i32\n"
+        "    ensures { xs[0] == xs[1] }\n"
+        "{ xs[0] }\n"
+        "fn main() -> i32 {\n"
+        "    let a: [i32; 4] = [7, 2, 3, 4];\n"
+        "    first(&a)\n"
+        "}\n",
+    )
+    rejected = run_krait("check", bad)
+    if rejected.returncode == 0 or "K0320" not in rejected.stderr:
+        raise AssertionError(f"expected K0320 for unequal array elements, got: {rejected.stderr}")
+
+
 def test_fnattrs_total_rtchk_specialize_grad(tmp: pathlib.Path) -> None:
     # #[total] rejects host IO/exec with K0305.
     bad_total = write_file(

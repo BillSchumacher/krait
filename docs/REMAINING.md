@@ -10,7 +10,7 @@ Several items from the post-retirement list exist only in a reduced form. Those 
 
 1. **Counted-loop bounds.** Done. A proved `while` comparison restores the condition bound for the body, so `step = step + 1` inside `while step < 40` discharges, including `examples/tiny_transformer.kr`.
 2. **JSON diagnostics.** Done. `krait check --json` names the obligation, classifies bounds, overflow, division, and contract goals, and gives a counterexample for a constant index outside the array length. Assumptions are still empty.
-3. **SMT beyond integer contracts.** In progress: contract goals may use `*`, `/`, `%`, and a bounded `forall`. Linear goals stay in QF_LIA. Bit-vectors, arrays, floating-point goals, loop invariants, and a per-function proof cache are still open. `krait prove --deep` currently runs that same Tier 1 check.
+3. **SMT beyond integer contracts.** In progress: contract goals may use `*`, `/`, `%`, a bounded `forall`, and array indexing. Linear goals stay in QF_LIA. Bit-vectors, floating-point goals, loop invariants, and a per-function proof cache are still open. `krait prove --deep` currently runs that same Tier 1 check.
 4. **Tooling stubs.** `krait pkg` writes a fixed `krait.lock`. `krait lsp` returns one initialize response. The package manager and the language server with inline goal status are still planned.
 5. **Mapped files.** `map_open`, `map_len`, and `map_try_u8` read a mapping and return `-1` on a fault or an out-of-range index. `MappedSlice`, sealed mappings, `mlock`, `madvise`, and `O_DIRECT` are still open.
 6. **Async.** `async fn` compiles and runs as an ordinary function. Futures and pinning are still open.
@@ -21,4 +21,4 @@ Several items from the post-retirement list exist only in a reduced form. Those 
 
 ## Current slice
 
-Counted-loop bounds and JSON diagnostics are done. The current slice is SMT beyond integer contracts. Multiply, divide, and remainder are encoded. This increment encodes a bounded `forall`. Later slices stay listed here until they land.
+Counted-loop bounds and JSON diagnostics are done. The current slice is SMT beyond integer contracts. Multiply, divide, remainder, and a bounded `forall` are encoded. This increment encodes array indexing. Later slices stay listed here until they land.
