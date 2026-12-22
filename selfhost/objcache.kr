@@ -1,0 +1,151 @@
+// Per-function object cache. A function object is reused when the preamble,
+// the function text, the optimization level, and the target match a previous build.
+mod cx;
+mod link;
+mod smt_cache;
+mod util;
+use cx::Cc;
+use util::emit_str;
+use util::emit_usize;
+use util::read_u32;
+
+fn cache_root(c: &Cc) -> str {
+    if str_len(c.cache_dir) == 0 { return ".krait-cache"; }
+    c.cache_dir
+}
+
+fn obj_dir(c: &Cc) -> str {
+    let mut path: Buf = buf_new();
+    emit_str(&mut path, cache_root(c));
+    emit_str(&mut path, "/obj");
+    buf_str(&path)
+}
+
+fn push_arg(args: &mut Buf, s: str) {
+    let mut i: usize = 0;
+    while i < str_len(s) {
+        buf_push(args, str_byte(s, i));
+        i = i + 1;
+    }
+    buf_push(args, 0);
+}
+
+fn append_buf(dst: &mut Buf, src: &Buf, a: usize, b: usize) {
+    let mut i: usize = a;
+    while i < b {
+        buf_push(dst, buf_byte(src, i));
+        i = i + 1;
+    }
+}
+
+fn unit_path(cpath: str, i: usize, ext: str) -> str {
+    let mut path: Buf = buf_new();
+    emit_str(&mut path, cpath);
+    emit_str(&mut path, ".u");
+    emit_usize(&mut path, i);
+    emit_str(&mut path, ext);
+    buf_str(&path)
+}
+
+fn obj_path(c: &Cc, hex: str) -> str {
+    let mut path: Buf = buf_new();
+    emit_str(&mut path, obj_dir(c));
+    emit_str(&mut path, "/");
+    emit_str(&mut path, hex);
+    emit_str(&mut path, ".o");
+    buf_str(&path)
+}
+
+fn push_path(objs: &mut Buf, path: str) {
+    let mut i: usize = 0;
+    while i < str_len(path) {
+        buf_push(objs, str_byte(path, i));
+        i = i + 1;
+    }
+    buf_push(objs, 0);
+}
+
+fn drop_temp(path: str) {
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-f");
+    push_arg(&mut args, path);
+    let mut sha: Buf = buf_new();
+    emit_str(&mut sha, path);
+    emit_str(&mut sha, ".sha");
+    push_arg(&mut args, buf_str(&sha));
+    let _st: i32 = exec("rm", &args);
+}
+
+fn move_obj(src: str, dst: str) -> i32 {
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-f");
+    push_arg(&mut args, src);
+    push_arg(&mut args, dst);
+    exec("mv", &args)
+}
+
+fn write_unit(c: &Cc, path: str, a: usize, b: usize, level: i32, target: str) -> i32 {
+    let mut text: Buf = buf_new();
+    emit_str(&mut text, "/* krait-obj ");
+    emit_str(&mut text, link::opt_flag(level));
+    emit_str(&mut text, " ");
+    if str_len(target) == 0 {
+        emit_str(&mut text, "host");
+    } else {
+        emit_str(&mut text, link::canonical_target(target));
+    }
+    emit_str(&mut text, " */");
+    util::emit_nl(&mut text);
+    append_buf(&mut text, &c.pre, 0, buf_len(&c.pre));
+    append_buf(&mut text, &c.out, a, b);
+    write_file(path, buf_str(&text))
+}
+
+fn ensure_obj(c: &Cc, cpath: str, i: usize, a: usize, b: usize, target: str, level: i32) -> str {
+    let src: str = unit_path(cpath, i, ".c");
+    if write_unit(c, src, a, b, level, target) != 0 { return ""; }
+    let hex: str = smt_cache::hash_smt(src);
+    if str_len(hex) == 0 {
+        drop_temp(src);
+        return "";
+    }
+    let dst: str = obj_path(c, hex);
+    if file_ok(dst) == 0 {
+        let tmp: str = unit_path(cpath, i, ".o");
+        if link::compile_c(src, tmp, target, level) != 0 {
+            drop_temp(src);
+            return "";
+        }
+        if move_obj(tmp, dst) != 0 {
+            drop_temp(src);
+            return "";
+        }
+    }
+    drop_temp(src);
+    dst
+}
+
+fn build(c: &Cc, cpath: str, target: str, level: i32) -> Buf {
+    let mut objs: Buf = buf_new();
+    if smt_cache::ensure_dir(obj_dir(c)) != 0 { return objs; }
+    let n: usize = buf_len(&c.fn_off) / 4;
+    if buf_len(&c.fn_end) / 4 != n { return objs; }
+    let mut i: usize = 0;
+    while i < n {
+        let a: usize = read_u32(&c.fn_off, i);
+        let b: usize = read_u32(&c.fn_end, i);
+        if b < a || b > buf_len(&c.out) { return buf_new(); }
+        let path: str = ensure_obj(c, cpath, i, a, b, target, level);
+        if str_len(path) == 0 { return buf_new(); }
+        push_path(&mut objs, path);
+        i = i + 1;
+    }
+    let mut tail: usize = 0;
+    if n > 0 { tail = read_u32(&c.fn_end, n - 1); }
+    if tail < buf_len(&c.out) {
+        let path: str = ensure_obj(c, cpath, n, tail, buf_len(&c.out), target, level);
+        if str_len(path) == 0 { return buf_new(); }
+        push_path(&mut objs, path);
+    }
+    objs
+}

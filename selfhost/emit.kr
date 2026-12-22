@@ -28,12 +28,14 @@ use tab::lookup_fn;
 use tab::get_ty;
 use tab::add_local;
 use tab::clear_locals;
+use util::push_u32;
 use util::read_u32;
 use util::emit_str;
 use util::emit_nl;
 use util::emit_usize;
 
 fn emit_fn(c: &mut Cc) {
+    push_u32(&mut c.fn_off, buf_len(&c.out));
     range::clear_bounds(c);
     borrow::begin_fn(c);
     expect(c, lex::kind_fn());
@@ -118,6 +120,7 @@ fn emit_fn(c: &mut Cc) {
     emit_async_thunk(c, name, fid);
     c.tab.cg_cnt = 0;
     c.tab.tp_cnt = 0;
+    push_u32(&mut c.fn_end, buf_len(&c.out));
 }
 fn slice_param(c: &mut Cc, fid: usize, pty: Ty, k: u8) -> Ty {
     if tab::slice_ty(pty) == false { return pty; }
@@ -183,7 +186,7 @@ fn emit_async_thunk_args(c: &mut Cc, fid: usize) {
 fn emit_async_thunk(c: &mut Cc, name: usize, fid: usize) {
     if fid >= buf_len(&c.tab.fn_async) || buf_byte(&c.tab.fn_async, fid) == 0 { return; }
     emit_nl(&mut c.out);
-    emit_str(&mut c.out, "static unsigned long krait_async_thunk_");
+    emit_str(&mut c.out, "unsigned long krait_async_thunk_");
     ex::emit_fn_cname(c, name);
     emit_str(&mut c.out, "(void) { ");
     let ret: Ty = get_ty(&c.tab.fn_ret, fid);

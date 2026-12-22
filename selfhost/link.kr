@@ -97,6 +97,42 @@ fn opt_flag(level: i32) -> str {
     "-O1"
 }
 
+fn compile_c(c_path: str, obj_path: str, target: str, level: i32) -> i32 {
+    let mut args: Buf = buf_new();
+    let triple: str = canonical_target(target);
+    push_arg(&mut args, opt_flag(level));
+    if str_len(target) != 0 {
+        push_arg(&mut args, "-target");
+        push_arg(&mut args, triple);
+    }
+    push_arg(&mut args, "-c");
+    push_arg(&mut args, c_path);
+    push_arg(&mut args, "-o");
+    push_arg(&mut args, obj_path);
+    exec("clang", &args)
+}
+
+fn push_objs(args: &mut Buf, objs: &Buf) {
+    let n: usize = buf_len(objs);
+    let mut i: usize = 0;
+    let mut start: usize = 0;
+    while i < n {
+        if buf_byte(objs, i) == 0 {
+            if i > start {
+                let mut one: Buf = buf_new();
+                let mut k: usize = start;
+                while k < i {
+                    buf_push(&mut one, buf_byte(objs, k));
+                    k = k + 1;
+                }
+                push_arg(args, buf_str(&one));
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+}
+
 fn link_c(c_path: str, bin_path: str, target: str, static_link: i32, runtime: str, rt_c: str, rt_s: str, level: i32) -> i32 {
     let mut args: Buf = buf_new();
     let triple: str = canonical_target(target);
@@ -110,6 +146,37 @@ fn link_c(c_path: str, bin_path: str, target: str, static_link: i32, runtime: st
         push_arg(&mut args, "-fuse-ld=lld");
     }
     push_arg(&mut args, c_path);
+    if str_len(runtime) != 0 {
+        push_arg(&mut args, runtime);
+    } else {
+        if str_len(rt_c) != 0 { push_arg(&mut args, rt_c); }
+        if str_len(rt_s) != 0 { push_arg(&mut args, rt_s); }
+        if str_len(rt_c) != 0 || str_len(rt_s) != 0 { push_arg(&mut args, "selfhost/rt_map.c"); }
+        if str_len(rt_c) != 0 || str_len(rt_s) != 0 { push_arg(&mut args, "selfhost/rt_async.c"); }
+    }
+    push_arg(&mut args, "-lpthread");
+    if apple_target(triple) == 0 {
+        push_arg(&mut args, "-ldl");
+    }
+    push_arg(&mut args, "-lm");
+    push_arg(&mut args, "-o");
+    push_arg(&mut args, bin_path);
+    exec("clang", &args)
+}
+
+fn link_objs(objs: &Buf, bin_path: str, target: str, static_link: i32, runtime: str, rt_c: str, rt_s: str, level: i32) -> i32 {
+    let mut args: Buf = buf_new();
+    let triple: str = canonical_target(target);
+    push_arg(&mut args, opt_flag(level));
+    if str_len(target) != 0 {
+        push_arg(&mut args, "-target");
+        push_arg(&mut args, triple);
+    }
+    if static_link != 0 && apple_target(triple) == 0 {
+        push_arg(&mut args, "-static");
+        push_arg(&mut args, "-fuse-ld=lld");
+    }
+    push_objs(&mut args, objs);
     if str_len(runtime) != 0 {
         push_arg(&mut args, runtime);
     } else {
