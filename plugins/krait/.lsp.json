@@ -1,0 +1,10 @@
+{
+  "krait": {
+    "command": "krait",
+    "args": ["lsp"],
+    "extensionToLanguage": {
+      ".kr": "krait"
+    },
+    "startupTimeout": 15000
+  }
+}

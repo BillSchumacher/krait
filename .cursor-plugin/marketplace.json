@@ -1,0 +1,16 @@
+{
+  "name": "krait",
+  "owner": { "name": "Krait" },
+  "metadata": {
+    "description": "Krait language support for Grok Build."
+  },
+  "plugins": [
+    {
+      "name": "krait",
+      "source": "plugins/krait",
+      "description": "Krait language server, diagnostics, and the proof-repair skill.",
+      "category": "development",
+      "keywords": ["krait", "lsp", "diagnostics", "proofs"]
+    }
+  ]
+}
