@@ -118,3 +118,19 @@ fn link_c(c_path: str, bin_path: str, target: str, static_link: i32, runtime: st
     push_arg(&mut args, bin_path);
     exec("clang", &args)
 }
+
+fn emit_llvm(c_path: str, ll_path: str, target: str) -> i32 {
+    let mut args: Buf = buf_new();
+    let triple: str = canonical_target(target);
+    if str_len(target) != 0 {
+        push_arg(&mut args, "-target");
+        push_arg(&mut args, triple);
+    }
+    push_arg(&mut args, "-S");
+    push_arg(&mut args, "-emit-llvm");
+    push_arg(&mut args, "-Wno-everything");
+    push_arg(&mut args, c_path);
+    push_arg(&mut args, "-o");
+    push_arg(&mut args, ll_path);
+    exec("clang", &args)
+}
