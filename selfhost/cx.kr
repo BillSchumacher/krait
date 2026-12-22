@@ -95,6 +95,11 @@ struct Cc {
     lin_used: Buf,
     in_fmode: u8,
     in_cb: u8,
+    in_total: u8,
+    in_rtchk: u8,
+    in_spec: u8,
+    in_grad: u8,
+    cur_total: u8,
 }
 
 fn peek(c: &Cc) -> u8 {
@@ -789,5 +794,10 @@ fn cc_new() -> Cc {
         lin_used: buf_new(),
         in_fmode: 0,
         in_cb: 0,
+        in_total: 0,
+        in_rtchk: 0,
+        in_spec: 0,
+        in_grad: 0,
+        cur_total: 0,
     }
 }

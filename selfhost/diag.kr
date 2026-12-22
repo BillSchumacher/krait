@@ -296,6 +296,15 @@ fn axioms_json(path: str, c: &Cc) -> str {
         if i < buf_len(&c.tab.fn_cb) && buf_byte(&c.tab.fn_cb, i) == 1 {
             count = count + 1;
         }
+        if i < buf_len(&c.tab.fn_rtchk) && buf_byte(&c.tab.fn_rtchk, i) == 1 {
+            count = count + 1;
+        }
+        if i < buf_len(&c.tab.fn_spec) && buf_byte(&c.tab.fn_spec, i) == 1 {
+            count = count + 1;
+        }
+        if i < buf_len(&c.tab.fn_grad) && buf_byte(&c.tab.fn_grad, i) == 1 {
+            count = count + 1;
+        }
         i = i + 1;
     }
     let mut b: Buf = buf_new();
@@ -336,6 +345,21 @@ fn axioms_json(path: str, c: &Cc) -> str {
                 emitted = emitted + 1;
                 let more_cb: i32 = if emitted < count { 1 } else { 0 };
                 emit_axiom_obj(&mut b, c, pref_name("callback:", nm), "checked trampoline", i, 1, more_cb);
+            }
+            if i < buf_len(&c.tab.fn_rtchk) && buf_byte(&c.tab.fn_rtchk, i) == 1 {
+                emitted = emitted + 1;
+                let more_rc: i32 = if emitted < count { 1 } else { 0 };
+                emit_axiom_obj(&mut b, c, pref_name("runtime_check:", nm), "runtime check: shape/bounds check retained", i, 1, more_rc);
+            }
+            if i < buf_len(&c.tab.fn_spec) && buf_byte(&c.tab.fn_spec, i) == 1 {
+                emitted = emitted + 1;
+                let more_sp: i32 = if emitted < count { 1 } else { 0 };
+                emit_axiom_obj(&mut b, c, pref_name("specialize:", nm), "optimization: selective monomorphization hint", i, 1, more_sp);
+            }
+            if i < buf_len(&c.tab.fn_grad) && buf_byte(&c.tab.fn_grad, i) == 1 {
+                emitted = emitted + 1;
+                let more_gr: i32 = if emitted < count { 1 } else { 0 };
+                emit_axiom_obj(&mut b, c, pref_name("grad:", nm), "autodiff: gradient marker (lowering deferred)", i, 1, more_gr);
             }
             i = i + 1;
         }

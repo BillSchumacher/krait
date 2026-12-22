@@ -666,6 +666,36 @@ def test_contract_and_link_diagnostics(tmp: pathlib.Path) -> None:
         raise AssertionError(f"expected K0901 in stderr, got: {proc_link.stderr!r}")
 
 
+def test_fnattrs_total_rtchk_specialize_grad(tmp: pathlib.Path) -> None:
+    # #[total] rejects host IO/exec with K0305.
+    bad_total = write_file(
+        tmp / "bad_total.kr",
+        "#[total]\nfn impure() -> i32 { print_i32(1); 0 }\n",
+    )
+    proc = run_krait("check", bad_total, "--unproved", "--json")
+    if proc.returncode == 0:
+        raise AssertionError("expected K0305 on #[total] calling print_i32")
+    diags = json.loads(proc.stdout)
+    if not any(d.get("code") == "K0305" for d in diags):
+        raise AssertionError(f"expected K0305, got: {diags}")
+
+    # #[runtime_check], #[specialize], and #[grad] are recorded in the axioms manifest.
+    attrs_src = write_file(
+        tmp / "attrs.kr",
+        "#[total]\nfn pure_add(a: i32, b: i32) -> i32 { a + b }\n"
+        "#[runtime_check]\nfn checked_fn(x: i32) -> i32 { x }\n"
+        "#[specialize]\nfn hot_fn(x: i32) -> i32 { x }\n"
+        "#[grad]\nfn loss_fn(x: f32) -> f32 { x }\n"
+        "fn main() -> i32 { pure_add(checked_fn(1), hot_fn(2)) }\n",
+    )
+    proc_ax = run_krait("axioms", attrs_src)
+    assert_ok(proc_ax, "fnattrs axioms")
+    ax_text = proc_ax.stdout
+    for needle in ["runtime_check:checked_fn", "specialize:hot_fn", "grad:loss_fn"]:
+        if needle not in ax_text:
+            raise AssertionError(f"missing {needle!r} in axioms manifest:\n{ax_text}")
+
+
 TESTS = [
     (name, fn)
     for name, fn in list(globals().items())
