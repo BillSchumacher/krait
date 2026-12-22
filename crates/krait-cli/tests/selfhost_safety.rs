@@ -7,9 +7,6 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn host() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_krait"))
-}
 
 fn capture(bin: &Path, args: &[&str]) -> std::process::Output {
     Command::new(bin)
@@ -20,24 +17,7 @@ fn capture(bin: &Path, args: &[&str]) -> std::process::Output {
 }
 
 fn build_driver() -> PathBuf {
-    let out = PathBuf::from("/tmp/krait-selfhost-safety");
-    let built = capture(
-        &host(),
-        &[
-            "build",
-            "selfhost/krait.kr",
-            "--unproved",
-            "-o",
-            out.to_str().unwrap(),
-        ],
-    );
-    assert!(
-        built.status.success(),
-        "stdout={} stderr={}",
-        String::from_utf8_lossy(&built.stdout),
-        String::from_utf8_lossy(&built.stderr)
-    );
-    out
+    common::selfhost_driver()
 }
 
 fn read_c(path: &str) -> String {

@@ -1,3 +1,5 @@
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -5,31 +7,9 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn host() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_krait"))
-}
 
 fn build_driver() -> PathBuf {
-    let out = PathBuf::from("/tmp/krait-selfhost-gpu-kernel-cc");
-    let built = Command::new(host())
-        .current_dir(repo_root())
-        .args([
-            "build",
-            "selfhost/krait.kr",
-            "--unproved",
-            "--static",
-            "-o",
-            out.to_str().unwrap(),
-        ])
-        .output()
-        .expect("build selfhost compiler");
-    assert!(
-        built.status.success(),
-        "stdout={} stderr={}",
-        String::from_utf8_lossy(&built.stdout),
-        String::from_utf8_lossy(&built.stderr)
-    );
-    out
+    common::selfhost_driver()
 }
 
 fn krait(driver: &Path, args: &[&str]) -> std::process::Output {
