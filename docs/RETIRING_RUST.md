@@ -62,7 +62,7 @@ KRAIT_BIN=./krait ./scripts/selfcompile.sh
 
 `./scripts/verify-selfhost-bootstrap.sh` does the same after it finds or builds `krait`. `scripts/selfcompile.sh` passes `build`, `--static`, `--emit-c`, and `-o` to the self-hosted driver. The script does not invoke the linker itself, and it does not pass `--runtime`.
 
-CI's `selfhost` matrix (`linux-amd64`, `linux-arm64`, `darwin-arm64`) does not install Rust. `scripts/ci-bootstrap.sh` downloads `krait-selfhost-0.1.5-<target>.tar.gz` from the `v0.1.5` release, checks it against that release's `SHA256SUMS`, runs bootstrap verification, runs the standalone test suite (`scripts/test-selfhost.sh` / `tests/selfhost/run.py`) against the bootstrapped compiler, and runs `scripts/release.sh`.
+CI's `selfhost` matrix (`linux-amd64`, `linux-arm64`, `darwin-arm64`) does not install Rust. `scripts/ci-bootstrap.sh` downloads `krait-selfhost-0.1.6-<target>.tar.gz` from the `v0.1.6` release, checks it against that release's `SHA256SUMS`, runs bootstrap verification, runs the standalone test suite (`scripts/test-selfhost.sh` / `tests/selfhost/run.py`) against the bootstrapped compiler, and runs `scripts/release.sh`.
 
 Override the pin with `KRAIT_BOOTSTRAP_TAG` when a newer release should become the bootstrap compiler.
 
