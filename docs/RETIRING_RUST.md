@@ -1,8 +1,8 @@
-# Retiring the Rust bootstrap
+# Self-host bootstrap
 
 Krait is licensed under MITNC-1.0 (`LicenseRef-MITNC-1.0`). The license is **source-available (not OSI-approved open source)**.
 
-This document describes the Go-style static release model, the bootstrap chain, and the parity checklist that must pass before `crates/` (the Rust host compiler) can be deleted.
+This document describes the Go-style static release model, the bootstrap chain, and the parity checklist that retired the Rust host. `crates/` is gone. Each build starts from the previous release's static `krait` binary.
 
 ## Go-style static cross-compilation
 
@@ -37,7 +37,7 @@ $ readelf -d ./krait-app
 
 The self-hosted compiler accepts `krait release --out dist --target linux-amd64 --selfhost`. It rebuilds `selfhost/krait.kr`, packs `krait-<version>-<target>.tar.gz` and, with `--selfhost`, `krait-selfhost-<version>-<target>.tar.gz`, and writes `SHA256SUMS` with `sha256sum` or `shasum`. Those archives contain the compiler, `LICENSE`, and `README.md`. The runtime is already linked into the binary, so this path does not ship `libkrait_runtime.a` and does not invoke `crates/`.
 
-`KRAIT_SELFHOST_RELEASE=1 KRAIT_BIN=./krait ./scripts/release.sh` uses that path. The Rust host `krait release` still packs `libkrait_runtime.a` for LLVM builds.
+`KRAIT_SELFHOST_RELEASE=1 KRAIT_BIN=./krait ./scripts/release.sh` uses that path.
 
 `<target>` is the Go-style name (`linux-amd64`, `linux-arm64`, `darwin-arm64`).
 
@@ -47,14 +47,14 @@ Push a tag that matches the workspace version, for example `v0.1.0`, to run `.gi
 
 ## Bootstrap chain
 
-1. **Stage 0.** The Rust host `krait` compiles `selfhost/krait.kr` to the `stage0` binary.
+1. **Stage 0.** The previous release `krait` compiles `selfhost/krait.kr` to the `stage0` binary.
 2. **Stage 1.** `stage0` compiles `selfhost/krait.kr` to C and links that C into `stage1`.
 3. **Stage 2.** `stage1` compiles and links `selfhost/krait.kr` into `stage2`.
 4. **Stage 3.** `stage2` compiles and links `selfhost/krait.kr` into `stage3`.
-5. **Fixed point.** `stage2` and `stage3` must emit identical C for `selfhost/krait.kr`.
+5. **Fixed point.** `stage2` and `stage3` must emit identical C for `selfhost/krait.kr`. Darwin uses the same stage2/stage3 compare.
 6. **Smoke.** `stage3` compiles, links, and runs `examples/add.kr`, and rejects `examples/type_error.kr`.
 
-Run the chain with a `krait` binary and its runtime, without building the compiler through cargo:
+Run the chain with a `krait` binary:
 
 ```bash
 KRAIT_BIN=./krait ./scripts/selfcompile.sh
@@ -104,11 +104,11 @@ krait release [--out DIR] [--target T] [--selfhost]
 - `exec(path, args)` is the runtime call that runs `clang`. `args` is a `Buf` of NUL-separated arguments.
 - The positional form `<in.kr> <out.c>` still writes C, so earlier invocations keep working.
 
-Until the checklist below is complete, every release is still produced by the Rust host. After parity, the previous release's static `krait` binary becomes the only bootstrap compiler, and `crates/` can be removed.
+Every release is produced by the self-hosted compiler, bootstrapped from the previous release's static `krait` binary.
 
-## Parity checklist before deleting `crates/`
+## Parity checklist
 
-The self-hosted compiler in `selfhost/krait.kr` must match the Rust host on all of the following:
+The self-hosted compiler in `selfhost/krait.kr` covers the following:
 
 - [x] Lex, parse, module load, type check, and C/LLVM emission for the documented language surface (C backend complete; direct LLVM IR emission deferred post-retirement — see below)
 - [x] `examples/add.kr` compiles and returns 0
@@ -123,7 +123,7 @@ The self-hosted compiler in `selfhost/krait.kr` must match the Rust host on all 
 - [x] Release archives and `SHA256SUMS` can be produced without invoking `crates/`
 - [x] CI runs `scripts/verify-selfhost-bootstrap.sh` and `scripts/release.sh` using only the previous static `krait` binary
 
-When every box is checked, delete `crates/`, keep `selfhost/`, and build future releases from the prior static `krait` binary.
+`crates/` has been removed. Future releases build from the prior static `krait` binary.
 
 ## Deferred post-retirement
 

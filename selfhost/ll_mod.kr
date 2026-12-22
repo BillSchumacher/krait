@@ -1,0 +1,235 @@
+// LLVM IR module emission.
+
+mod lex;
+mod link;
+mod ll;
+mod ll_ops;
+mod ll_emit;
+mod ll_stmt;
+mod mono;
+mod util;
+use lex::Tokens;
+use util::emit_byte;
+use util::emit_nl;
+use util::emit_str;
+use util::emit_usize;
+use util::push_u32;
+use util::read_u32;
+use ll::ll_new;
+use ll::ll_peek;
+use ll::ll_bump;
+use ll::must_advance;
+use ll::ll_eat;
+use ll::ll_expect;
+use ll::skip_generics;
+use ll::ll_tok_start;
+use ll::ll_tok_len;
+use ll::tok_text;
+use ll::ll_intern;
+use ll::emit_name;
+use ll::name_is;
+use ll::fresh_tmp;
+use ll::fresh_lbl;
+use ll::ty_is_struct;
+use ll::ty_is_arr;
+use ll::ty_is_ptr;
+use ll::ty_is_vec;
+use ll::ty_is_opaque_ptr;
+use ll::ty_pointee;
+use ll::ty_ptr_of;
+use ll::intern_arr;
+use ll::intern_vec;
+use ll::skip_angle_args;
+use ll::ll_lookup_struct;
+use ll::lookup_field;
+use ll::ty_fmt;
+use ll::llvm_ty;
+use ll::is_float;
+use ll::is_unsigned;
+use ll::parse_uint;
+use ll::parse_ty;
+use ll::ty_bits;
+use ll::usize_to_str;
+use ll::is_enum;
+use ll::lookup_variant;
+use ll::lookup_var;
+use ll::bind_var;
+use ll::lookup_fn_ret;
+use ll::skip_braced;
+use ll::skip_attrs;
+use ll::skip_contracts;
+use ll::skip_fn_sig;
+use ll::lv_scan_enum;
+use ll::lv_scan_struct;
+use ll::lv_scan_extern;
+use ll::scan_sigs;
+use ll::Ll;
+use ll::Val;
+use ll_ops::lv_emit_store;
+use ll_ops::emit_store_ptr;
+use ll_ops::emit_label;
+use ll_ops::emit_br;
+use ll_ops::emit_cond_br;
+use ll_ops::emit_ret;
+use ll_ops::emit_panic_helpers;
+use ll_ops::checked_int;
+use ll_ops::overflow_intrin;
+use ll_ops::emit_checked_arith;
+use ll_ops::emit_checked_div;
+use ll_ops::emit_bounds_check;
+use ll_ops::emit_bin_op;
+use ll_ops::lv_emit_cmp;
+use ll_ops::emit_gep_struct;
+use ll_ops::emit_gep_arr;
+use ll_ops::spill_tmp;
+use ll_ops::emit_load_ptr;
+use ll_emit::emit_arr_lit;
+use ll_emit::lv_emit_struct_lit;
+use ll_emit::lv_emit_primary;
+use ll_emit::cast_opcode;
+use ll_emit::lv_emit_postfix;
+use ll_emit::lv_emit_unary;
+use ll_emit::lv_emit_cast;
+use ll_emit::lv_emit_mul;
+use ll_emit::lv_emit_add;
+use ll_emit::emit_rel;
+use ll_emit::lv_emit_and;
+use ll_emit::lv_emit_expr;
+use ll_emit::emit_if_expr;
+use ll_emit::emit_while;
+use ll_emit::lv_emit_for;
+use ll_emit::emit_match_expr;
+use ll_stmt::emit_stmt_or_tail;
+use ll_stmt::emit_block_val;
+
+
+fn lv_emit_fn(c: &mut Ll) {
+    let nidx: usize = c.i;
+    ll_expect(c, lex::kind_ident());
+    let fname: usize = ll_intern(c, nidx);
+    skip_generics(c);
+    ll_expect(c, lex::kind_lparen());
+    c.vname = buf_new();
+    c.vty = buf_new();
+    c.vslot = buf_new();
+    c.allocas = buf_new();
+    c.body = buf_new();
+    c.tmp = 0;
+    c.lbl = 0;
+    c.slot = 0;
+    c.term = 0;
+
+    let mut params: Buf = buf_new();
+    let mut pnames: Buf = buf_new();
+    let mut ptys: Buf = buf_new();
+    let mut pc: usize = 0;
+    while ll_peek(c) != lex::kind_rparen() && ll_peek(c) != lex::kind_eof() {
+        let before: usize = c.i;
+        let _ = ll_eat(c, lex::kind_mut());
+        let pidx: usize = c.i;
+        ll_expect(c, lex::kind_ident());
+        let pname: usize = ll_intern(c, pidx);
+        ll_expect(c, lex::kind_colon());
+        let pty: u8 = parse_ty(c);
+        if pc > 0 { emit_str(&mut params, ", "); }
+        emit_str(&mut params, ty_fmt(c, pty));
+        emit_str(&mut params, " %p");
+        emit_usize(&mut params, pc);
+        push_u32(&mut pnames, pname);
+        buf_push(&mut ptys, pty);
+        pc = pc + 1;
+        let _comma: bool = ll_eat(c, lex::kind_comma());
+        if c.i == before { ll_bump(c); }
+        if c.err != 0 { return; }
+    }
+    ll_expect(c, lex::kind_rparen());
+    let mut ret: u8 = 7;
+    if ll_eat(c, lex::kind_arrow()) {
+        ret = parse_ty(c);
+    }
+    c.cur_ret = ret;
+    skip_contracts(c);
+
+    let mut k: usize = 0;
+    while k < pc {
+        let pname: usize = read_u32(&pnames, k);
+        let pty: u8 = buf_byte(&ptys, k);
+        let slot: usize = bind_var(c, pname, pty);
+        let mut pb: Buf = buf_new();
+        emit_str(&mut pb, "%p");
+        emit_usize(&mut pb, k);
+        lv_emit_store(c, pty, buf_str(&pb), slot);
+        k = k + 1;
+    }
+
+    let tail: Val = emit_block_val(c);
+    if c.term == 0 {
+        if ret == 7 || ret == 28 {
+            emit_ret(c, ret, "");
+        } else if str_len(tail.name) > 0 {
+            emit_ret(c, ret, tail.name);
+        } else {
+            emit_ret(c, ret, "0");
+        }
+    }
+
+    emit_str(&mut c.out, "define ");
+    emit_str(&mut c.out, ty_fmt(c, ret));
+    emit_str(&mut c.out, " @");
+    emit_name(&mut c.out, c, fname);
+    emit_str(&mut c.out, "(");
+    emit_str(&mut c.out, buf_str(&params));
+    emit_str(&mut c.out, ") {");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "entry:");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, buf_str(&c.allocas));
+    emit_str(&mut c.out, buf_str(&c.body));
+    emit_str(&mut c.out, "}");
+    emit_nl(&mut c.out);
+    emit_nl(&mut c.out);
+}
+
+fn emit_module(src: str, target: str, out_ll: str, proved: i32) -> i32 {
+    let msrc: str = mono::specialize(src);
+    let toks: Tokens = lex::tokenize(msrc);
+    let mut c: Ll = ll_new(msrc, toks);
+    c.proved = proved;
+    let triple: str = if str_len(target) == 0 { "x86_64-unknown-linux-gnu" } else { link::canonical_target(target) };
+    emit_str(&mut c.out, "; Generated directly by krait --emit-llvm-direct");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "target triple = ");
+    emit_byte(&mut c.out, 34);
+    emit_str(&mut c.out, triple);
+    emit_byte(&mut c.out, 34);
+    emit_nl(&mut c.out);
+    emit_nl(&mut c.out);
+    if proved == 0 { emit_panic_helpers(&mut c); }
+    scan_sigs(&mut c);
+    while ll_peek(&c) != lex::kind_eof() {
+        let before: usize = c.i;
+        skip_attrs(&mut c);
+        let _pb: bool = ll_eat(&mut c, lex::kind_pub());
+        if ll_eat(&mut c, lex::kind_fn()) {
+            lv_emit_fn(&mut c);
+            if c.err != 0 { return 1; }
+        } else if ll_eat(&mut c, lex::kind_enum()) {
+            let _ei: usize = c.i;
+            ll_expect(&mut c, lex::kind_ident());
+            skip_braced(&mut c);
+        } else if ll_eat(&mut c, lex::kind_struct()) {
+            let _si: usize = c.i;
+            ll_expect(&mut c, lex::kind_ident());
+            skip_braced(&mut c);
+        } else if ll_eat(&mut c, lex::kind_extern()) {
+            if ll_peek(&c) == lex::kind_str() { ll_bump(&mut c); }
+            skip_braced(&mut c);
+        } else {
+            return 1;
+        }
+        if c.i == before { return 1; }
+        if c.err != 0 { return 1; }
+    }
+    if write_file(out_ll, buf_str(&c.out)) != 0 { return 1; }
+    0
+}

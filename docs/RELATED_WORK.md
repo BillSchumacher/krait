@@ -31,7 +31,7 @@ Rattle's README and `RELATED_WORK.md` credit the following work. Krait keeps the
 | IEEE 754-2019, *IEEE Standard for Floating-Point Arithmetic* | Float formats, rounding, NaN, and subnormals | `logic/semantics` |
 | Intel 64 and IA-32 manuals, and the AMD64 manuals, which Rattle cites for instruction semantics | x86-64 instruction and MXCSR background. Krait's `#[float_mode]` uses MXCSR rounding, FTZ, and DAZ | README acknowledgments, processor modeling |
 | LLVM, cited by Rattle for expansion thresholds and float conversion sequences | Krait uses LLVM as the production backend; see the omitted-research section for the LLVM paper itself | `compiler/backend/codegen/optimizing`; `compiler/backend/codegen/baseline` |
-| FIPS 180-4, *Secure Hash Standard* | SHA-256. The Rust host writes `SHA256SUMS` for release archives with the `sha2` crate. The self-hosted `krait release` command writes the same `SHA256SUMS` format with `sha256sum` or `shasum`, without invoking `crates/` | `logic/semantics`; `compiler/interpreter` |
+| FIPS 180-4, *Secure Hash Standard* | SHA-256. The self-hosted `krait release` command writes `SHA256SUMS` with `sha256sum` or `shasum` | `logic/semantics`; `compiler/interpreter` |
 | AnTT, Cartesian cubical type theory, Angiuli, Brunerie, Coquand, Favonia, Harper, and Licata, MSCS 2021, with sources in `antt/docs/sources.md` | Cited as Rattle's proof engine. Krait does not reuse AnTT; Tier 1 is SMT | README acknowledgments; `antt/docs/sources.md` |
 
 Rattle's `RELATED_WORK.md` also lists papers for its verified zlib, ray tracer, allocator, and AnTT kernel. Those artifacts are not part of Krait, so this note does not copy that full bibliography. The Rattle file remains the authoritative list for Rattle itself.

@@ -284,34 +284,15 @@ fn emit_cg_arg(c: &mut Cc, at: Ty, piece: str) {
 
 fn emit_val(c: &mut Cc, t: Ty, piece: str) {
     if by_val(t) && str_len(piece) > 0 && str_byte(piece, 0) == 123 {
+        // Keep the whole literal. Unproved index checks contain `;`, so a
+        // split on the first semicolon would close the compound literal early.
         emit_str(&mut c.out, "(");
         emit_ty(c, t);
-        emit_str(&mut c.out, "){");
-        emit_lit(c, piece);
-        emit_str(&mut c.out, "}");
-        emit_rest(c, piece);
+        emit_str(&mut c.out, ")");
+        emit_str(&mut c.out, piece);
         return;
     }
     emit_str(&mut c.out, piece);
-}
-
-fn emit_lit(c: &mut Cc, piece: str) {
-    let mut i: usize = 0;
-    while i < str_len(piece) && str_byte(piece, i) != 59 && str_byte(piece, i) != 10 {
-        emit_byte(&mut c.out, str_byte(piece, i));
-        i = i + 1;
-    }
-}
-
-fn emit_rest(c: &mut Cc, piece: str) {
-    let mut i: usize = 0;
-    while i < str_len(piece) && str_byte(piece, i) != 59 && str_byte(piece, i) != 10 {
-        i = i + 1;
-    }
-    while i < str_len(piece) {
-        emit_byte(&mut c.out, str_byte(piece, i));
-        i = i + 1;
-    }
 }
 
 fn emit_dot_e(c: &mut Cc, t: Ty) {

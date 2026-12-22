@@ -73,7 +73,12 @@ fn is_linear(t: Ty) -> bool {
 }
 
 fn is_noncopy(tab: &Tab, t: Ty, depth: i32) -> bool {
-    if t.is_ref != 0 || t.kind != 8 || depth >= 4 { return false; }
+    if t.is_ref != 0 || depth >= 4 { return false; }
+    if t.kind == 9 {
+        let inner: Ty = arr_inner(tab, t);
+        return is_linear(inner) || is_noncopy(tab, inner, depth + 1);
+    }
+    if t.kind != 8 { return false; }
     let sid: usize = t.sid as usize;
     if sid >= buf_len(&tab.st_fcnt) { return false; }
     let off: usize = read_u32(&tab.st_foff, sid);

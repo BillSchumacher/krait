@@ -96,7 +96,9 @@ fn mark_lin_used(c: &mut Cc, name: usize) {
         emit_moved_diag(c, "K0401", "use of moved value `", name, "`");
         return;
     }
-    if st != 3 {
+    if st == 3 {
+        set_lin_state(c, name, 5);
+    } else if st != 5 {
         set_lin_state(c, name, 1);
     }
 }
@@ -114,7 +116,7 @@ fn consume_lin(c: &mut Cc, name: usize) {
         emit_moved_diag(c, "K0401", "use of moved value `", name, "`");
         return;
     }
-    if st == 3 {
+    if st == 3 || st == 5 {
         set_lin_state(c, name, 4);
     } else {
         set_lin_state(c, name, 2);
@@ -126,7 +128,7 @@ fn reset_lin(c: &mut Cc, name: usize) {
     if st < 0 {
         return;
     }
-    if st == 3 || st == 4 {
+    if st == 3 || st == 4 || st == 5 {
         set_lin_state(c, name, 3);
     } else {
         set_lin_state(c, name, 1);
@@ -144,6 +146,10 @@ fn clone_lin(src: &Buf) -> Buf {
     out
 }
 
+fn moved_state(v: u8) -> bool {
+    v == 2 || v == 4
+}
+
 fn merge_lin(c: &mut Cc, a: &Buf, b: &Buf) {
     let na: usize = buf_len(a);
     let nb: usize = buf_len(b);
@@ -153,6 +159,14 @@ fn merge_lin(c: &mut Cc, a: &Buf, b: &Buf) {
     while i < n {
         let va: u8 = if i < na { buf_byte(a, i) } else { 0 };
         let vb: u8 = if i < nb { buf_byte(b, i) } else { 0 };
+        if moved_state(va) != moved_state(vb) {
+            let name: usize = read_u32(&c.lin_name, i);
+            if va == 2 || vb == 2 {
+                emit_moved_diag(c, "K0501", "linear value `", name, "` used more than once");
+            } else {
+                emit_moved_diag(c, "K0401", "use of moved value `", name, "`");
+            }
+        }
         if va > vb {
             buf_push(&mut out, va);
         } else {
@@ -167,13 +181,21 @@ fn finish_fn(c: &mut Cc) {
     let n: usize = buf_len(&c.lin_used);
     let mut i: usize = 0;
     while i < n {
-        if buf_byte(&c.lin_used, i) == 0 {
+        let st: u8 = buf_byte(&c.lin_used, i);
+        if st == 0 || st == 3 {
             let name: usize = read_u32(&c.lin_name, i);
             let mut m: Buf = buf_new();
-            emit_str(&mut m, "linear value `");
-            emit_str(&mut m, cx::buf_name(c, name));
-            emit_str(&mut m, "` was not consumed");
-            diag::mark_now(c, "K0502", buf_str(&m));
+            if st == 0 {
+                emit_str(&mut m, "linear value `");
+                emit_str(&mut m, cx::buf_name(c, name));
+                emit_str(&mut m, "` was not consumed");
+                diag::mark_now(c, "K0502", buf_str(&m));
+            } else {
+                emit_str(&mut m, "non-Copy value `");
+                emit_str(&mut m, cx::buf_name(c, name));
+                emit_str(&mut m, "` was not consumed");
+                diag::mark_now(c, "K0401", buf_str(&m));
+            }
             return;
         }
         i = i + 1;

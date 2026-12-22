@@ -1,0 +1,404 @@
+// LLVM IR stores, arithmetic, and runtime checks.
+
+mod lex;
+mod ll;
+mod util;
+use lex::Tokens;
+use util::emit_byte;
+use util::emit_nl;
+use util::emit_str;
+use util::emit_usize;
+use util::push_u32;
+use util::read_u32;
+use ll::ll_new;
+use ll::ll_peek;
+use ll::ll_bump;
+use ll::must_advance;
+use ll::ll_eat;
+use ll::ll_expect;
+use ll::skip_generics;
+use ll::ll_tok_start;
+use ll::ll_tok_len;
+use ll::tok_text;
+use ll::ll_intern;
+use ll::emit_name;
+use ll::name_is;
+use ll::fresh_tmp;
+use ll::fresh_lbl;
+use ll::ty_is_struct;
+use ll::ty_is_arr;
+use ll::ty_is_ptr;
+use ll::ty_is_vec;
+use ll::ty_is_opaque_ptr;
+use ll::ty_pointee;
+use ll::ty_ptr_of;
+use ll::intern_arr;
+use ll::intern_vec;
+use ll::skip_angle_args;
+use ll::ll_lookup_struct;
+use ll::lookup_field;
+use ll::ty_fmt;
+use ll::llvm_ty;
+use ll::is_float;
+use ll::is_unsigned;
+use ll::parse_uint;
+use ll::parse_ty;
+use ll::ty_bits;
+use ll::usize_to_str;
+use ll::is_enum;
+use ll::lookup_variant;
+use ll::lookup_var;
+use ll::bind_var;
+use ll::lookup_fn_ret;
+use ll::skip_braced;
+use ll::skip_attrs;
+use ll::skip_contracts;
+use ll::skip_fn_sig;
+use ll::lv_scan_enum;
+use ll::lv_scan_struct;
+use ll::lv_scan_extern;
+use ll::scan_sigs;
+use ll::Ll;
+use ll::Val;
+
+fn lv_emit_store(c: &mut Ll, ty: u8, val: str, slot: usize) {
+    emit_str(&mut c.body, "  store ");
+    emit_str(&mut c.body, ty_fmt(c, ty));
+    emit_str(&mut c.body, " ");
+    emit_str(&mut c.body, val);
+    emit_str(&mut c.body, ", ptr %s");
+    emit_usize(&mut c.body, slot);
+    emit_nl(&mut c.body);
+}
+
+fn emit_store_ptr(c: &mut Ll, ty: u8, val: str, ptr_name: str) {
+    emit_str(&mut c.body, "  store ");
+    emit_str(&mut c.body, ty_fmt(c, ty));
+    emit_str(&mut c.body, " ");
+    emit_str(&mut c.body, val);
+    emit_str(&mut c.body, ", ptr ");
+    emit_str(&mut c.body, ptr_name);
+    emit_nl(&mut c.body);
+}
+
+fn emit_label(c: &mut Ll, lbl: str) {
+    emit_str(&mut c.body, lbl);
+    emit_str(&mut c.body, ":");
+    emit_nl(&mut c.body);
+    c.term = 0;
+}
+
+fn emit_br(c: &mut Ll, lbl: str) {
+    if c.term == 1 { return; }
+    emit_str(&mut c.body, "  br label %");
+    emit_str(&mut c.body, lbl);
+    emit_nl(&mut c.body);
+    c.term = 1;
+}
+
+fn emit_cond_br(c: &mut Ll, cond: str, tl: str, fl: str) {
+    if c.term == 1 { return; }
+    emit_str(&mut c.body, "  br i1 ");
+    emit_str(&mut c.body, cond);
+    emit_str(&mut c.body, ", label %");
+    emit_str(&mut c.body, tl);
+    emit_str(&mut c.body, ", label %");
+    emit_str(&mut c.body, fl);
+    emit_nl(&mut c.body);
+    c.term = 1;
+}
+
+fn emit_ret(c: &mut Ll, ty: u8, val: str) {
+    if c.term == 1 { return; }
+    if ty == 7 || ty == 28 {
+        emit_str(&mut c.body, "  ret void");
+    } else {
+        emit_str(&mut c.body, "  ret ");
+        emit_str(&mut c.body, ty_fmt(c, ty));
+        emit_str(&mut c.body, " ");
+        emit_str(&mut c.body, val);
+    }
+    emit_nl(&mut c.body);
+    c.term = 1;
+}
+
+fn emit_panic_helpers(c: &mut Ll) {
+    emit_str(&mut c.out, "declare void @abort()");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "declare {i32, i1} @llvm.sadd.with.overflow.i32(i32, i32)");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "declare {i32, i1} @llvm.ssub.with.overflow.i32(i32, i32)");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "declare {i32, i1} @llvm.smul.with.overflow.i32(i32, i32)");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "declare {i64, i1} @llvm.sadd.with.overflow.i64(i64, i64)");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "declare {i64, i1} @llvm.ssub.with.overflow.i64(i64, i64)");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "declare {i64, i1} @llvm.smul.with.overflow.i64(i64, i64)");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "declare {i64, i1} @llvm.uadd.with.overflow.i64(i64, i64)");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "declare {i64, i1} @llvm.usub.with.overflow.i64(i64, i64)");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "declare {i64, i1} @llvm.umul.with.overflow.i64(i64, i64)");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "declare {i8, i1} @llvm.uadd.with.overflow.i8(i8, i8)");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "declare {i8, i1} @llvm.usub.with.overflow.i8(i8, i8)");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "declare {i8, i1} @llvm.umul.with.overflow.i8(i8, i8)");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "declare {i8, i1} @llvm.sadd.with.overflow.i8(i8, i8)");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "declare {i16, i1} @llvm.sadd.with.overflow.i16(i16, i16)");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "declare {i16, i1} @llvm.uadd.with.overflow.i16(i16, i16)");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "declare {i32, i1} @llvm.uadd.with.overflow.i32(i32, i32)");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "declare {i32, i1} @llvm.usub.with.overflow.i32(i32, i32)");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "declare {i32, i1} @llvm.umul.with.overflow.i32(i32, i32)");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "define void @krait_panic_overflow() {");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "  call void @abort()");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "  unreachable");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "}");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "define void @krait_panic_bounds() {");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "  call void @abort()");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "  unreachable");
+    emit_nl(&mut c.out);
+    emit_str(&mut c.out, "}");
+    emit_nl(&mut c.out);
+    emit_nl(&mut c.out);
+}
+
+fn checked_int(c: &Ll, ty: u8) -> bool {
+    if c.proved != 0 { return false; }
+    if is_float(ty) { return false; }
+    ty == 1 || ty == 3 || ty == 4 || ty == 15 || ty == 16 || ty == 17 || ty == 18 || ty == 19 || ty == 20 || ty == 21
+}
+
+fn overflow_intrin(op: str, ty: u8) -> str {
+    let mut b: Buf = buf_new();
+    if is_unsigned(ty) { emit_str(&mut b, "llvm.u"); }
+    else { emit_str(&mut b, "llvm.s"); }
+    emit_str(&mut b, op);
+    emit_str(&mut b, ".with.overflow.");
+    emit_str(&mut b, llvm_ty(ty));
+    buf_str(&b)
+}
+
+fn emit_checked_arith(c: &mut Ll, op: str, ty: u8, lhs: str, rhs: str) -> Val {
+    let pair: str = fresh_tmp(c);
+    emit_str(&mut c.body, "  ");
+    emit_str(&mut c.body, pair);
+    emit_str(&mut c.body, " = call {");
+    emit_str(&mut c.body, llvm_ty(ty));
+    emit_str(&mut c.body, ", i1} @");
+    emit_str(&mut c.body, overflow_intrin(op, ty));
+    emit_str(&mut c.body, "(");
+    emit_str(&mut c.body, llvm_ty(ty));
+    emit_str(&mut c.body, " ");
+    emit_str(&mut c.body, lhs);
+    emit_str(&mut c.body, ", ");
+    emit_str(&mut c.body, llvm_ty(ty));
+    emit_str(&mut c.body, " ");
+    emit_str(&mut c.body, rhs);
+    emit_str(&mut c.body, ")");
+    emit_nl(&mut c.body);
+    let ov: str = fresh_tmp(c);
+    emit_str(&mut c.body, "  ");
+    emit_str(&mut c.body, ov);
+    emit_str(&mut c.body, " = extractvalue {");
+    emit_str(&mut c.body, llvm_ty(ty));
+    emit_str(&mut c.body, ", i1} ");
+    emit_str(&mut c.body, pair);
+    emit_str(&mut c.body, ", 1");
+    emit_nl(&mut c.body);
+    let bad: str = fresh_lbl(c, "ovf");
+    let ok: str = fresh_lbl(c, "ovfok");
+    emit_cond_br(c, ov, bad, ok);
+    emit_label(c, bad);
+    emit_str(&mut c.body, "  call void @krait_panic_overflow()");
+    emit_nl(&mut c.body);
+    emit_str(&mut c.body, "  unreachable");
+    emit_nl(&mut c.body);
+    emit_label(c, ok);
+    let r: str = fresh_tmp(c);
+    emit_str(&mut c.body, "  ");
+    emit_str(&mut c.body, r);
+    emit_str(&mut c.body, " = extractvalue {");
+    emit_str(&mut c.body, llvm_ty(ty));
+    emit_str(&mut c.body, ", i1} ");
+    emit_str(&mut c.body, pair);
+    emit_str(&mut c.body, ", 0");
+    emit_nl(&mut c.body);
+    Val { name: r, ty: ty }
+}
+
+fn emit_checked_div(c: &mut Ll, ty: u8, lhs: str, rhs: str, rem: i32) -> Val {
+    let zero: str = fresh_tmp(c);
+    emit_str(&mut c.body, "  ");
+    emit_str(&mut c.body, zero);
+    emit_str(&mut c.body, " = icmp eq ");
+    emit_str(&mut c.body, llvm_ty(ty));
+    emit_str(&mut c.body, " ");
+    emit_str(&mut c.body, rhs);
+    emit_str(&mut c.body, ", 0");
+    emit_nl(&mut c.body);
+    let bad: str = fresh_lbl(c, "div");
+    let ok: str = fresh_lbl(c, "divok");
+    emit_cond_br(c, zero, bad, ok);
+    emit_label(c, bad);
+    emit_str(&mut c.body, "  call void @krait_panic_overflow()");
+    emit_nl(&mut c.body);
+    emit_str(&mut c.body, "  unreachable");
+    emit_nl(&mut c.body);
+    emit_label(c, ok);
+    if rem == 1 {
+        if is_unsigned(ty) { return emit_bin_op(c, "urem", ty, lhs, rhs); }
+        return emit_bin_op(c, "srem", ty, lhs, rhs);
+    }
+    if is_unsigned(ty) { return emit_bin_op(c, "udiv", ty, lhs, rhs); }
+    emit_bin_op(c, "sdiv", ty, lhs, rhs)
+}
+
+fn emit_bounds_check(c: &mut Ll, arr_ty: u8, idx_ty: u8, idx_name: str) {
+    if c.proved != 0 { return; }
+    if ty_is_arr(arr_ty) == false { return; }
+    let aid: usize = ((arr_ty as i32) - 60) as usize;
+    let n: usize = read_u32(&c.arr_len, aid);
+    let wide: str = fresh_tmp(c);
+    emit_str(&mut c.body, "  ");
+    emit_str(&mut c.body, wide);
+    if idx_ty == 3 || idx_ty == 16 || idx_ty == 21 {
+        emit_str(&mut c.body, " = add ");
+        emit_str(&mut c.body, llvm_ty(idx_ty));
+        emit_str(&mut c.body, " ");
+        emit_str(&mut c.body, idx_name);
+        emit_str(&mut c.body, ", 0");
+    } else {
+        emit_str(&mut c.body, " = zext ");
+        emit_str(&mut c.body, llvm_ty(idx_ty));
+        emit_str(&mut c.body, " ");
+        emit_str(&mut c.body, idx_name);
+        emit_str(&mut c.body, " to i64");
+    }
+    emit_nl(&mut c.body);
+    let cmp: str = fresh_tmp(c);
+    emit_str(&mut c.body, "  ");
+    emit_str(&mut c.body, cmp);
+    emit_str(&mut c.body, " = icmp uge i64 ");
+    emit_str(&mut c.body, wide);
+    emit_str(&mut c.body, ", ");
+    emit_usize(&mut c.body, n);
+    emit_nl(&mut c.body);
+    let bad: str = fresh_lbl(c, "bnd");
+    let ok: str = fresh_lbl(c, "bndok");
+    emit_cond_br(c, cmp, bad, ok);
+    emit_label(c, bad);
+    emit_str(&mut c.body, "  call void @krait_panic_bounds()");
+    emit_nl(&mut c.body);
+    emit_str(&mut c.body, "  unreachable");
+    emit_nl(&mut c.body);
+    emit_label(c, ok);
+}
+
+fn emit_bin_op(c: &mut Ll, op: str, ty: u8, lhs: str, rhs: str) -> Val {
+    let r: str = fresh_tmp(c);
+    emit_str(&mut c.body, "  ");
+    emit_str(&mut c.body, r);
+    emit_str(&mut c.body, " = ");
+    emit_str(&mut c.body, op);
+    emit_str(&mut c.body, " ");
+    emit_str(&mut c.body, llvm_ty(ty));
+    emit_str(&mut c.body, " ");
+    emit_str(&mut c.body, lhs);
+    emit_str(&mut c.body, ", ");
+    emit_str(&mut c.body, rhs);
+    emit_nl(&mut c.body);
+    Val { name: r, ty: ty }
+}
+
+fn lv_emit_cmp(c: &mut Ll, is_flt: bool, pred: str, ty: u8, lhs: str, rhs: str) -> Val {
+    let r: str = fresh_tmp(c);
+    emit_str(&mut c.body, "  ");
+    emit_str(&mut c.body, r);
+    if is_flt { emit_str(&mut c.body, " = fcmp "); }
+    else { emit_str(&mut c.body, " = icmp "); }
+    emit_str(&mut c.body, pred);
+    emit_str(&mut c.body, " ");
+    emit_str(&mut c.body, llvm_ty(ty));
+    emit_str(&mut c.body, " ");
+    emit_str(&mut c.body, lhs);
+    emit_str(&mut c.body, ", ");
+    emit_str(&mut c.body, rhs);
+    emit_nl(&mut c.body);
+    Val { name: r, ty: 2 }
+}
+
+fn emit_gep_struct(c: &mut Ll, base_ptr: str, sid: usize, fi: usize) -> str {
+    let r: str = fresh_tmp(c);
+    emit_str(&mut c.body, "  ");
+    emit_str(&mut c.body, r);
+    emit_str(&mut c.body, " = getelementptr inbounds %struct.");
+    emit_name(&mut c.body, c, read_u32(&c.st_name, sid));
+    emit_str(&mut c.body, ", ptr ");
+    emit_str(&mut c.body, base_ptr);
+    emit_str(&mut c.body, ", i32 0, i32 ");
+    emit_usize(&mut c.body, fi);
+    emit_nl(&mut c.body);
+    r
+}
+
+fn emit_gep_arr(c: &mut Ll, base_ptr: str, arr_ty: u8, idx_ty: u8, idx_name: str) -> str {
+    let r: str = fresh_tmp(c);
+    emit_str(&mut c.body, "  ");
+    emit_str(&mut c.body, r);
+    emit_str(&mut c.body, " = getelementptr inbounds ");
+    emit_str(&mut c.body, ty_fmt(c, arr_ty));
+    emit_str(&mut c.body, ", ptr ");
+    emit_str(&mut c.body, base_ptr);
+    emit_str(&mut c.body, ", i32 0, ");
+    emit_str(&mut c.body, ty_fmt(c, idx_ty));
+    emit_str(&mut c.body, " ");
+    emit_str(&mut c.body, idx_name);
+    emit_nl(&mut c.body);
+    r
+}
+
+fn spill_tmp(c: &mut Ll, ty: u8, val: str) -> str {
+    let slot: usize = c.slot;
+    c.slot = c.slot + 1;
+    emit_str(&mut c.allocas, "  %s");
+    emit_usize(&mut c.allocas, slot);
+    emit_str(&mut c.allocas, " = alloca ");
+    emit_str(&mut c.allocas, ty_fmt(c, ty));
+    emit_nl(&mut c.allocas);
+    lv_emit_store(c, ty, val, slot);
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "%s");
+    emit_usize(&mut b, slot);
+    buf_str(&b)
+}
+
+fn emit_load_ptr(c: &mut Ll, ty: u8, ptr_name: str) -> Val {
+    let r: str = fresh_tmp(c);
+    emit_str(&mut c.body, "  ");
+    emit_str(&mut c.body, r);
+    emit_str(&mut c.body, " = load ");
+    emit_str(&mut c.body, ty_fmt(c, ty));
+    emit_str(&mut c.body, ", ptr ");
+    emit_str(&mut c.body, ptr_name);
+    emit_nl(&mut c.body);
+    Val { name: r, ty: ty }
+}
+
