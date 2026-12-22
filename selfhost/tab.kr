@@ -37,6 +37,8 @@ fn ty_isize() -> Ty { Ty { kind: 21, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 
 fn ty_f16() -> Ty { Ty { kind: 22, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
 fn ty_fp8e4() -> Ty { Ty { kind: 23, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
 fn ty_fp8e5() -> Ty { Ty { kind: 24, is_ref: 0, is_mut: 0, sid: 0, elem: 0, cg: 0 } }
+fn ty_simd(lanes: u8, elem: u8) -> Ty { Ty { kind: 25, is_ref: 0, is_mut: 0, sid: lanes, elem: elem, cg: 0 } }
+fn ty_dev_tensor(sid: u8, elem: u8, dev: u8) -> Ty { Ty { kind: 26, is_ref: 0, is_mut: 0, sid: sid, elem: elem, cg: dev } }
 
 fn elem_kind(elem: u8) -> u8 {
     if elem == 0 { return 1; }
@@ -68,6 +70,10 @@ fn ty_ref(t: Ty, is_mut: u8) -> Ty {
     Ty { kind: t.kind, is_ref: 1, is_mut: is_mut, sid: t.sid, elem: t.elem, cg: t.cg }
 }
 
+fn ty_ptr(t: Ty, is_mut: u8) -> Ty {
+    Ty { kind: t.kind, is_ref: 2, is_mut: is_mut, sid: t.sid, elem: t.elem, cg: t.cg }
+}
+
 fn ty_deref(t: Ty) -> Ty {
     Ty { kind: t.kind, is_ref: 0, is_mut: 0, sid: t.sid, elem: t.elem, cg: t.cg }
 }
@@ -77,7 +83,7 @@ fn ty_eq(a: Ty, b: Ty) -> bool {
 }
 
 fn ty_int(t: Ty) -> bool {
-    if t.is_ref == 1 { return false; }
+    if t.is_ref != 0 { return false; }
     if t.kind == 1 || t.kind == 3 || t.kind == 4 { return true; }
     t.kind >= 15 && t.kind <= 21
 }
@@ -92,7 +98,13 @@ fn ty_compat(a: Ty, b: Ty) -> bool {
     if a.kind == 12 && b.kind == 12 && a.is_ref == b.is_ref && a.elem == b.elem {
         return true;
     }
+    if a.kind == 26 && b.kind == 26 && a.is_ref == b.is_ref && a.elem == b.elem && a.cg == b.cg {
+        return true;
+    }
     if a.is_ref == 1 && b.is_ref == 1 && a.kind == b.kind && a.sid == b.sid && a.elem == b.elem && a.cg == b.cg {
+        return true;
+    }
+    if a.is_ref == 2 && b.is_ref == 2 && a.kind == b.kind && a.sid == b.sid && a.elem == b.elem && a.cg == b.cg {
         return true;
     }
     if a.kind == 9 && b.kind == 9 && a.is_ref == b.is_ref && arr_elem(a) == arr_elem(b) {
@@ -107,7 +119,7 @@ fn slice_ty(t: Ty) -> bool {
 }
 
 fn slice_arg(want: Ty, got: Ty) -> bool {
-    if want.is_ref == 0 || got.is_ref == 0 { return false; }
+    if want.is_ref != 1 || got.is_ref != 1 { return false; }
     if slice_ty(want) == false { return false; }
     if got.kind != 9 { return false; }
     if want.is_mut == 1 && got.is_mut == 0 { return false; }
@@ -171,6 +183,7 @@ struct Tab {
     en_vcnt: Buf,
     en_vname: Buf,
     nest_tys: Buf,
+    dev_ids: Buf,
     fn_fban: Buf,
 }
 
@@ -216,8 +229,21 @@ fn tab_new() -> Tab {
         en_vcnt: buf_new(),
         en_vname: buf_new(),
         nest_tys: buf_new(),
+        dev_ids: buf_new(),
         fn_fban: buf_new(),
     }
+}
+
+fn intern_dev(t: &mut Tab, name: usize) -> u8 {
+    let n: usize = buf_len(&t.dev_ids) / 4;
+    let mut i: usize = 0;
+    while i < n {
+        if read_u32(&t.dev_ids, i) == name { return (i + 1) as u8; }
+        i = i + 1;
+    }
+    if n >= 254 { t.err = 1; return 0; }
+    push_u32(&mut t.dev_ids, name);
+    (n + 1) as u8
 }
 
 fn intern_nest(t: &mut Tab, inner: Ty) -> u8 {

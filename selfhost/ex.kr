@@ -371,7 +371,7 @@ fn emit_index(c: &mut Cc, base: Ty) -> Ty {
 fn emit_tensor_index(c: &mut Cc, inner: Ty, base_c: str, i0: str, idx: Ty) -> Ty {
     c.idx_known = buf_new(); c.idx_lo = buf_new(); c.idx_hi = buf_new(); c.idx_lt = buf_new(); c.idx_lt_set = buf_new();
     range::note_idx(c);
-    if idx.is_ref == 1 || (idx.kind != 1 && idx.kind != 3 && idx.kind != 4) { fail(c); }
+    if idx.is_ref != 0 || (idx.kind != 1 && idx.kind != 3 && idx.kind != 4) { fail(c); }
     let mut i1: str = "";
     let mut i2: str = "";
     let mut i3: str = "";
@@ -379,7 +379,7 @@ fn emit_tensor_index(c: &mut Cc, inner: Ty, base_c: str, i0: str, idx: Ty) -> Ty
     while eat(c, lex::kind_comma()) {
         c.out = buf_new();
         let t: Ty = emit_expr(c);
-        if t.is_ref == 1 || (t.kind != 1 && t.kind != 3 && t.kind != 4) { fail(c); }
+        if t.is_ref != 0 || (t.kind != 1 && t.kind != 3 && t.kind != 4) { fail(c); }
         if n == 1 { i1 = buf_str(&c.out); }
         if n == 2 { i2 = buf_str(&c.out); }
         if n == 3 { i3 = buf_str(&c.out); }

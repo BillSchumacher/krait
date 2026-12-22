@@ -85,6 +85,7 @@ struct Cc {
     flt: i32,
     want: Ty,
     arr_seen: Buf,
+    simd_seen: Buf,
     in_fban: u8,
     cur_fban: u8,
 }
@@ -174,11 +175,20 @@ fn parse_type(c: &mut Cc) -> Ty {
         if eat(c, lex::kind_mut()) {
             is_mut = 1;
         }
+    } else if eat(c, lex::kind_star()) {
+        is_ref = 2;
+        if eat(c, lex::kind_mut()) {
+            is_mut = 1;
+        } else {
+            let _ = eat(c, lex::kind_const());
+        }
     }
     if peek(c) == lex::kind_lbracket() {
         let mut t: Ty = parse_array_body(c);
         if is_ref == 1 {
             t = ty_ref(t, is_mut);
+        } else if is_ref == 2 {
+            t = tab::ty_ptr(t, is_mut);
         }
         return t;
     }
@@ -187,6 +197,8 @@ fn parse_type(c: &mut Cc) -> Ty {
         let mut u: Ty = ty_unit();
         if is_ref == 1 {
             u = ty_ref(u, is_mut);
+        } else if is_ref == 2 {
+            u = tab::ty_ptr(u, is_mut);
         }
         return u;
     }
@@ -220,6 +232,8 @@ fn parse_type(c: &mut Cc) -> Ty {
     if name_eq_lit(&c.tab, id, "fp8_e4m3") { t = tab::ty_fp8e4(); }
     if name_eq_lit(&c.tab, id, "fp8_e5m2") { t = tab::ty_fp8e5(); }
     if name_eq_lit(&c.tab, id, "Tensor") { t = parse_tensor(c); }
+    if name_eq_lit(&c.tab, id, "Simd") { t = parse_simd(c); }
+    if name_eq_lit(&c.tab, id, "DeviceTensor") { t = parse_dev_tensor(c); }
     let sid: usize = lookup_struct(&c.tab, q);
     if sid < buf_len(&c.tab.st_fcnt) {
         t = ty_struct(sid as u8);
@@ -230,6 +244,8 @@ fn parse_type(c: &mut Cc) -> Ty {
     }
     if is_ref == 1 {
         t = ty_ref(t, is_mut);
+    } else if is_ref == 2 {
+        t = tab::ty_ptr(t, is_mut);
     }
     t
 }
@@ -343,6 +359,51 @@ fn parse_tensor(c: &mut Cc) -> Ty {
         return ty_err();
     }
     Ty { kind: 12, is_ref: 0, is_mut: 0, sid: sid as u8, elem: elem, cg: 0 }
+}
+
+fn parse_simd(c: &mut Cc) -> Ty {
+    expect(c, lex::kind_lt());
+    let ei: usize = c.i;
+    expect(c, lex::kind_ident());
+    let elem: u8 = array_elem(c, intern_tok(c, ei));
+    expect(c, lex::kind_comma());
+    let n: i32 = parse_const(c);
+    expect(c, lex::kind_gt());
+    if n < 1 || n > 255 {
+        c.tab.err = 1;
+        return ty_err();
+    }
+    tab::ty_simd(n as u8, elem)
+}
+
+fn parse_dev_tensor(c: &mut Cc) -> Ty {
+    expect(c, lex::kind_lt());
+    let ei: usize = c.i;
+    expect(c, lex::kind_ident());
+    let elem: u8 = array_elem(c, intern_tok(c, ei));
+    expect(c, lex::kind_comma());
+    expect(c, lex::kind_lbracket());
+    let sid: usize = buf_len(&c.tab.ts_rank);
+    buf_push(&mut c.tab.ts_elem, elem);
+    let mut rank: u8 = 0;
+    let mut going: i32 = 1;
+    while going == 1 && peek(c) != lex::kind_rbracket() && peek(c) != lex::kind_eof() {
+        push_dim(c);
+        rank = rank + 1;
+        if eat(c, lex::kind_comma()) == false { going = 0; }
+    }
+    expect(c, lex::kind_rbracket());
+    expect(c, lex::kind_comma());
+    let di: usize = c.i;
+    expect(c, lex::kind_ident());
+    let dev: u8 = tab::intern_dev(&mut c.tab, intern_tok(c, di));
+    expect(c, lex::kind_gt());
+    buf_push(&mut c.tab.ts_rank, rank);
+    if rank < 1 || rank > 4 || sid > 255 || dev == 0 {
+        c.tab.err = 1;
+        return ty_err();
+    }
+    tab::ty_dev_tensor(sid as u8, elem, dev)
 }
 
 fn push_dim(c: &mut Cc) {
@@ -463,7 +524,22 @@ fn parse_catom(c: &mut Cc) -> i32 {
         if aslot != 0 { c.cg_infer = aslot; }
         expect(c, lex::kind_rparen());
         if c.cg_infer != 0 { return 0; }
-        return a + b;
+        if name_eq_lit(&c.tab, name, "min") {
+            if a < b { return a; }
+            return b;
+        }
+        if name_eq_lit(&c.tab, name, "max") {
+            if a > b { return a; }
+            return b;
+        }
+        if name_eq_lit(&c.tab, name, "ceil_div") {
+            if b <= 0 { c.tab.err = 1; return 0; }
+            let mut q: i32 = a / b;
+            if a % b != 0 { q = q + 1; }
+            return q;
+        }
+        c.tab.err = 1;
+        return 0;
     }
     let slot: u8 = tab::cg_slot(&c.tab, name);
     if slot == 0 { c.tab.err = 1; }
@@ -642,6 +718,7 @@ fn cc_new() -> Cc {
         flt: 0,
         want: ty_err(),
         arr_seen: buf_new(),
+        simd_seen: buf_new(),
         in_fban: 0,
         cur_fban: 0,
     }

@@ -75,6 +75,12 @@ fn push_ty(out: &mut Buf, c: &Cc, t: Ty) {
         if t.is_mut == 1 {
             emit_str(out, "mut ");
         }
+    } else if t.is_ref == 2 {
+        if t.is_mut == 1 {
+            emit_str(out, "*mut ");
+        } else {
+            emit_str(out, "*const ");
+        }
     }
     if t.kind == 2 { emit_str(out, "bool"); }
     else if t.kind == 5 { emit_str(out, "str"); }
@@ -92,6 +98,8 @@ fn push_ty(out: &mut Buf, c: &Cc, t: Ty) {
     }
     else if t.kind == 12 { emit_str(out, "Tensor"); }
     else if t.kind == 13 { push_enum(out, c, t.sid as usize); }
+    else if t.kind == 25 { emit_str(out, "Simd"); }
+    else if t.kind == 26 { emit_str(out, "DeviceTensor"); }
     else { push_scalar(out, t.kind); }
 }
 
