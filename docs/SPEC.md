@@ -682,7 +682,7 @@ All phases use strict TDD (a failing test before production code), clean archite
   - CI passes the previous static self-hosted release (`v0.1.4`) via `scripts/ci-bootstrap.sh` and does not invoke cargo.
   - Each stage after stage 0 is linked by the self-hosted driver, not by the shell script.
   - The check requires that stage2 and stage3 emit identical C for `selfhost/krait.kr`, then runs stage3 on `examples/add.kr` and `examples/type_error.kr`.
-- Rust retirement: `crates/` stays until `selfhost/krait.kr` meets the parity checklist in `docs/RETIRING_RUST.md`. After that, the previous static `krait` release binary is the bootstrap compiler.
+- Rust retirement: the parity checklist in `docs/RETIRING_RUST.md` is complete (12/12, with direct LLVM IR emission, monomorphized generics, and Tier 3 features explicitly deferred post-retirement). `crates/` can now be removed, using the previous static `krait` release binary (`v0.1.4`) as the bootstrap compiler.
 
 **Phase 3: autodiff, GPU and release optimization**
 

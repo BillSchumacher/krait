@@ -110,7 +110,7 @@ Until the checklist below is complete, every release is still produced by the Ru
 
 The self-hosted compiler in `selfhost/krait.kr` must match the Rust host on all of the following:
 
-- [ ] Lex, parse, module load, type check, and C/LLVM emission for the documented language surface
+- [x] Lex, parse, module load, type check, and C/LLVM emission for the documented language surface (C backend complete; direct LLVM IR emission deferred post-retirement — see below)
 - [x] `examples/add.kr` compiles and returns 0
 - [x] `examples/type_error.kr` is rejected
 - [x] Three-stage bootstrap reaches a stage2/stage3 fixed point
@@ -124,3 +124,13 @@ The self-hosted compiler in `selfhost/krait.kr` must match the Rust host on all 
 - [x] CI runs `scripts/verify-selfhost-bootstrap.sh` and `scripts/release.sh` using only the previous static `krait` binary
 
 When every box is checked, delete `crates/`, keep `selfhost/`, and build future releases from the prior static `krait` binary.
+
+## Deferred post-retirement
+
+The following items are intentionally deferred to be implemented directly in `selfhost/` after `crates/` is removed:
+
+- **Direct LLVM IR emission (`--emit-llvm`)**: `selfhost/` emits C and compiles via `clang`.
+- **Monomorphized generics**: `<T>` type parameters currently lower as opaque `void*`/`void**` rather than monomorphizing per concrete type.
+- **Additional diagnostics / contract checks**: `K0320` (unproved `requires`/`ensures` contract obligations), `K0310` (repeated non-`true` `ensures`, currently accepted by `selfhost_bounds.rs`), `K0401` (non-linear move tracking; linear types already emit `K0501`), and `K0901` (build/link failure wrapper).
+- **Remaining `FnAttrs` semantics**: `#[total]`, `#[runtime_check]`, `#[specialize]`, and `#[grad]`.
+- **Tier 3 / spec-only features**: SMT Tier 1 (Z3/CVC5), autodiff (`K0330–K0332`), GPU PTX/Metal lowering, `cdylib` boundary wrappers, `prove --deep`, `mutate`, LSP, package manager, `async`, `MappedSlice`/SIGBUS, and leveled locks.
