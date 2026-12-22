@@ -154,16 +154,6 @@ def test_async_array_ref_params(tmp: pathlib.Path) -> None:
     )
     build_and_run(tmp, "async_array_ref_ret", ret, extra=["--unproved"])
 
-    simd_ret = write_file(
-        tmp / "async_array_ref_simd_ret.kr",
-        "async fn id(v: &Simd<i32, 4>) -> &Simd<i32, 4> { v }\n"
-        "fn main() -> i32 { 0 }\n",
-    )
-    assert_err_contains(
-        run_krait("check", simd_ret, "--unproved"),
-        "K0201",
-        "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
-    )
 
 
 def test_async_simd_ref_params(tmp: pathlib.Path) -> None:
@@ -186,11 +176,28 @@ def test_async_simd_ref_params(tmp: pathlib.Path) -> None:
 
     ret = write_file(
         tmp / "async_simd_ref_ret.kr",
+        "extern \"C\" {\n"
+        "    fn seed_simd() -> Simd<i32, 4>\n"
+        "    fn simd_lane0(v: Simd<i32, 4>) -> i32\n"
+        "}\n"
         "async fn id(v: &Simd<i32, 4>) -> &Simd<i32, 4> { v }\n"
+        "fn main() -> i32 {\n"
+        "    let v: Simd<i32, 4> = seed_simd();\n"
+        "    let fut: Future = id(&v);\n"
+        "    let got: &Simd<i32, 4> = block_on(pin(fut));\n"
+        "    let back: Simd<i32, 4> = got.cast::<i32>();\n"
+        "    if simd_lane0(back) == 7 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    build_simd_and_run(tmp, "async_simd_ref_ret", ret)
+
+    tensor_ret = write_file(
+        tmp / "async_simd_ref_tensor_ret.kr",
+        "async fn id(t: &Tensor<i32, [2]>) -> &Tensor<i32, [2]> { t }\n"
         "fn main() -> i32 { 0 }\n",
     )
     assert_err_contains(
-        run_krait("check", ret, "--unproved"),
+        run_krait("check", tensor_ret, "--unproved"),
         "K0201",
         "async fn needs integer, bool, float, enum, unit, raw pointer, ref, struct, array, SIMD, mapped slice, str, or Buf parameters",
     )
