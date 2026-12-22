@@ -86,6 +86,7 @@ struct Cc {
     want: Ty,
     arr_seen: Buf,
     simd_seen: Buf,
+    in_extern: u8,
     in_fban: u8,
     cur_fban: u8,
 }
@@ -719,6 +720,7 @@ fn cc_new() -> Cc {
         want: ty_err(),
         arr_seen: buf_new(),
         simd_seen: buf_new(),
+        in_extern: 0,
         in_fban: 0,
         cur_fban: 0,
     }
