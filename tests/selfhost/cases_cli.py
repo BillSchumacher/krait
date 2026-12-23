@@ -514,8 +514,8 @@ def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
         if "cargo build --workspace" in text or "cargo test --workspace" in text:
             raise AssertionError(f"{name} still documents the deleted Cargo workflow")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    if "v0.1.10" not in readme:
-        raise AssertionError("README should name the v0.1.10 release binary used to bootstrap")
+    if "v0.1.11" not in readme:
+        raise AssertionError("README should name the v0.1.11 release binary used to bootstrap")
     if "docs/learn/README.md" not in readme:
         raise AssertionError("README should point at the learning guide")
     remaining = (ROOT / "docs" / "REMAINING.md").read_text(encoding="utf-8")
@@ -524,8 +524,8 @@ def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
     if "SMT beyond integer contracts" not in remaining:
         raise AssertionError("REMAINING.md should name SMT beyond integer contracts")
     bootstrap = (ROOT / "scripts" / "ci-bootstrap.sh").read_text(encoding="utf-8")
-    if 'KRAIT_BOOTSTRAP_TAG:-v0.1.10' not in bootstrap:
-        raise AssertionError("CI bootstrap should pin the v0.1.10 release")
+    if 'KRAIT_BOOTSTRAP_TAG:-v0.1.11' not in bootstrap:
+        raise AssertionError("CI bootstrap should pin the v0.1.11 release")
     drop = (ROOT / "scripts" / "drop-unused-value.sh").read_text(encoding="utf-8")
     if "Wunused-value" not in drop:
         raise AssertionError("bootstrap should drop unused-value diagnostics from the release compiler")
