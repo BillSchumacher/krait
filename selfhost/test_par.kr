@@ -25,10 +25,30 @@ fn sh_nl(b: &mut Buf) {
     buf_push(b, 10);
 }
 
+fn pool_scan_slots(b: &mut Buf, idx: str) {
+    emit_str(b, "[ $");
+    emit_str(b, idx);
+    emit_str(b, " -lt $i ] || [ -f ");
+    buf_push(b, 34);
+    emit_str(b, "$out/w-$");
+    emit_str(b, idx);
+    emit_str(b, ".pid");
+    buf_push(b, 34);
+    emit_str(b, " ] || [ -f ");
+    buf_push(b, 34);
+    emit_str(b, "$out/w-$");
+    emit_str(b, idx);
+    emit_str(b, ".done");
+    buf_push(b, 34);
+    emit_str(b, " ]");
+}
+
 fn pool_traps(b: &mut Buf) {
     sh_line(b, "cleanup_workers() {");
     sh_line(b, "  cj=0");
-    sh_line(b, "  while [ $cj -lt $i ]; do");
+    emit_str(b, "  while ");
+    pool_scan_slots(b, "cj");
+    sh_line(b, "; do");
     emit_str(b, "    if [ -f ");
     sh_dq(b, "$out/w-$cj.done");
     sh_line(b, " ]; then");
@@ -47,10 +67,50 @@ fn pool_traps(b: &mut Buf) {
     sh_line(b, "    fi");
     sh_line(b, "    cj=$((cj+1))");
     sh_line(b, "  done");
+    sh_line(b, "  for cpid in $pids; do");
+    emit_str(b, "    if [ -n ");
+    sh_dq(b, "$cpid");
+    sh_line(b, " ]; then");
+    sh_line(b, "      skip=0; ck=0");
+    emit_str(b, "      while ");
+    pool_scan_slots(b, "ck");
+    sh_line(b, "; do");
+    emit_str(b, "        if [ -f ");
+    sh_dq(b, "$out/w-$ck.done");
+    emit_str(b, " ] && [ -f ");
+    sh_dq(b, "$out/w-$ck.pid");
+    sh_line(b, " ]; then");
+    emit_str(b, "          opid=$(cat ");
+    sh_dq(b, "$out/w-$ck.pid");
+    sh_line(b, " 2>/dev/null)");
+    emit_str(b, "          if [ ");
+    sh_dq(b, "$opid");
+    emit_str(b, " = ");
+    sh_dq(b, "$cpid");
+    sh_line(b, " ]; then skip=1; fi");
+    sh_line(b, "        fi");
+    sh_line(b, "        ck=$((ck+1))");
+    sh_line(b, "      done");
+    emit_str(b, "      if [ ");
+    sh_dq(b, "$skip");
+    emit_str(b, " -eq 0 ]; then kill ");
+    sh_dq(b, "$cpid");
+    sh_line(b, " 2>/dev/null; fi");
+    sh_line(b, "    fi");
+    sh_line(b, "  done");
+    sh_line(b, "}");
+    sh_line(b, "reap_workers() {");
+    sh_line(b, "  for cpid in $pids; do");
+    emit_str(b, "    if [ -n ");
+    sh_dq(b, "$cpid");
+    emit_str(b, " ]; then wait ");
+    sh_dq(b, "$cpid");
+    sh_line(b, " 2>/dev/null; fi");
+    sh_line(b, "  done");
     sh_line(b, "}");
     sh_line(b, "trap 'cleanup_workers' EXIT");
-    sh_line(b, "trap 'cleanup_workers; exit 130' INT");
-    sh_line(b, "trap 'cleanup_workers; exit 143' TERM");
+    sh_line(b, "trap 'cleanup_workers; reap_workers; exit 130' INT");
+    sh_line(b, "trap 'cleanup_workers; reap_workers; exit 143' TERM");
 }
 
 fn pool_child_trap(b: &mut Buf, sig: str, code: str) {
@@ -119,7 +179,7 @@ fn pool_publish(b: &mut Buf) {
 fn pool_head(b: &mut Buf) {
     sh_line(b, "#!/bin/sh");
     sh_line(b, "jobs=$1; fail_fast=$2; units=$3; out=$4; krait=$5; shift 5");
-    sh_line(b, "i=0; stop=0");
+    sh_line(b, "i=0; stop=0; pids=");
     pool_traps(b);
     pool_publish(b);
     sh_line(b, "running_count() {");
@@ -199,10 +259,16 @@ fn pool_loop(b: &mut Buf) {
     sh_nl(b);
     sh_line(b, "  else");
     pool_worker(b);
+    sh_line(b, "    wp=$!");
+    emit_str(b, "    if [ -z ");
+    sh_dq(b, "$pids");
+    emit_str(b, " ]; then pids=$wp; else pids=");
+    sh_dq(b, "$pids $wp");
+    sh_line(b, "; fi");
     emit_str(b, "    publish ");
     sh_dq(b, "$out/w-$i.pid");
     emit_str(b, " ");
-    sh_dq(b, "$!");
+    sh_dq(b, "$wp");
     sh_line(b, " || exit 1");
     sh_line(b, "  fi");
     sh_line(b, "  i=$((i+1))");

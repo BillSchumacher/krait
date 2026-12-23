@@ -383,8 +383,14 @@ def test_krait_pool_int_term_reaps_children_and_scratch(tmp: pathlib.Path) -> No
     _signal_pool(signal.SIGTERM, tmp)
 
 
-def _helper_signal_survivors(shell: str, helper: pathlib.Path, sig: signal.Signals, tmp: pathlib.Path) -> None:
-    work = tmp / f"hsig-{pathlib.Path(shell).name}-{sig.name}"
+def _helper_signal_survivors(
+    shell: str,
+    helper: pathlib.Path,
+    sig: signal.Signals,
+    tmp: pathlib.Path,
+    attempt: int = 0,
+) -> None:
+    work = tmp / f"hsig-{pathlib.Path(shell).name}-{sig.name}-{attempt}"
     work.mkdir()
     stub = work / "stub-krait"
     child_log = work / "children.pids"
@@ -415,6 +421,13 @@ def _helper_signal_survivors(shell: str, helper: pathlib.Path, sig: signal.Signa
     except subprocess.TimeoutExpired as exc:
         proc.kill()
         stdout, stderr = proc.communicate()
+        for pid_path in work.glob("w-*.pid"):
+            raw = pid_path.read_text(encoding="utf-8").strip()
+            if raw.isdigit():
+                try:
+                    os.kill(int(raw), signal.SIGKILL)
+                except OSError:
+                    pass
         raise AssertionError(f"{shell} {sig.name} helper hung\n{stdout}{stderr}") from exc
     survivors = []
     if child_log.is_file():
@@ -437,9 +450,11 @@ def _helper_signal_survivors(shell: str, helper: pathlib.Path, sig: signal.Signa
 
 def test_krait_pool_helper_int_term_under_dash_and_bash(tmp: pathlib.Path) -> None:
     helper = _capture_pool_helper(tmp)
-    for shell in _available_shells():
-        _helper_signal_survivors(shell, helper, signal.SIGINT, tmp)
-        _helper_signal_survivors(shell, helper, signal.SIGTERM, tmp)
+    # Repeat so a publish-before-index race cannot hide behind one lucky schedule.
+    for attempt in range(8):
+        for shell in _available_shells():
+            _helper_signal_survivors(shell, helper, signal.SIGINT, tmp, attempt)
+            _helper_signal_survivors(shell, helper, signal.SIGTERM, tmp, attempt)
 
 
 def test_krait_pool_tail_backfills_missing_done(tmp: pathlib.Path) -> None:
