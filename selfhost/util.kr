@@ -89,6 +89,39 @@ fn sibling_path(path: str, name: str) -> str {
     buf_str(&b)
 }
 
+fn sibling_dir(path: str, name: str) -> str {
+    let mut b: Buf = buf_new();
+    let slash: usize = last_slash(path);
+    if slash != str_len(path) {
+        let mut i: usize = 0;
+        while i <= slash {
+            buf_push(&mut b, str_byte(path, i));
+            i = i + 1;
+        }
+    }
+    let mut k: usize = 0;
+    while k < str_len(name) {
+        buf_push(&mut b, str_byte(name, k));
+        k = k + 1;
+    }
+    buf_str(&b)
+}
+
+fn dir_probe(path: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, path);
+    emit_str(&mut b, "/");
+    buf_str(&b)
+}
+
+fn join_dir(dir: str, name: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, dir);
+    emit_str(&mut b, "/");
+    emit_str(&mut b, name);
+    buf_str(&b)
+}
+
 fn sanitize_name(names: &Buf, off: usize, n: usize) -> str {
     let mut b: Buf = buf_new();
     let mut i: usize = 0;

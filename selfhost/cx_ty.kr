@@ -1,5 +1,6 @@
 // Type and const-expression parsing for the self-host cursor.
 mod cx;
+mod imp;
 mod lex;
 mod tab;
 mod util;
@@ -84,6 +85,7 @@ fn parse_type(c: &mut Cc) -> Ty {
         let j: usize = c.i;
         expect(c, lex::kind_ident());
         q = intern_join(&mut c.tab, id, intern_tok(c, j));
+        imp::guard_qual(c, q);
     }
     let mut t: Ty = ty_err();
     if name_eq_lit(&c.tab, id, "i32") { t = ty_i32(); }
