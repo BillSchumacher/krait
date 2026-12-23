@@ -5,6 +5,7 @@ mod diag;
 mod emit_ty;
 mod link;
 mod objcache;
+mod telemetry;
 mod test_disc;
 mod test_os;
 mod util;
@@ -26,6 +27,8 @@ struct Cfg {
     binp: str,
     keep: i32,
     scratch: str,
+    telemetry: i32,
+    telemetry_out: str,
 }
 
 struct Outcome {
@@ -69,25 +72,31 @@ fn emit_runtime(dest: str) -> i32 {
     0
 }
 
-fn link_bin(c: &Cc, cpath: str, bin: str, cfg: &Cfg) -> i32 {
+fn link_bin(c: &mut Cc, cpath: str, bin: str, cfg: &Cfg) -> i32 {
     let mut rtc: str = "";
     let mut rts: str = "";
     if str_len(cfg.runtime) == 0 {
         rtc = with_rt(cpath);
         rts = link::runtime_asm(cfg.target);
         if emit_runtime(rtc) != 0 { return 1; }
+        telemetry::phase(c, "runtime");
     }
     let objs: Buf = objcache::build(c, cpath, cfg.target, opt_level(cfg));
-    if buf_len(&objs) != 0 {
-        return link::link_objs(&objs, bin, cfg.target, cfg.static_link, cfg.runtime, rtc, rts, opt_level(cfg));
-    }
-    link::link_c(cpath, bin, cfg.target, cfg.static_link, cfg.runtime, rtc, rts, opt_level(cfg))
+    let linked: i32 = if buf_len(&objs) != 0 {
+        link::link_objs(&objs, bin, cfg.target, cfg.static_link, cfg.runtime, rtc, rts, opt_level(cfg))
+    } else {
+        link::link_c(cpath, bin, cfg.target, cfg.static_link, cfg.runtime, rtc, rts, opt_level(cfg))
+    };
+    telemetry::phase(c, "link");
+    linked
 }
 
 fn arm(c: &mut Cc, cfg: &Cfg, file_unproved: i32) {
     if cfg.unproved == 1 || file_unproved == 1 { c.proved = 0; }
     if str_len(cfg.solver) > 0 { c.solver = cfg.solver; }
     if str_len(cfg.cache_dir) > 0 { c.cache_dir = cfg.cache_dir; }
+    if cfg.telemetry == 1 { c.telemetry = 1; }
+    if str_len(cfg.telemetry_out) > 0 { c.tel_out = cfg.telemetry_out; }
 }
 
 fn check_file(path: str, cfg: &Cfg, file_unproved: i32, proved: i32) -> Outcome {
@@ -96,13 +105,18 @@ fn check_file(path: str, cfg: &Cfg, file_unproved: i32, proved: i32) -> Outcome 
     let mut c: Cc = cc_new();
     arm(&mut c, cfg, file_unproved);
     if proved == 0 { c.proved = 0; }
+    telemetry::begin(&mut c);
     let err: i32 = cc::compile_path(&mut c, path);
+    let wrote: i32 = telemetry::finish(&mut c);
     let t1: usize = test_os::now_us(test_os::join2(cfg.scratch, "clock.txt"));
     out.duration_us = elapsed(t0, t1);
     out.exit_code = if err != 0 { 1 } else { 0 };
     if err != 0 {
         out.diags = diag::json_diag(&c);
         out.message = diag::check_line(&c);
+    } else if wrote != 0 {
+        out.message = "telemetry write failed";
+        out.status = "error";
     } else {
         out.diags = "[]";
         out.status = "passed";
@@ -118,17 +132,23 @@ fn elapsed(t0: usize, t1: usize) -> usize {
 fn build_bin(path: str, bin: str, cfg: &Cfg, file_unproved: i32) -> i32 {
     let mut c: Cc = cc_new();
     arm(&mut c, cfg, file_unproved);
+    telemetry::begin(&mut c);
     if cc::compile_path(&mut c, path) != 0 {
+        let _wrote: i32 = telemetry::finish(&mut c);
         eprint_str(diag::build_line(&c));
         return 1;
     }
     let cpath: str = with_dot_c(bin);
-    if write_file(cpath, emit_ty::finish(&mut c)) != 0 { return 1; }
-    if link_bin(&c, cpath, bin, cfg) != 0 {
+    if write_file(cpath, emit_ty::finish(&mut c)) != 0 {
+        let _wrote: i32 = telemetry::finish(&mut c);
+        return 1;
+    }
+    if link_bin(&mut c, cpath, bin, cfg) != 0 {
+        let _wrote: i32 = telemetry::finish(&mut c);
         eprint_str("test link failed");
         return 1;
     }
-    0
+    telemetry::finish(&mut c)
 }
 
 fn run_bin(bin: str, arg1: str) -> i32 {

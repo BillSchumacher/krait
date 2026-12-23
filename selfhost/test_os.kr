@@ -1,5 +1,6 @@
 // Host helpers for the native test runner: quoting, temp dirs, clocks, and walks.
 // Every interpolated path is POSIX-quoted before it reaches /bin/sh.
+mod telemetry;
 mod util;
 use util::emit_byte;
 use util::emit_str;
@@ -251,9 +252,8 @@ fn pid_str(scratch: str) -> str {
 }
 
 fn now_us(scratch: str) -> usize {
-    let cmd: str = "python3 -c 'import time; print(time.monotonic_ns() // 1000)'";
-    let got: str = capture(cmd, scratch);
-    parse_usize(got)
+    let _keep: str = scratch;
+    telemetry::now_ns() / 1000
 }
 
 fn sanitize(id: str) -> str {

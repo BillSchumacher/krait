@@ -31,6 +31,7 @@ CASE_MODULES = [
     "cases_audit",
     "cases_cli",
     "cases_ktest",
+    "cases_telemetry",
     "cases_pkg",
     "cases_restored",
     "cases_bounds",
@@ -38,6 +39,7 @@ CASE_MODULES = [
     "cases_async",
     "cases_learn",
     "cases_pages",
+    "cases_bench",
 ]
 
 
