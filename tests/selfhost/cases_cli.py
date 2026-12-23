@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import select
 import subprocess
 import sys
@@ -669,6 +670,13 @@ def test_grok_plugin_and_project_lsp(tmp: pathlib.Path) -> None:
     plugin_lsp = json.loads((ROOT / "plugins" / "krait" / ".lsp.json").read_text(encoding="utf-8"))
     if plugin_lsp != lsp:
         raise AssertionError(plugin_lsp)
+    bootstrap = (ROOT / "scripts" / "ci-bootstrap.sh").read_text(encoding="utf-8")
+    tag_match = re.search(r"KRAIT_BOOTSTRAP_TAG:-\s*v([0-9]+(?:\.[0-9]+)*)", bootstrap)
+    if not tag_match:
+        raise AssertionError("CI bootstrap should pin KRAIT_BOOTSTRAP_TAG")
+    # Plugin manifests track the pinned compiler release (single source of truth).
+    expected_version = tag_match.group(1)
+    versions: list[str] = []
     for rel in (
         "plugins/krait/plugin.json",
         "plugins/krait/.grok-plugin/plugin.json",
@@ -678,6 +686,16 @@ def test_grok_plugin_and_project_lsp(tmp: pathlib.Path) -> None:
         manifest = json.loads((ROOT / rel).read_text(encoding="utf-8"))
         if manifest.get("name") != "krait":
             raise AssertionError(rel)
+        version = manifest.get("version")
+        if not isinstance(version, str) or not version:
+            raise AssertionError(f"{rel} missing version")
+        versions.append(version)
+    if len(set(versions)) != 1:
+        raise AssertionError(f"plugin manifests must share one version: {versions}")
+    if versions[0] != expected_version:
+        raise AssertionError(
+            f"plugin version {versions[0]!r} must match bootstrap pin {expected_version!r}"
+        )
     market = json.loads((ROOT / ".grok-plugin" / "marketplace.json").read_text(encoding="utf-8"))
     if market.get("plugins", [{}])[0].get("name") != "krait":
         raise AssertionError(market)
@@ -760,6 +778,16 @@ def test_agents_md_and_claude_md(tmp: pathlib.Path) -> None:
         "linux-amd64",
         "linux-arm64",
         "syscall",
+        "adversarial",
+        "delimiters",
+        "normaliz",
+        "dedup",
+        "nth_line",
+        "fan-in",
+        "eperm",
+        "killpg",
+        "python3",
+        "regression",
     ):
         if phrase not in agents_l:
             raise AssertionError(f"AGENTS.md missing {phrase}")
@@ -792,6 +820,20 @@ def test_agents_md_and_claude_md(tmp: pathlib.Path) -> None:
     pitfalls = _agents_section(agents, "## Common Review Pitfalls to Avoid")
     if "O_NOFOLLOW" not in pitfalls:
         raise AssertionError("AGENTS.md pitfalls must warn about O_NOFOLLOW")
+    for phrase in (
+        "adversarial-input",
+        "before normalizing",
+        "nth_line",
+        "high fan-in",
+        "parallel",
+        "EPERM",
+        "killpg",
+        "python3",
+        "selfhost/",
+        "fail on main",
+    ):
+        if phrase.lower() not in pitfalls.lower():
+            raise AssertionError(f"AGENTS.md pitfalls missing {phrase}")
 
     claude = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
     claude_l = claude.lower()
