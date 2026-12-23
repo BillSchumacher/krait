@@ -139,6 +139,18 @@ blocks. Rust/LLVM binary size is larger because those binaries are dynamically
 linked against libstd; Krait binaries here are static. PyTorch `binary_bytes`
 records the generated `.py` kernel script size, not a compiled binary.
 
+## Issue #187 follow-up
+
+Same host, compiler, link, and harness after `read_file` doubling growth.
+Date: 2026-12-23. Baseline `maxrss_kb` was about 480836; after the fix it is
+16456, matching the Rust/LLVM peak on this host.
+
+| runtime | kernel | n | wall_ms | maxrss_kb | binary_bytes |
+|---|---|---:|---:|---:|---:|
+| krait | sum_loop | 1000000 | 8.955 | 16456 | 825816 |
+| krait | buf_grow | 1000000 | 17.428 | 16456 | 825704 |
+| krait | f32_acc | 1000000 | 6.507 | 16456 | 825768 |
+
 ## Phase 2 slices
 
 Land these independently, each with a failing test first:
