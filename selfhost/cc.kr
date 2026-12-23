@@ -3,7 +3,9 @@ mod cx;
 mod diag;
 mod emit;
 mod emit_ty;
+mod imp;
 mod lex;
+mod mods;
 mod ovf;
 mod tab;
 mod telemetry;
@@ -24,23 +26,36 @@ use tab::already_loaded;
 use tab::mark_loaded;
 use util::push_u32;
 use tab::push_ty;
-use tab::add_alias;
 use tab::Ty;
 use tab::get_ty;
 use util::sibling_path;
 use util::read_u32;
 use util::emit_str;
 
-fn need_mod(c: &mut Cc, path: str, name: str) -> i32 {
-    if file_ok(path) == 1 {
-        return 1;
-    }
+fn mark_missing_mod(c: &mut Cc, name: str) {
     let mut m: Buf = buf_new();
     emit_str(&mut m, "cannot read module `");
     emit_str(&mut m, name);
     emit_str(&mut m, "`");
     diag::mark_now(c, "K0002", buf_str(&m));
-    0
+}
+
+fn mark_mod_conflict(c: &mut Cc, name: str) {
+    let mut m: Buf = buf_new();
+    emit_str(&mut m, "module `");
+    emit_str(&mut m, name);
+    emit_str(&mut m, "` has both `");
+    emit_str(&mut m, name);
+    emit_str(&mut m, ".kr` and `");
+    emit_str(&mut m, name);
+    emit_str(&mut m, "/`");
+    diag::mark_now(c, "K0003", buf_str(&m));
+}
+
+fn take_pub(c: &mut Cc) {
+    if eat(c, lex::kind_pub()) {
+        c.in_pub = 1;
+    }
 }
 
 fn at_item_end(c: &Cc) -> bool {
@@ -65,6 +80,8 @@ fn leave_inline(c: &mut Cc, old: usize) {
 
 fn scan_structs(c: &mut Cc) {
     while at_item_end(c) == false {
+        c.in_pub = 0;
+        take_pub(c);
         if eat(c, lex::kind_struct()) {
             scan_struct(c);
         } else if eat(c, lex::kind_enum()) {
@@ -88,6 +105,10 @@ fn scan_struct(c: &mut Cc) {
     expect(c, lex::kind_ident());
     let raw: usize = intern_tok(c, i);
     let name: usize = qualify_def(c, raw);
+    if tab::lookup_struct(&c.tab, name) < buf_len(&c.tab.st_fcnt) {
+        diag::mark_now(c, "K0101", "duplicate struct");
+    }
+    imp::note_def(c, raw, name);
     push_u32(&mut c.tab.st_name, name);
     let foff: usize = buf_len(&c.tab.st_ftys) / 6;
     push_u32(&mut c.tab.st_foff, foff);
@@ -113,7 +134,12 @@ fn scan_struct(c: &mut Cc) {
 fn scan_enum(c: &mut Cc) {
     let i: usize = c.i;
     expect(c, lex::kind_ident());
-    let name: usize = qualify_def(c, intern_tok(c, i));
+    let raw: usize = intern_tok(c, i);
+    let name: usize = qualify_def(c, raw);
+    if tab::lookup_enum(&c.tab, name) < buf_len(&c.tab.en_vcnt) {
+        diag::mark_now(c, "K0101", "duplicate enum");
+    }
+    imp::note_def(c, raw, name);
     push_u32(&mut c.tab.en_name, name);
     let voff: usize = buf_len(&c.tab.en_vname) / 4;
     push_u32(&mut c.tab.en_voff, voff);
@@ -143,13 +169,7 @@ fn qualify_def(c: &mut Cc, name: usize) -> usize {
 }
 
 fn scan_uses(c: &mut Cc) {
-    while peek(c) != lex::kind_eof() {
-        if eat(c, lex::kind_use()) {
-            scan_use(c);
-        } else {
-            bump(c);
-        }
-    }
+    imp::scan_uses(c);
 }
 
 fn scan_attr(c: &mut Cc) {
@@ -198,10 +218,12 @@ fn skip_req_finite(c: &mut Cc) -> i32 {
 
 fn scan_items(c: &mut Cc) {
     while at_item_end(c) == false {
+        c.in_pub = 0;
+        take_pub(c);
         if eat(c, lex::kind_hash()) {
             scan_attr(c);
         } else if eat(c, lex::kind_use()) {
-            scan_use(c);
+            imp::scan_use(c);
         } else if eat(c, lex::kind_async()) {
             c.in_async = 1;
             expect(c, lex::kind_fn());
@@ -235,24 +257,12 @@ fn skip_struct(c: &mut Cc) {
     skip_braces(c);
 }
 
-fn scan_use(c: &mut Cc) {
-    let m: usize = c.i;
-    expect(c, lex::kind_ident());
-    expect(c, lex::kind_coloncolon());
-    let n: usize = c.i;
-    expect(c, lex::kind_ident());
-    let from: usize = intern_tok(c, n);
-    let module: usize = intern_tok(c, m);
-    let to: usize = intern_join(&mut c.tab, module, from);
-    add_alias(&mut c.tab, from, to);
-    let _ = eat(c, lex::kind_semi());
-}
-
 fn scan_fn(c: &mut Cc) {
     let i: usize = c.i;
     expect(c, lex::kind_ident());
     let raw: usize = intern_tok(c, i);
     let name: usize = qualify_def(c, raw);
+    imp::note_def(c, raw, name);
     if tab::lookup_fn(&c.tab, name) < buf_len(&c.tab.fn_arity) {
         let mut m: Buf = buf_new();
         util::emit_str(&mut m, "duplicate function `");
@@ -410,24 +420,57 @@ fn skip_extern(c: &mut Cc) {
     skip_braces(c);
 }
 
-fn walk_collect(c: &mut Cc, path: str, module: str, structs_only: i32) {
-    let mods: Buf = cx::collect_mod_names(c, path);
-    let n: usize = buf_len(&mods) / 4;
+fn load_named_collect(c: &mut Cc, parent: str, name: str, structs_only: i32) {
+    let file: str = sibling_path(parent, name);
+    let dir: str = util::sibling_dir(parent, name);
+    let has_file: i32 = mods::file_is_reg(file);
+    let has_dir: i32 = mods::dir_ok(dir);
+    if has_file == 1 && has_dir == 1 {
+        mark_mod_conflict(c, name);
+        return;
+    }
+    if has_file == 1 {
+        walk_collect(c, file, name, structs_only);
+        return;
+    }
+    if has_dir == 1 {
+        walk_dir_collect(c, dir, name, structs_only);
+        return;
+    }
+    mark_missing_mod(c, name);
+}
+
+fn walk_dir_collect(c: &mut Cc, dir: str, module: str, structs_only: i32) {
+    let members: Buf = mods::list_kr_members(dir);
+    if mods::list_failed(&members) || mods::name_count(&members) == 0 {
+        mark_missing_mod(c, module);
+        return;
+    }
+    let n: usize = mods::name_count(&members);
     let mut i: usize = 0;
     while i < n {
-        let name_id: usize = read_u32(&mods, i);
+        walk_collect(c, mods::member_path(dir, &members, i), module, structs_only);
+        i = i + 1;
+    }
+}
+
+fn walk_collect(c: &mut Cc, path: str, module: str, structs_only: i32) {
+    let found: Buf = cx::collect_mod_names(c, path);
+    let n: usize = buf_len(&found) / 4;
+    let mut i: usize = 0;
+    while i < n {
+        let name_id: usize = read_u32(&found, i);
         if already_loaded(&c.tab, name_id) == false {
             mark_loaded(&mut c.tab, name_id);
             let name: str = cx::buf_name(c, name_id);
-            let child: str = sibling_path(path, name);
-            if need_mod(c, child, name) == 1 {
-                walk_collect(c, child, name, structs_only);
-            }
+            load_named_collect(c, path, name, structs_only);
         }
         i = i + 1;
     }
     load_tokens(c, path);
     cx::set_prefix(c, module);
+    c.in_pub = 0;
+    imp::clear_aliases(c);
     if structs_only == 1 {
         scan_uses(c);
         c.i = 0;
@@ -437,24 +480,58 @@ fn walk_collect(c: &mut Cc, path: str, module: str, structs_only: i32) {
     }
 }
 
-fn walk_emit(c: &mut Cc, path: str, module: str) {
-    let mods: Buf = cx::collect_mod_names(c, path);
-    let n: usize = buf_len(&mods) / 4;
+fn load_named_emit(c: &mut Cc, parent: str, name: str) {
+    let file: str = sibling_path(parent, name);
+    let dir: str = util::sibling_dir(parent, name);
+    let has_file: i32 = mods::file_is_reg(file);
+    let has_dir: i32 = mods::dir_ok(dir);
+    if has_file == 1 && has_dir == 1 {
+        mark_mod_conflict(c, name);
+        return;
+    }
+    if has_file == 1 {
+        walk_emit(c, file, name);
+        return;
+    }
+    if has_dir == 1 {
+        walk_dir_emit(c, dir, name);
+        return;
+    }
+    mark_missing_mod(c, name);
+}
+
+fn walk_dir_emit(c: &mut Cc, dir: str, module: str) {
+    let members: Buf = mods::list_kr_members(dir);
+    if mods::list_failed(&members) || mods::name_count(&members) == 0 {
+        mark_missing_mod(c, module);
+        return;
+    }
+    let n: usize = mods::name_count(&members);
     let mut i: usize = 0;
     while i < n {
-        let name_id: usize = read_u32(&mods, i);
+        walk_emit(c, mods::member_path(dir, &members, i), module);
+        i = i + 1;
+    }
+}
+
+fn walk_emit(c: &mut Cc, path: str, module: str) {
+    let found: Buf = cx::collect_mod_names(c, path);
+    let n: usize = buf_len(&found) / 4;
+    let mut i: usize = 0;
+    while i < n {
+        let name_id: usize = read_u32(&found, i);
         if already_loaded(&c.tab, name_id) == false {
             mark_loaded(&mut c.tab, name_id);
             let name: str = cx::buf_name(c, name_id);
-            let child: str = sibling_path(path, name);
-            if need_mod(c, child, name) == 1 {
-                walk_emit(c, child, name);
-            }
+            load_named_emit(c, path, name);
         }
         i = i + 1;
     }
     load_tokens(c, path);
     cx::set_prefix(c, module);
+    imp::clear_aliases(c);
+    scan_uses(c);
+    c.i = 0;
     emit_items(c);
 }
 
@@ -467,7 +544,9 @@ fn skip_enum(c: &mut Cc) {
 
 fn emit_items(c: &mut Cc) {
     while at_item_end(c) == false {
-        if peek(c) == lex::kind_extern() {
+        if eat(c, lex::kind_use()) {
+            imp::scan_use(c);
+        } else if peek(c) == lex::kind_extern() {
             skip_extern(c);
         } else if eat(c, lex::kind_async()) {
             emit::emit_fn(c);
@@ -492,6 +571,7 @@ fn emit_items(c: &mut Cc) {
 }
 
 fn compile_path(c: &mut Cc, path: str) -> i32 {
+    c.bind_use = 1;
     walk_collect(c, path, "", 1);
     c.tab.loaded = buf_new();
     walk_collect(c, path, "", 0);
@@ -499,6 +579,7 @@ fn compile_path(c: &mut Cc, path: str) -> i32 {
     emit_ty::emit_preamble(c);
     ovf::emit_helpers(c);
     c.tab.loaded = buf_new();
+    c.bind_use = 2;
     walk_emit(c, path, "");
     emit_ty::emit_protos(c);
     if c.abi == 0 {
