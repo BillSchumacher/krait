@@ -1,0 +1,10 @@
+fn add(a: i32, b: i32) -> i32
+    requires { a >= 0 && a <= 1000 && b >= 0 && b <= 1000 }
+{
+    a + b
+}
+
+#[test]
+fn adds_two() -> i32 {
+    if add(2, 3) == 5 { 0 } else { 1 }
+}

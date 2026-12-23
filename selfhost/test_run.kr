@@ -1,0 +1,488 @@
+// Native `krait test` driver: path walk, filters, isolation, and summaries.
+mod telemetry;
+mod test_case;
+mod test_disc;
+mod test_os;
+mod test_rep;
+mod util;
+use test_case::Cfg;
+use test_case::Outcome;
+use test_disc::Disc;
+use util::emit_str;
+
+struct Job {
+    path: str,
+    filters: str,
+    json: i32,
+    list: i32,
+    fail_fast: i32,
+    keep: i32,
+    jobs: i32,
+    bad: i32,
+    bad_opt: str,
+    cfg: Cfg,
+    nfilter: usize,
+    saw_unproved: i32,
+}
+
+struct Acc {
+    rows: str,
+    passed: usize,
+    failed: usize,
+    errors: usize,
+    skipped: usize,
+    filtered: usize,
+    timeout: usize,
+    ran: usize,
+    stop: i32,
+    seq: usize,
+    pid: str,
+    scratch: str,
+}
+
+fn blank_cfg() -> Cfg {
+    Cfg {
+        target: "",
+        runtime: "",
+        static_link: 1,
+        unproved: 1,
+        debug: 0,
+        release: 0,
+        solver: "",
+        cache_dir: "",
+        binp: "",
+        keep: 0,
+        scratch: "",
+        telemetry: 0,
+        telemetry_out: "",
+        timeout_ms: 30000,
+        prove: 0,
+    }
+}
+
+fn parse_job() -> Job {
+    let mut job: Job = Job {
+        path: "",
+        filters: "",
+        json: 0,
+        list: 0,
+        fail_fast: 0,
+        keep: 0,
+        jobs: 1,
+        bad: 0,
+        bad_opt: "",
+        cfg: blank_cfg(),
+        nfilter: 0,
+        saw_unproved: 0,
+    };
+    let mut i: usize = 2;
+    while i < arg_count() {
+        let a: str = arg(i);
+        if test_os::str_eq(a, "--json") { job.json = 1; i = i + 1; }
+        else if test_os::str_eq(a, "--list") { job.list = 1; i = i + 1; }
+        else if test_os::str_eq(a, "--fail-fast") { job.fail_fast = 1; i = i + 1; }
+        else if test_os::str_eq(a, "--keep-artifacts") { job.keep = 1; job.cfg.keep = 1; i = i + 1; }
+        else if test_os::str_eq(a, "--static") { job.cfg.static_link = 1; i = i + 1; }
+        else if test_os::str_eq(a, "--dynamic") { job.cfg.static_link = 0; i = i + 1; }
+        else if test_os::str_eq(a, "--unproved") { job.cfg.unproved = 1; job.saw_unproved = 1; i = i + 1; }
+        else if test_os::str_eq(a, "--prove") { job.cfg.prove = 1; job.cfg.unproved = 0; i = i + 1; }
+        else if test_os::str_eq(a, "--debug") { job.cfg.unproved = 1; job.cfg.debug = 1; job.saw_unproved = 1; i = i + 1; }
+        else if test_os::str_eq(a, "--release") { job.cfg.release = 1; i = i + 1; }
+        else if test_os::str_eq(a, "--telemetry") { job.cfg.telemetry = 1; i = i + 1; }
+        else if test_os::str_eq(a, "--deep") { i = i + 1; }
+        else if valued(a) {
+            i = take_val(&mut job, a, i);
+            if job.bad != 0 { return job; }
+        } else if str_len(a) > 0 && str_byte(a, 0) == 45 {
+            job.bad = 2;
+            job.bad_opt = a;
+            return job;
+        } else {
+            job.path = a;
+            i = i + 1;
+        }
+    }
+    job
+}
+
+fn valued(a: str) -> bool {
+    test_os::str_eq(a, "--filter") || test_os::str_eq(a, "--jobs") || test_os::str_eq(a, "--target") || test_os::str_eq(a, "--runtime") || test_os::str_eq(a, "-o") || test_os::str_eq(a, "--solver") || test_os::str_eq(a, "--cache-dir") || test_os::str_eq(a, "--telemetry-out") || test_os::str_eq(a, "--timeout-ms")
+}
+
+fn take_val(job: &mut Job, a: str, i: usize) -> usize {
+    let n: usize = i + 1;
+    if n >= arg_count() {
+        job.bad = 2;
+        job.bad_opt = a;
+        return n;
+    }
+    let v: str = arg(n);
+    if test_os::str_eq(a, "--filter") {
+        job.filters = add_filter(job.filters, v);
+        job.nfilter = job.nfilter + 1;
+    } else if test_os::str_eq(a, "--jobs") {
+        job.jobs = test_os::parse_usize(v) as i32;
+        if job.jobs < 1 { job.jobs = 1; }
+    } else if test_os::str_eq(a, "--target") { job.cfg.target = v; }
+    else if test_os::str_eq(a, "--runtime") { job.cfg.runtime = v; }
+    else if test_os::str_eq(a, "-o") { job.cfg.binp = v; }
+    else if test_os::str_eq(a, "--solver") { job.cfg.solver = v; }
+    else if test_os::str_eq(a, "--timeout-ms") {
+        if test_os::parse_usize_ok(v) == 0 {
+            job.bad = 2;
+            job.bad_opt = a;
+        } else {
+            job.cfg.timeout_ms = test_os::parse_usize(v);
+        }
+    }
+    else if test_os::str_eq(a, "--cache-dir") { job.cfg.cache_dir = v; }
+    else if test_os::str_eq(a, "--telemetry-out") {
+        if str_len(v) > 0 && str_byte(v, 0) == 45 {
+            job.bad = 2;
+            job.bad_opt = a;
+        } else {
+            job.cfg.telemetry_out = v;
+            job.cfg.telemetry = 1;
+        }
+    }
+    n + 1
+}
+
+fn add_filter(text: str, one: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, text);
+    emit_str(&mut b, one);
+    buf_push(&mut b, 10);
+    buf_str(&b)
+}
+
+fn resolve_path(path: str) -> str {
+    if str_len(path) > 0 { return path; }
+    if test_os::is_file("krait.toml") == 1 { return "."; }
+    if test_os::is_dir("tests") == 1 { return "tests"; }
+    ""
+}
+
+fn id_match(id: str, filters: str, nfilter: usize) -> i32 {
+    if nfilter == 0 { return 1; }
+    let n: usize = test_os::line_count(filters);
+    let mut i: usize = 0;
+    while i < n {
+        let one: str = test_os::nth_line(filters, i);
+        if str_len(one) > 0 && test_os::has_sub(id, one) { return 1; }
+        i = i + 1;
+    }
+    0
+}
+
+fn make_dir(id: str, acc: &mut Acc) -> str {
+    let root: str = test_os::tmp_root();
+    if str_len(root) == 0 { return ""; }
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, root);
+    emit_str(&mut b, "/krait-test-");
+    emit_str(&mut b, test_os::sanitize(id));
+    emit_str(&mut b, "-");
+    emit_str(&mut b, acc.pid);
+    emit_str(&mut b, "-");
+    util::emit_usize(&mut b, acc.seq);
+    acc.seq = acc.seq + 1;
+    let dir: str = buf_str(&b);
+    if test_os::mkdir_p(dir) != 0 { return ""; }
+    dir
+}
+
+fn cleanup(dir: str, keep: i32) {
+    if keep == 0 && str_len(dir) > 0 { let drop_dir: i32 = test_os::rm_rf(dir); }
+}
+
+fn record(job: &Job, acc: &mut Acc, id: str, kind: str, out: Outcome, legacy: i32) {
+    acc.ran = acc.ran + 1;
+    if test_os::str_eq(out.status, "passed") { acc.passed = acc.passed + 1; }
+    else if test_os::str_eq(out.status, "timeout") { acc.timeout = acc.timeout + 1; }
+    else if test_os::str_eq(out.status, "error") { acc.errors = acc.errors + 1; acc.failed = acc.failed + 1; }
+    else { acc.failed = acc.failed + 1; }
+    if job.fail_fast == 1 && test_os::str_eq(out.status, "passed") == false { acc.stop = 1; }
+    let row: str = test_rep::json_row(id, kind, out.status, out.duration_us, out.exit_code, out.message, out.diags);
+    acc.rows = test_rep::append_row(acc.rows, row);
+    if legacy == 1 && job.json == 0 {
+        legacy_print(id, out);
+    } else if job.list == 0 {
+        test_rep::human_row(job.json, out.status, id, out.duration_us / 1000, out.message);
+    }
+}
+
+fn legacy_print(path: str, out: Outcome) {
+    if test_os::str_eq(out.status, "passed") {
+        let mut b: Buf = buf_new();
+        emit_str(&mut b, "test ok: ");
+        emit_str(&mut b, path);
+        test_rep::print_line(buf_str(&b));
+        return;
+    }
+    if test_os::str_eq(out.message, "test build failed") {
+        test_rep::eprint_line("test build failed");
+        return;
+    }
+    if test_os::str_eq(out.status, "timeout") {
+        test_rep::eprint_line("TIME timed out");
+        return;
+    }
+    test_rep::eprint_line(out.message);
+}
+
+fn run_one_file(job: &Job, acc: &mut Acc, path: str, id: str, single: i32) -> i32 {
+    if test_os::is_file(path) == 0 {
+        test_rep::eprint_line("cannot read test file");
+        return 1;
+    }
+    let src: str = read_file(path);
+    let d: Disc = test_disc::discover(src);
+    if d.mode == 0 {
+        acc.skipped = acc.skipped + 1;
+        return 0;
+    }
+    if d.mode == 4 {
+        return run_disc_err(job, acc, id, d);
+    }
+    if d.mode == 2 { return run_unit(job, acc, path, id, d); }
+    if d.mode == 1 { return run_fix(job, acc, path, id, d, single); }
+    run_main_mode(job, acc, path, id, d, single)
+}
+
+fn run_disc_err(job: &Job, acc: &mut Acc, id: str, d: Disc) -> i32 {
+    if id_match(id, job.filters, job.nfilter) == 0 { return 0; }
+    acc.filtered = acc.filtered + 1;
+    if job.list == 1 {
+        test_rep::print_line(id);
+        return 0;
+    }
+    let mut out: Outcome = test_case::blank_out();
+    if test_os::str_eq(d.err, "K0602") { out.status = "error"; }
+    else { out.status = "failed"; }
+    out.message = test_disc::err_msg(d.err);
+    record(job, acc, id, "main", out, 0);
+    0
+}
+
+fn run_main_mode(job: &Job, acc: &mut Acc, path: str, id: str, d: Disc, single: i32) -> i32 {
+    if id_match(id, job.filters, job.nfilter) == 0 { return 0; }
+    acc.filtered = acc.filtered + 1;
+    if job.list == 1 {
+        test_rep::print_line(id);
+        return 0;
+    }
+    if acc.stop == 1 { return 0; }
+    let dir: str = make_dir(id, acc);
+    if str_len(dir) == 0 { return 1; }
+    let mut bin: str = test_os::join2(dir, "case.bin");
+    if single == 1 && str_len(job.cfg.binp) > 0 { bin = job.cfg.binp; }
+    let out: Outcome = test_case::run_main(path, bin, &job.cfg, d.unproved);
+    let legacy: i32 = if single == 1 && job.json == 0 { 1 } else { 0 };
+    record(job, acc, id, "main", out, legacy);
+    if str_len(job.cfg.binp) == 0 || single == 0 { cleanup(dir, job.keep); }
+    else { cleanup(dir, job.keep); }
+    0
+}
+
+fn run_fix(job: &Job, acc: &mut Acc, path: str, id: str, d: Disc, single: i32) -> i32 {
+    if id_match(id, job.filters, job.nfilter) == 0 { return 0; }
+    acc.filtered = acc.filtered + 1;
+    if job.list == 1 {
+        test_rep::print_line(id);
+        return 0;
+    }
+    if acc.stop == 1 { return 0; }
+    let kind: str = test_disc::fixture_kind(&d);
+    let mut out: Outcome = test_case::blank_out();
+    let mut dir: str = "";
+    if test_os::str_eq(kind, "expect-exit") {
+        dir = make_dir(id, acc);
+        if str_len(dir) == 0 { return 1; }
+        let mut bin: str = test_os::join2(dir, "case.bin");
+        if single == 1 && str_len(job.cfg.binp) > 0 { bin = job.cfg.binp; }
+        out = test_case::run_expect_exit(path, bin, &job.cfg, &d);
+        cleanup(dir, job.keep);
+    } else {
+        out = test_case::run_fixture_check(path, &job.cfg, &d);
+    }
+    record(job, acc, id, kind, out, 0);
+    0
+}
+
+fn run_unit(job: &Job, acc: &mut Acc, path: str, id: str, d: Disc) -> i32 {
+    let mut selected: usize = 0;
+    let mut i: usize = 0;
+    while i < d.ntests {
+        let tid: str = unit_id(id, test_disc::nth_test(&d, i));
+        if id_match(tid, job.filters, job.nfilter) == 1 { selected = selected + 1; }
+        i = i + 1;
+    }
+    if selected == 0 { return 0; }
+    acc.filtered = acc.filtered + selected;
+    if job.list == 1 {
+        i = 0;
+        while i < d.ntests {
+            let tid: str = unit_id(id, test_disc::nth_test(&d, i));
+            if id_match(tid, job.filters, job.nfilter) == 1 { test_rep::print_line(tid); }
+            i = i + 1;
+        }
+        return 0;
+    }
+    if acc.stop == 1 { return 0; }
+    let dir: str = make_dir(id, acc);
+    if str_len(dir) == 0 { return 1; }
+    let unit_path: str = test_case::write_unit_src(path, dir, &d);
+    let bin: str = test_os::join2(dir, "case.bin");
+    let unit_unproved: i32 = if job.cfg.prove == 1 { 0 } else { 1 };
+    if str_len(unit_path) == 0 || test_case::build_bin(unit_path, bin, &job.cfg, unit_unproved) != 0 {
+        let mut out: Outcome = test_case::blank_out();
+        out.message = "test build failed";
+        record(job, acc, id, "unit", out, 0);
+        cleanup(dir, job.keep);
+        return 0;
+    }
+    i = 0;
+    while i < d.ntests {
+        if acc.stop == 1 { i = d.ntests; }
+        else {
+        let name: str = test_disc::nth_test(&d, i);
+        let tid: str = unit_id(id, name);
+        if id_match(tid, job.filters, job.nfilter) == 1 {
+            let out: Outcome = test_case::run_unit_one(bin, name, &job.cfg);
+            record(job, acc, tid, "unit", out, 0);
+        }
+        i = i + 1;
+        }
+    }
+    cleanup(dir, job.keep);
+    0
+}
+
+fn unit_id(path: str, name: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, path);
+    emit_str(&mut b, "::");
+    emit_str(&mut b, name);
+    buf_str(&b)
+}
+
+fn walk_dir(job: &Job, acc: &mut Acc, root: str) -> i32 {
+    let listp: str = test_os::join2(acc.scratch, "list.txt");
+    if test_os::list_kr(root, listp) != 0 {
+        test_rep::eprint_line("test walk failed");
+        return 1;
+    }
+    let text: str = read_file(listp);
+    let drop_list: i32 = test_os::rm_rf(listp);
+    let n: usize = test_os::line_count(text);
+    let mut i: usize = 0;
+    while i < n {
+        if acc.stop == 1 { i = n; }
+        else {
+        let path: str = test_os::nth_line(text, i);
+        if str_len(path) > 0 && test_os::path_skipped(path) == 0 {
+            let id: str = walk_id(root, path);
+            if run_one_file(job, acc, path, id, 0) != 0 { return 1; }
+        }
+        i = i + 1;
+        }
+    }
+    0
+}
+
+fn walk_id(root: str, path: str) -> str {
+    if test_os::str_eq(root, ".") { return path; }
+    let rel: str = test_os::rel_from(root, path);
+    if test_os::str_eq(rel, path) { return path; }
+    test_os::join2(root, rel)
+}
+
+fn finish(job: &Job, acc: &Acc, t0: usize) -> i32 {
+    let t1: usize = test_os::now_us(test_os::join2(acc.scratch, "clock.txt"));
+    let dur: usize = test_case::elapsed(t0, t1);
+    if job.list == 1 { return 0; }
+    if acc.filtered == 0 && job.nfilter > 0 {
+        let mut b: Buf = buf_new();
+        emit_str(&mut b, "no tests matched filters: ");
+        emit_str(&mut b, job.filters);
+        test_rep::eprint_line(buf_str(&b));
+        if job.json == 1 {
+            print_str(test_rep::json_report(acc.rows, 0, 0, 0, 0, acc.skipped, 0, dur));
+        }
+        return 1;
+    }
+    if job.json == 1 {
+        print_str(test_rep::json_report(acc.rows, acc.ran, acc.passed, acc.failed, acc.timeout, acc.skipped, acc.filtered, dur));
+    } else if acc.ran > 0 {
+        test_rep::human_summary(0, acc.passed, acc.ran, dur / 1000);
+    }
+    if acc.failed > 0 || acc.timeout > 0 { 1 } else { 0 }
+}
+
+fn run() -> i32 {
+    let mut job: Job = parse_job();
+    if job.cfg.prove == 1 && job.saw_unproved == 1 {
+        test_rep::eprint_line("cannot combine --prove and --unproved");
+        return 2;
+    }
+    if job.bad != 0 {
+        let mut b: Buf = buf_new();
+        emit_str(&mut b, "unknown option `");
+        emit_str(&mut b, job.bad_opt);
+        emit_str(&mut b, "`");
+        test_rep::eprint_line(buf_str(&b));
+        return 2;
+    }
+    let path: str = resolve_path(job.path);
+    if str_len(path) == 0 {
+        test_rep::eprint_line("missing test path");
+        return 2;
+    }
+    let single: i32 = test_os::is_file(path);
+    if single == 0 && test_os::is_dir(path) == 0 {
+        test_rep::eprint_line("cannot read test path");
+        return 2;
+    }
+    if single == 0 && str_len(job.cfg.binp) > 0 {
+        test_rep::eprint_line("-o is only valid for a single test file");
+        return 2;
+    }
+    let extra: str = if str_len(job.cfg.binp) > 0 { test_case::with_dot_c(job.cfg.binp) } else { "" };
+    let clash: i32 = telemetry::blocked(job.cfg.telemetry_out, path, job.cfg.binp, extra);
+    if clash != 0 { return clash; }
+    let scratch: str = test_os::alloc_run_dir();
+    if str_len(scratch) == 0 {
+        test_rep::eprint_line("test scratch dir failed");
+        return 1;
+    }
+    job.cfg.scratch = scratch;
+    let t0: usize = test_os::now_us(test_os::join2(scratch, "clock.txt"));
+    let mut acc: Acc = Acc {
+        rows: "",
+        passed: 0,
+        failed: 0,
+        errors: 0,
+        skipped: 0,
+        filtered: 0,
+        timeout: 0,
+        ran: 0,
+        stop: 0,
+        seq: 0,
+        pid: test_os::pid_str(test_os::join2(scratch, "pid.txt")),
+        scratch: scratch,
+    };
+    let mut rc: i32 = 0;
+    if single == 1 {
+        rc = run_one_file(&job, &mut acc, path, path, 1);
+    } else {
+        rc = walk_dir(&job, &mut acc, path);
+    }
+    if rc != 0 {
+        let drop_fail: i32 = test_os::rm_rf(scratch);
+        return 1;
+    }
+    let out: i32 = finish(&job, &acc, t0);
+    let drop_scratch: i32 = test_os::rm_rf(scratch);
+    out
+}

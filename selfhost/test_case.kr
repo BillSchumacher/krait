@@ -1,0 +1,548 @@
+// Compile and run one discovered test file: unit harness, main, or fixtures.
+mod cc;
+mod cx;
+mod diag;
+mod emit_ty;
+mod link;
+mod objcache;
+mod telemetry;
+mod test_disc;
+mod test_os;
+mod util;
+use cx::cc_new;
+use cx::Cc;
+use test_disc::Disc;
+use util::emit_byte;
+use util::emit_str;
+
+struct Cfg {
+    target: str,
+    runtime: str,
+    static_link: i32,
+    unproved: i32,
+    debug: i32,
+    release: i32,
+    solver: str,
+    cache_dir: str,
+    binp: str,
+    keep: i32,
+    scratch: str,
+    telemetry: i32,
+    telemetry_out: str,
+    timeout_ms: usize,
+    prove: i32,
+}
+
+struct Outcome {
+    status: str,
+    exit_code: i32,
+    message: str,
+    diags: str,
+    duration_us: usize,
+}
+
+fn blank_out() -> Outcome {
+    Outcome { status: "error", exit_code: 1, message: "", diags: "", duration_us: 0 }
+}
+
+fn opt_level(cfg: &Cfg) -> i32 {
+    if cfg.release == 1 { return 3; }
+    if cfg.debug == 1 { return 0; }
+    1
+}
+
+fn with_dot_c(bin: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, bin);
+    emit_str(&mut b, ".c");
+    buf_str(&b)
+}
+
+fn with_rt(path: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, path);
+    emit_str(&mut b, ".rt.c");
+    buf_str(&b)
+}
+
+fn emit_runtime(dest: str) -> i32 {
+    let mut c: Cc = cc_new();
+    c.proved = 0;
+    c.abi = 1;
+    if cc::compile_path(&mut c, "selfhost/runtime.kr") != 0 { return 1; }
+    if write_file(dest, emit_ty::finish(&mut c)) != 0 { return 1; }
+    0
+}
+
+fn link_bin(c: &mut Cc, cpath: str, bin: str, cfg: &Cfg) -> i32 {
+    let mut rtc: str = "";
+    let mut rts: str = "";
+    if str_len(cfg.runtime) == 0 {
+        rtc = with_rt(cpath);
+        rts = link::runtime_asm(cfg.target);
+        if emit_runtime(rtc) != 0 { return 1; }
+        telemetry::phase(c, "runtime");
+    }
+    let objs: Buf = objcache::build(c, cpath, cfg.target, opt_level(cfg));
+    let linked: i32 = if buf_len(&objs) != 0 {
+        link::link_objs(&objs, bin, cfg.target, cfg.static_link, cfg.runtime, rtc, rts, opt_level(cfg))
+    } else {
+        link::link_c(cpath, bin, cfg.target, cfg.static_link, cfg.runtime, rtc, rts, opt_level(cfg))
+    };
+    telemetry::phase(c, "link");
+    linked
+}
+
+fn arm(c: &mut Cc, cfg: &Cfg, file_unproved: i32) {
+    if cfg.unproved == 1 || file_unproved == 1 { c.proved = 0; }
+    if str_len(cfg.solver) > 0 { c.solver = cfg.solver; }
+    if str_len(cfg.cache_dir) > 0 { c.cache_dir = cfg.cache_dir; }
+    if cfg.telemetry == 1 { c.telemetry = 1; }
+    if str_len(cfg.telemetry_out) > 0 { c.tel_out = cfg.telemetry_out; }
+}
+
+fn push_flag(cmd: &mut Buf, flag: str, val: str) {
+    if str_len(val) == 0 { return; }
+    emit_byte(cmd, 32);
+    emit_str(cmd, flag);
+    emit_byte(cmd, 32);
+    emit_str(cmd, test_os::sh_quote(val));
+}
+
+fn check_launch(path: str, cfg: &Cfg, file_unproved: i32, proved: i32, do_prove: i32, outp: str, errp: str) -> str {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, test_os::sh_quote(arg(0)));
+    if do_prove == 1 { emit_str(&mut cmd, " prove "); }
+    else { emit_str(&mut cmd, " check "); }
+    emit_str(&mut cmd, test_os::sh_quote(path));
+    emit_str(&mut cmd, " --json");
+    if do_prove == 0 && (proved == 0 || file_unproved == 1) { emit_str(&mut cmd, " --unproved"); }
+    push_flag(&mut cmd, "--solver", cfg.solver);
+    push_flag(&mut cmd, "--cache-dir", cfg.cache_dir);
+    if cfg.telemetry == 1 { emit_str(&mut cmd, " --telemetry"); }
+    push_flag(&mut cmd, "--telemetry-out", cfg.telemetry_out);
+    emit_str(&mut cmd, " > ");
+    emit_str(&mut cmd, test_os::sh_quote(outp));
+    emit_str(&mut cmd, " 2> ");
+    emit_str(&mut cmd, test_os::sh_quote(errp));
+    buf_str(&cmd)
+}
+
+fn check_file(path: str, cfg: &Cfg, file_unproved: i32, proved: i32, do_prove: i32) -> Outcome {
+    let mut out: Outcome = blank_out();
+    let outp: str = test_os::join2(cfg.scratch, "check.stdout");
+    let errp: str = test_os::join2(cfg.scratch, "check.stderr");
+    let mark: str = test_os::join2(cfg.scratch, "check.timeout");
+    let launch: str = check_launch(path, cfg, file_unproved, proved, do_prove, outp, errp);
+    let t0: usize = test_os::now_us(test_os::join2(cfg.scratch, "clock.txt"));
+    let status: i32 = test_os::run_timed_cmd(launch, cfg.timeout_ms, mark);
+    let t1: usize = test_os::now_us(test_os::join2(cfg.scratch, "clock.txt"));
+    out.duration_us = elapsed(t0, t1);
+    if status < 0 {
+        out.status = "timeout";
+        out.exit_code = 0 - 1;
+        out.message = "timed out";
+        out.diags = "[]";
+        return out;
+    }
+    out.exit_code = status;
+    if file_ok(outp) == 1 { out.diags = read_file(outp); }
+    else { out.diags = "[]"; }
+    if file_ok(errp) == 1 { out.message = read_file(errp); }
+    if status == 0 {
+        out.status = "passed";
+        out.message = "";
+        if str_len(out.diags) == 0 { out.diags = "[]"; }
+    } else if status == 1 {
+        out.status = "failed";
+    } else {
+        out.status = "error";
+        if str_len(out.message) == 0 { out.message = "check invocation failed"; }
+    }
+    out
+}
+
+fn elapsed(t0: usize, t1: usize) -> usize {
+    if t1 >= t0 { t1 - t0 } else { 0 }
+}
+
+fn build_bin(path: str, bin: str, cfg: &Cfg, file_unproved: i32) -> i32 {
+    let mut c: Cc = cc_new();
+    arm(&mut c, cfg, file_unproved);
+    telemetry::begin(&mut c);
+    if cc::compile_path(&mut c, path) != 0 {
+        let _wrote: i32 = telemetry::finish(&mut c);
+        eprint_str(diag::build_line(&c));
+        return 1;
+    }
+    let cpath: str = with_dot_c(bin);
+    if write_file(cpath, emit_ty::finish(&mut c)) != 0 {
+        let _wrote: i32 = telemetry::finish(&mut c);
+        return 1;
+    }
+    if link_bin(&mut c, cpath, bin, cfg) != 0 {
+        let _wrote: i32 = telemetry::finish(&mut c);
+        eprint_str("test link failed");
+        return 1;
+    }
+    telemetry::finish(&mut c)
+}
+
+fn run_bin(bin: str, arg1: str, cfg: &Cfg) -> i32 {
+    let mark: str = test_os::join2(test_os::dirname(bin), "timeout.mark");
+    test_os::run_timed(bin, arg1, cfg.timeout_ms, mark)
+}
+
+fn apply_status(out: &mut Outcome, status: i32) {
+    out.exit_code = status;
+    if status == 0 {
+        out.status = "passed";
+        out.message = "";
+        return;
+    }
+    if status < 0 {
+        out.status = "timeout";
+        out.exit_code = 0 - 1;
+        out.message = "timed out";
+        return;
+    }
+    out.status = "failed";
+    out.message = fail_exit(status);
+}
+
+fn run_main(path: str, bin: str, cfg: &Cfg, file_unproved: i32) -> Outcome {
+    let mut out: Outcome = blank_out();
+    if build_bin(path, bin, cfg, file_unproved) != 0 {
+        out.message = "test build failed";
+        out.status = "error";
+        return out;
+    }
+    let t0: usize = test_os::now_us(test_os::join2(test_os::dirname(bin), "clock.txt"));
+    let status: i32 = run_bin(bin, "", cfg);
+    let t1: usize = test_os::now_us(test_os::join2(test_os::dirname(bin), "clock.txt"));
+    out.duration_us = elapsed(t0, t1);
+    apply_status(&mut out, status);
+    out
+}
+
+fn fail_exit(status: i32) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "test failed: exit status: ");
+    util::emit_usize(&mut b, status as usize);
+    buf_str(&b)
+}
+
+fn run_unit_one(bin: str, name: str, cfg: &Cfg) -> Outcome {
+    let mut out: Outcome = blank_out();
+    let t0: usize = test_os::now_us(test_os::join2(test_os::dirname(bin), "clock.txt"));
+    let status: i32 = run_bin(bin, name, cfg);
+    let t1: usize = test_os::now_us(test_os::join2(test_os::dirname(bin), "clock.txt"));
+    out.duration_us = elapsed(t0, t1);
+    apply_status(&mut out, status);
+    out
+}
+
+fn copy_mods(src_path: str, dest_dir: str) -> i32 {
+    let src: str = read_file(src_path);
+    let mut i: usize = 0;
+    while i < str_len(src) {
+        if at_mod(src, i) {
+            let name: str = mod_name(src, i);
+            if str_len(name) > 0 {
+                let child: str = test_os::join2(test_os::dirname(src_path), cat_kr(name));
+                let dest: str = test_os::join2(dest_dir, cat_kr(name));
+                if test_os::is_file(child) == 1 {
+                    if test_os::cp_file(child, dest) != 0 { return 1; }
+                    if copy_mods(child, dest_dir) != 0 { return 1; }
+                }
+            }
+        }
+        i = i + 1;
+    }
+    0
+}
+
+fn cat_kr(name: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, name);
+    emit_str(&mut b, ".kr");
+    buf_str(&b)
+}
+
+fn at_mod(src: str, i: usize) -> bool {
+    if i > 0 {
+        let prev: u8 = str_byte(src, i - 1);
+        if (prev >= 65 && prev <= 90) || (prev >= 97 && prev <= 122) || (prev >= 48 && prev <= 57) || prev == 95 {
+            return false;
+        }
+    }
+    test_disc::starts_kw(src, i, "mod")
+}
+
+fn mod_name(src: str, i: usize) -> str {
+    let mut p: usize = i + 3;
+    while p < str_len(src) && (str_byte(src, p) == 32 || str_byte(src, p) == 9) { p = p + 1; }
+    test_os::slice(src, p, p + ident_len(src, p))
+}
+
+fn ident_len(src: str, i: usize) -> usize {
+    let mut p: usize = i;
+    while p < str_len(src) {
+        let ch: u8 = str_byte(src, p);
+        let ok: i32 = if (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 95 { 1 } else { 0 };
+        if ok == 0 { return p - i; }
+        p = p + 1;
+    }
+    p - i
+}
+
+fn rename_main(src: str) -> str {
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    let mut in_str: i32 = 0;
+    while i < str_len(src) {
+        let ch: u8 = str_byte(src, i);
+        if in_str == 1 {
+            buf_push(&mut b, ch);
+            if ch == 92 && i + 1 < str_len(src) {
+                buf_push(&mut b, str_byte(src, i + 1));
+                i = i + 2;
+            } else {
+                if ch == 34 { in_str = 0; }
+                i = i + 1;
+            }
+        } else if ch == 34 {
+            in_str = 1;
+            buf_push(&mut b, ch);
+            i = i + 1;
+        } else if ch == 47 && i + 1 < str_len(src) && str_byte(src, i + 1) == 47 {
+            while i < str_len(src) && str_byte(src, i) != 10 {
+                buf_push(&mut b, str_byte(src, i));
+                i = i + 1;
+            }
+        } else if test_disc::starts_kw(src, i, "fn") {
+            i = copy_fn_head(src, i, &mut b);
+        } else {
+            buf_push(&mut b, ch);
+            i = i + 1;
+        }
+    }
+    buf_str(&b)
+}
+
+fn copy_fn_head(src: str, i: usize, b: &mut Buf) -> usize {
+    buf_push(b, str_byte(src, i));
+    buf_push(b, str_byte(src, i + 1));
+    let mut p: usize = i + 2;
+    while p < str_len(src) && (str_byte(src, p) == 32 || str_byte(src, p) == 9 || str_byte(src, p) == 10) {
+        buf_push(b, str_byte(src, p));
+        p = p + 1;
+    }
+    if test_disc::starts_kw(src, p, "main") {
+        emit_str(b, "__krait_saved_main");
+        return p + 4;
+    }
+    p
+}
+
+fn emit_nl(b: &mut Buf) {
+    emit_byte(b, 10);
+}
+
+fn harness_src(d: &Disc) -> str {
+    let mut b: Buf = buf_new();
+    emit_nl(&mut b);
+    emit_str(&mut b, "fn __krait_test_streq(a: str, b: str) -> i32 {");
+    emit_nl(&mut b);
+    emit_str(&mut b, "    if str_len(a) != str_len(b) { return 0; }");
+    emit_nl(&mut b);
+    emit_str(&mut b, "    let mut i: usize = 0;");
+    emit_nl(&mut b);
+    emit_str(&mut b, "    while i < 256 {");
+    emit_nl(&mut b);
+    emit_str(&mut b, "        if i >= str_len(a) { return 1; }");
+    emit_nl(&mut b);
+    emit_str(&mut b, "        if str_byte(a, i) != str_byte(b, i) { return 0; }");
+    emit_nl(&mut b);
+    emit_str(&mut b, "        i = i + 1;");
+    emit_nl(&mut b);
+    emit_str(&mut b, "    }");
+    emit_nl(&mut b);
+    emit_str(&mut b, "    1");
+    emit_nl(&mut b);
+    emit_str(&mut b, "}");
+    emit_nl(&mut b);
+    emit_str(&mut b, "fn main() -> i32 {");
+    emit_nl(&mut b);
+    emit_str(&mut b, "    if arg_count() < 2 { return 2; }");
+    emit_nl(&mut b);
+    emit_str(&mut b, "    let sel: str = arg(1);");
+    emit_nl(&mut b);
+    let mut i: usize = 0;
+    while i < d.ntests {
+        let name: str = test_disc::nth_test(d, i);
+        emit_str(&mut b, "    if __krait_test_streq(sel, ");
+        emit_byte(&mut b, 34);
+        emit_str(&mut b, name);
+        emit_byte(&mut b, 34);
+        emit_str(&mut b, ") == 1 { return ");
+        emit_str(&mut b, name);
+        emit_str(&mut b, "(); }");
+        emit_nl(&mut b);
+        i = i + 1;
+    }
+    emit_str(&mut b, "    2");
+    emit_nl(&mut b);
+    emit_str(&mut b, "}");
+    emit_nl(&mut b);
+    buf_str(&b)
+}
+
+fn write_unit_src(path: str, dest_dir: str, d: &Disc) -> str {
+    if copy_mods(path, dest_dir) != 0 { return ""; }
+    let src: str = rename_main(read_file(path));
+    let mut all: Buf = buf_new();
+    emit_str(&mut all, src);
+    emit_str(&mut all, harness_src(d));
+    let dest: str = test_os::join2(dest_dir, test_os::basename(path));
+    if write_file(dest, buf_str(&all)) != 0 { return ""; }
+    dest
+}
+
+fn run_expect_exit(path: str, bin: str, cfg: &Cfg, d: &Disc) -> Outcome {
+    let mut out: Outcome = run_main(path, bin, cfg, d.unproved);
+    let want: i32 = first_exit(d);
+    if test_os::str_eq(out.status, "error") { return out; }
+    if test_os::str_eq(out.status, "timeout") { return out; }
+    if out.exit_code == want {
+        out.status = "passed";
+        out.message = "";
+    } else {
+        out.status = "failed";
+        out.message = exit_mismatch(want, out.exit_code);
+    }
+    out
+}
+
+fn first_exit(d: &Disc) -> i32 {
+    let n: usize = test_disc::expect_count(d);
+    let mut i: usize = 0;
+    while i < n {
+        let line: str = test_disc::nth_expect(d, i);
+        if test_os::str_eq(test_disc::token_of(line), "expect-exit") {
+            return test_disc::payload_int(line);
+        }
+        i = i + 1;
+    }
+    0
+}
+
+fn exit_mismatch(want: i32, got: i32) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "expected exit ");
+    util::emit_usize(&mut b, want as usize);
+    emit_str(&mut b, ", got ");
+    util::emit_usize(&mut b, got as usize);
+    buf_str(&b)
+}
+
+fn run_fixture_check(path: str, cfg: &Cfg, d: &Disc) -> Outcome {
+    let kind: str = test_disc::fixture_kind(d);
+    if test_os::str_eq(kind, "expect-check") {
+        let mut out: Outcome = check_file(path, cfg, d.unproved, if d.unproved == 1 { 0 } else { 1 }, 0);
+        if test_os::str_eq(out.status, "passed") { return out; }
+        if test_os::str_eq(out.status, "timeout") { return out; }
+        if test_os::str_eq(out.status, "error") { return out; }
+        out.status = "failed";
+        out.message = "expect-check failed";
+        return out;
+    }
+    if test_os::str_eq(kind, "expect-error") {
+        let checked: Outcome = check_file(path, cfg, d.unproved, 1, 0);
+        return match_errors(d, checked);
+    }
+    let proved: Outcome = check_file(path, cfg, 0, 1, 1);
+    match_prove(d, proved)
+}
+
+fn match_errors(d: &Disc, checked: Outcome) -> Outcome {
+    let mut out: Outcome = checked;
+    if test_os::str_eq(out.status, "timeout") { return out; }
+    if test_os::str_eq(out.status, "error") { return out; }
+    if out.exit_code == 0 {
+        out.status = "failed";
+        out.message = "expected error, check passed";
+        return out;
+    }
+    let n: usize = test_disc::expect_count(d);
+    let mut i: usize = 0;
+    while i < n {
+        let line: str = test_disc::nth_expect(d, i);
+        if test_os::str_eq(test_disc::token_of(line), "expect-error") {
+            let code: str = test_disc::payload_code(line);
+            if test_disc::diag_has_code(out.diags, code) == 0 {
+                out.status = "failed";
+                out.message = miss_code(code);
+                return out;
+            }
+            let needle: str = test_disc::payload_needle(line);
+            if str_len(needle) > 0 && test_os::has_sub(out.diags, needle) == false && test_os::has_sub(out.message, needle) == false {
+                out.status = "failed";
+                out.message = "expected needle missing";
+                return out;
+            }
+        }
+        i = i + 1;
+    }
+    out.status = "passed";
+    out.message = "";
+    out
+}
+
+fn miss_code(code: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "expected ");
+    emit_str(&mut b, code);
+    emit_str(&mut b, ", got []");
+    buf_str(&b)
+}
+
+fn match_prove(d: &Disc, checked: Outcome) -> Outcome {
+    let mut out: Outcome = checked;
+    if test_os::str_eq(out.status, "timeout") { return out; }
+    if test_os::str_eq(out.status, "error") { return out; }
+    if out.exit_code == 0 {
+        out.status = "failed";
+        out.message = "expected prove-fail, check passed";
+        return out;
+    }
+    let n: usize = test_disc::expect_count(d);
+    let mut i: usize = 0;
+    let mut want: str = "";
+    while i < n {
+        let line: str = test_disc::nth_expect(d, i);
+        if test_os::str_eq(test_disc::token_of(line), "expect-prove-fail") {
+            want = test_disc::payload_code(line);
+        }
+        i = i + 1;
+    }
+    if str_len(want) >= 5 {
+        if test_disc::proof_code(want) == 0 {
+            out.status = "error";
+            out.message = "K0602 unknown expect directive";
+            return out;
+        }
+        if test_disc::diag_has_code(out.diags, want) == 0 {
+            out.status = "failed";
+            out.message = miss_code(want);
+            return out;
+        }
+    } else if test_disc::diag_has_proof(out.diags) == 0 {
+        out.status = "failed";
+        out.message = "expected proof failure";
+        return out;
+    }
+    out.status = "passed";
+    out.message = "";
+    out
+}
