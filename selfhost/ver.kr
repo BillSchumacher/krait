@@ -1,8 +1,10 @@
 // Compiler and package versions come from git tags, not from a committed file.
-// An exact vMAJOR.MINOR.PATCH tag is the version. An untagged checkout uses
-// the short commit so local and CI builds still have a name.
+// Exact tags are SemVer vMAJOR.MINOR.PATCH with optional -rc.N. An untagged
+// checkout uses the short commit so local and CI builds still have a name.
 mod util;
+mod ver_range;
 use util::emit_str;
+use ver_range::Ver;
 
 fn push_arg(args: &mut Buf, s: str) {
     let mut i: usize = 0;
@@ -54,32 +56,8 @@ fn capture(cmd: str, outp: str) -> str {
     trim_line(read_file(outp))
 }
 
-fn is_digit(ch: u8) -> i32 {
-    if ch >= 48 && ch <= 57 { return 1; }
-    0
-}
-
 fn is_tag(tag: str) -> i32 {
-    if str_len(tag) < 6 { return 0; }
-    if str_byte(tag, 0) != 118 { return 0; }
-    let mut i: usize = 1;
-    let mut dots: usize = 0;
-    let mut digits: usize = 0;
-    while i < str_len(tag) {
-        let ch: u8 = str_byte(tag, i);
-        if ch == 46 {
-            if digits == 0 { return 0; }
-            dots = dots + 1;
-            digits = 0;
-        } else if is_digit(ch) == 1 {
-            digits = digits + 1;
-        } else {
-            return 0;
-        }
-        i = i + 1;
-    }
-    if dots != 2 || digits == 0 { return 0; }
-    1
+    ver_range::is_exact_tag(tag)
 }
 
 fn strip_v(tag: str) -> str {
@@ -192,4 +170,211 @@ fn compiler_version() -> str {
         if str_len(commit) != 0 { return commit; }
     }
     "unknown"
+}
+
+fn push_text(dst: &mut Buf, s: str) {
+    emit_str(dst, s);
+    buf_push(dst, 0);
+}
+
+fn text_at(buf: &Buf, want: usize) -> str {
+    let n: usize = buf_len(buf);
+    let mut i: usize = 0;
+    let mut seen: usize = 0;
+    let mut start: usize = 0;
+    while i < n {
+        if buf_byte(buf, i) == 0 {
+            if seen == want {
+                let mut one: Buf = buf_new();
+                let mut k: usize = start;
+                while k < i {
+                    buf_push(&mut one, buf_byte(buf, k));
+                    k = k + 1;
+                }
+                return buf_str(&one);
+            }
+            seen = seen + 1;
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    ""
+}
+
+fn text_count(buf: &Buf) -> usize {
+    let n: usize = buf_len(buf);
+    let mut i: usize = 0;
+    let mut seen: usize = 0;
+    while i < n {
+        if buf_byte(buf, i) == 0 { seen = seen + 1; }
+        i = i + 1;
+    }
+    seen
+}
+
+fn split_lines(src: str, dst: &mut Buf) {
+    let mut i: usize = 0;
+    let mut start: usize = 0;
+    while i <= str_len(src) {
+        if i == str_len(src) || str_byte(src, i) == 10 {
+            if i > start {
+                let mut one: Buf = buf_new();
+                let mut k: usize = start;
+                while k < i {
+                    let ch: u8 = str_byte(src, k);
+                    if ch != 13 { buf_push(&mut one, ch); }
+                    k = k + 1;
+                }
+                let line: str = buf_str(&one);
+                if str_len(line) != 0 { push_text(dst, line); }
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+}
+
+// List v* tags in a local git checkout. Writes NUL-separated tags into dst.
+fn list_tags_in(dir: str, dst: &mut Buf) -> i32 {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "git -C ");
+    emit_str(&mut cmd, quote(dir));
+    emit_str(&mut cmd, " tag -l 'v*'");
+    let outp: str = ".krait-cache/git-tags.txt";
+    let mut full: Buf = buf_new();
+    emit_str(&mut full, "( ");
+    emit_str(&mut full, buf_str(&cmd));
+    emit_str(&mut full, " ) > ");
+    emit_str(&mut full, quote(outp));
+    emit_str(&mut full, " 2>/dev/null");
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-c");
+    push_arg(&mut args, buf_str(&full));
+    if exec("/bin/sh", &args) != 0 { return 1; }
+    if file_ok(outp) == 0 { return 1; }
+    split_lines(read_file(outp), dst);
+    0
+}
+
+fn tag_from_ls_remote_line(line: str) -> str {
+    let mut tab: usize = 0;
+    let mut found: i32 = 0;
+    let mut i: usize = 0;
+    while i < str_len(line) {
+        if str_byte(line, i) == 9 {
+            tab = i;
+            found = 1;
+        }
+        i = i + 1;
+    }
+    if found == 0 { return ""; }
+    let refn: str = slice_after(line, tab + 1);
+    if starts_with(refn, "refs/tags/") == 0 { return ""; }
+    slice_after(refn, 10)
+}
+
+fn slice_after(s: str, start: usize) -> str {
+    let mut b: Buf = buf_new();
+    let mut i: usize = start;
+    while i < str_len(s) {
+        buf_push(&mut b, str_byte(s, i));
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn starts_with(s: str, lit: str) -> i32 {
+    if str_len(s) < str_len(lit) { return 0; }
+    let mut i: usize = 0;
+    while i < str_len(lit) {
+        if str_byte(s, i) != str_byte(lit, i) { return 0; }
+        i = i + 1;
+    }
+    1
+}
+
+// List tags from git ls-remote --tags --refs <url-or-path>.
+fn list_tags_remote(url: str, dst: &mut Buf) -> i32 {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "git ls-remote --tags --refs ");
+    emit_str(&mut cmd, quote(url));
+    let outp: str = ".krait-cache/git-ls-remote.txt";
+    let mut full: Buf = buf_new();
+    emit_str(&mut full, "( ");
+    emit_str(&mut full, buf_str(&cmd));
+    emit_str(&mut full, " ) > ");
+    emit_str(&mut full, quote(outp));
+    emit_str(&mut full, " 2>/dev/null");
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-c");
+    push_arg(&mut args, buf_str(&full));
+    if exec("/bin/sh", &args) != 0 { return 1; }
+    if file_ok(outp) == 0 { return 1; }
+    let src: str = read_file(outp);
+    let mut lines: Buf = buf_new();
+    split_lines(src, &mut lines);
+    let n: usize = text_count(&lines);
+    let mut i: usize = 0;
+    while i < n {
+        let tag: str = tag_from_ls_remote_line(text_at(&lines, i));
+        if str_len(tag) != 0 { push_text(dst, tag); }
+        i = i + 1;
+    }
+    0
+}
+
+struct TagPick {
+    tag: str,
+    code: i32,
+}
+
+fn pick_best_tag(tags: &Buf, range: str) -> TagPick {
+    let n: usize = text_count(tags);
+    let mut best: str = "";
+    let mut best_ver: Ver = ver_range::bad_ver();
+    let mut i: usize = 0;
+    while i < n {
+        let tag: str = text_at(tags, i);
+        if is_tag(tag) == 1 {
+            if ver_range::matches_range(tag, range) == 1 {
+                let cur: Ver = ver_range::parse_tag(tag);
+                if best_ver.ok == 0 || ver_range::ver_cmp(cur, best_ver) > 0 {
+                    best = tag;
+                    best_ver = cur;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    if str_len(best) != 0 {
+        return TagPick { tag: best, code: 0 };
+    }
+    TagPick { tag: "", code: 8 }
+}
+
+// Pick the highest tag that satisfies range from a local checkout.
+// code: 0 ok, 2 malformed range, 3 malformed version, 8 unsatisfiable.
+fn best_tag_for(dir: str, range: str) -> TagPick {
+    let status: i32 = ver_range::range_status(range);
+    if status != 0 {
+        return TagPick { tag: "", code: status };
+    }
+    let mut tags: Buf = buf_new();
+    if list_tags_in(dir, &mut tags) != 0 {
+        return TagPick { tag: "", code: 8 };
+    }
+    pick_best_tag(&tags, range)
+}
+
+// Pick the highest tag that satisfies range via git ls-remote.
+fn best_tag_for_url(url: str, range: str) -> TagPick {
+    let status: i32 = ver_range::range_status(range);
+    if status != 0 {
+        return TagPick { tag: "", code: status };
+    }
+    let mut tags: Buf = buf_new();
+    if list_tags_remote(url, &mut tags) != 0 {
+        return TagPick { tag: "", code: 8 };
+    }
+    pick_best_tag(&tags, range)
 }

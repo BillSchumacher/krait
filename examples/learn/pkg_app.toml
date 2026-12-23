@@ -1,0 +1,7 @@
+# Example package manifest for the packaging lesson.
+# License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
+name = "app"
+
+[dependencies]
+util = "deps/util"
+"github.com/example/core" = "^1.2.0"

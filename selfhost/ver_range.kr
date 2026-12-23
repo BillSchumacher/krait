@@ -1,0 +1,430 @@
+// Version parsing and range matching for SemVer MAJOR.MINOR.PATCH[-rc.N].
+// Package tags keep a leading v; constraints may omit it.
+// License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
+mod util;
+use util::emit_str;
+
+struct Ver {
+    major: i32,
+    minor: i32,
+    patch: i32,
+    rc: i32,
+    ok: i32,
+}
+
+struct NumParse {
+    val: i32,
+    end: usize,
+    ok: i32,
+}
+
+fn is_digit(ch: u8) -> i32 {
+    if ch >= 48 && ch <= 57 { return 1; }
+    0
+}
+
+fn slice_eq(s: str, start: usize, lit: str) -> i32 {
+    let n: usize = str_len(lit);
+    if start + n > str_len(s) { return 0; }
+    let mut i: usize = 0;
+    while i < n {
+        if str_byte(s, start + i) != str_byte(lit, i) { return 0; }
+        i = i + 1;
+    }
+    1
+}
+
+fn slice_to(s: str, start: usize, end: usize) -> str {
+    let mut b: Buf = buf_new();
+    let mut i: usize = start;
+    while i < end && i < str_len(s) {
+        buf_push(&mut b, str_byte(s, i));
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn bad_num() -> NumParse {
+    NumParse { val: 0, end: 0, ok: 0 }
+}
+
+// Parse a numeric component with no leading zero unless the value is 0.
+fn parse_num(s: str, start: usize) -> NumParse {
+    if start >= str_len(s) { return bad_num(); }
+    if is_digit(str_byte(s, start)) == 0 { return bad_num(); }
+    if str_byte(s, start) == 48 {
+        if start + 1 < str_len(s) && is_digit(str_byte(s, start + 1)) == 1 { return bad_num(); }
+        return NumParse { val: 0, end: start + 1, ok: 1 };
+    }
+    let mut v: i32 = 0;
+    let mut i: usize = start;
+    let mut digits: usize = 0;
+    while i < str_len(s) && is_digit(str_byte(s, i)) == 1 {
+        // Reject values that would overflow signed 32-bit multiply/add.
+        if digits >= 9 { return bad_num(); }
+        let d: i32 = (str_byte(s, i) - 48) as i32;
+        if v > 214748364 { return bad_num(); }
+        if v == 214748364 && d > 7 { return bad_num(); }
+        v = v * 10 + d;
+        digits = digits + 1;
+        i = i + 1;
+    }
+    if digits == 0 { return bad_num(); }
+    NumParse { val: v, end: i, ok: 1 }
+}
+
+fn bad_ver() -> Ver {
+    Ver { major: 0, minor: 0, patch: 0, rc: 0, ok: 0 }
+}
+
+fn parse_version(raw: str) -> Ver {
+    let mut s: str = raw;
+    if str_len(s) == 0 { return bad_ver(); }
+    if str_byte(s, 0) == 118 { s = slice_to(s, 1, str_len(s)); }
+    if str_len(s) == 0 { return bad_ver(); }
+    let major_n: NumParse = parse_num(s, 0);
+    if major_n.ok == 0 { return bad_ver(); }
+    let mut end: usize = major_n.end;
+    if end >= str_len(s) || str_byte(s, end) != 46 { return bad_ver(); }
+    let minor_n: NumParse = parse_num(s, end + 1);
+    if minor_n.ok == 0 { return bad_ver(); }
+    end = minor_n.end;
+    if end >= str_len(s) || str_byte(s, end) != 46 { return bad_ver(); }
+    let patch_n: NumParse = parse_num(s, end + 1);
+    if patch_n.ok == 0 { return bad_ver(); }
+    end = patch_n.end;
+    let mut rc: i32 = 0;
+    if end < str_len(s) {
+        if slice_eq(s, end, "-rc.") == 0 { return bad_ver(); }
+        end = end + 4;
+        let rc_n: NumParse = parse_num(s, end);
+        if rc_n.ok == 0 { return bad_ver(); }
+        rc = rc_n.val;
+        end = rc_n.end;
+        if rc < 1 { return bad_ver(); }
+    }
+    if end != str_len(s) { return bad_ver(); }
+    Ver { major: major_n.val, minor: minor_n.val, patch: patch_n.val, rc: rc, ok: 1 }
+}
+
+fn parse_tag(tag: str) -> Ver {
+    if str_len(tag) == 0 || str_byte(tag, 0) != 118 { return bad_ver(); }
+    parse_version(tag)
+}
+
+// Compare versions: rcN sorts before the matching release.
+fn ver_cmp(a: Ver, b: Ver) -> i32 {
+    if a.major < b.major { return 0 - 1; }
+    if a.major > b.major { return 1; }
+    if a.minor < b.minor { return 0 - 1; }
+    if a.minor > b.minor { return 1; }
+    if a.patch < b.patch { return 0 - 1; }
+    if a.patch > b.patch { return 1; }
+    if a.rc == 0 && b.rc == 0 { return 0; }
+    if a.rc == 0 { return 1; }
+    if b.rc == 0 { return 0 - 1; }
+    if a.rc < b.rc { return 0 - 1; }
+    if a.rc > b.rc { return 1; }
+    0
+}
+
+fn same_base(a: Ver, b: Ver) -> i32 {
+    if a.major == b.major && a.minor == b.minor && a.patch == b.patch { return 1; }
+    0
+}
+
+fn matches_op(cand: Ver, op: str, bound: Ver) -> i32 {
+    if cand.ok == 0 || bound.ok == 0 { return 0; }
+    let c: i32 = ver_cmp(cand, bound);
+    if str_eq_lit(op, "=") == 1 { if c == 0 { return 1; } else { return 0; } }
+    if str_eq_lit(op, ">") == 1 { if c > 0 { return 1; } else { return 0; } }
+    if str_eq_lit(op, ">=") == 1 { if c >= 0 { return 1; } else { return 0; } }
+    if str_eq_lit(op, "<") == 1 { if c < 0 { return 1; } else { return 0; } }
+    if str_eq_lit(op, "<=") == 1 { if c <= 0 { return 1; } else { return 0; } }
+    0
+}
+
+fn str_eq_lit(a: str, lit: str) -> i32 {
+    if str_len(a) != str_len(lit) { return 0; }
+    let mut i: usize = 0;
+    while i < str_len(a) {
+        if str_byte(a, i) != str_byte(lit, i) { return 0; }
+        i = i + 1;
+    }
+    1
+}
+
+fn bump_major(v: Ver) -> Ver {
+    if v.major >= 2147483647 { return bad_ver(); }
+    Ver { major: v.major + 1, minor: 0, patch: 0, rc: 0, ok: 1 }
+}
+
+fn bump_minor(v: Ver) -> Ver {
+    if v.minor >= 2147483647 { return bad_ver(); }
+    Ver { major: v.major, minor: v.minor + 1, patch: 0, rc: 0, ok: 1 }
+}
+
+fn bump_patch(v: Ver) -> Ver {
+    if v.patch >= 2147483647 { return bad_ver(); }
+    Ver { major: v.major, minor: v.minor, patch: v.patch + 1, rc: 0, ok: 1 }
+}
+
+fn caret_upper(v: Ver) -> Ver {
+    if v.major > 0 { return bump_major(v); }
+    if v.minor > 0 { return bump_minor(v); }
+    bump_patch(v)
+}
+
+fn tilde_upper(v: Ver) -> Ver {
+    bump_minor(v)
+}
+
+fn trim_space(s: str) -> str {
+    let mut start: usize = 0;
+    while start < str_len(s) && (str_byte(s, start) == 32 || str_byte(s, start) == 9) {
+        start = start + 1;
+    }
+    let mut end: usize = str_len(s);
+    while end > start && (str_byte(s, end - 1) == 32 || str_byte(s, end - 1) == 9) {
+        end = end - 1;
+    }
+    slice_to(s, start, end)
+}
+
+struct Bound {
+    op: str,
+    ver: Ver,
+    ok: i32,
+}
+
+fn parse_one_bound(raw: str) -> Bound {
+    let s: str = trim_space(raw);
+    if str_len(s) == 0 { return Bound { op: "", ver: bad_ver(), ok: 0 }; }
+    if str_byte(s, 0) == 94 {
+        let v: Ver = parse_version(slice_to(s, 1, str_len(s)));
+        if v.ok == 0 { return Bound { op: "", ver: bad_ver(), ok: 0 }; }
+        return Bound { op: "^", ver: v, ok: 1 };
+    }
+    if str_byte(s, 0) == 126 {
+        let v: Ver = parse_version(slice_to(s, 1, str_len(s)));
+        if v.ok == 0 { return Bound { op: "", ver: bad_ver(), ok: 0 }; }
+        return Bound { op: "~", ver: v, ok: 1 };
+    }
+    if slice_eq(s, 0, ">=") == 1 {
+        let v: Ver = parse_version(slice_to(s, 2, str_len(s)));
+        if v.ok == 0 { return Bound { op: "", ver: bad_ver(), ok: 0 }; }
+        return Bound { op: ">=", ver: v, ok: 1 };
+    }
+    if slice_eq(s, 0, "<=") == 1 {
+        let v: Ver = parse_version(slice_to(s, 2, str_len(s)));
+        if v.ok == 0 { return Bound { op: "", ver: bad_ver(), ok: 0 }; }
+        return Bound { op: "<=", ver: v, ok: 1 };
+    }
+    if str_byte(s, 0) == 62 {
+        let v: Ver = parse_version(slice_to(s, 1, str_len(s)));
+        if v.ok == 0 { return Bound { op: "", ver: bad_ver(), ok: 0 }; }
+        return Bound { op: ">", ver: v, ok: 1 };
+    }
+    if str_byte(s, 0) == 60 {
+        let v: Ver = parse_version(slice_to(s, 1, str_len(s)));
+        if v.ok == 0 { return Bound { op: "", ver: bad_ver(), ok: 0 }; }
+        return Bound { op: "<", ver: v, ok: 1 };
+    }
+    let mut rest: str = s;
+    if str_byte(s, 0) == 61 { rest = slice_to(s, 1, str_len(s)); }
+    let v: Ver = parse_version(rest);
+    if v.ok == 0 { return Bound { op: "", ver: bad_ver(), ok: 0 }; }
+    Bound { op: "=", ver: v, ok: 1 }
+}
+
+fn matches_bound(cand: Ver, b: Bound) -> i32 {
+    if b.ok == 0 || cand.ok == 0 { return 0; }
+    if str_eq_lit(b.op, "^") == 1 {
+        let upper: Ver = caret_upper(b.ver);
+        if upper.ok == 0 { return 0; }
+        if matches_op(cand, ">=", b.ver) == 0 { return 0; }
+        return matches_op(cand, "<", upper);
+    }
+    if str_eq_lit(b.op, "~") == 1 {
+        let upper: Ver = tilde_upper(b.ver);
+        if upper.ok == 0 { return 0; }
+        if matches_op(cand, ">=", b.ver) == 0 { return 0; }
+        return matches_op(cand, "<", upper);
+    }
+    matches_op(cand, b.op, b.ver)
+}
+
+fn strip_bound_op(s: str) -> str {
+    if slice_eq(s, 0, ">=") == 1 || slice_eq(s, 0, "<=") == 1 { return slice_to(s, 2, str_len(s)); }
+    if str_len(s) == 0 { return s; }
+    let ch: u8 = str_byte(s, 0);
+    if ch == 94 || ch == 126 || ch == 62 || ch == 60 || ch == 61 { return slice_to(s, 1, str_len(s)); }
+    s
+}
+
+// True when text looks like major.minor.patch with optional -rc.N, even if digits are invalid.
+fn has_version_shape(raw: str) -> i32 {
+    let mut s: str = raw;
+    if str_len(s) == 0 { return 0; }
+    if str_byte(s, 0) == 118 { s = slice_to(s, 1, str_len(s)); }
+    let mut dots: usize = 0;
+    let mut i: usize = 0;
+    while i < str_len(s) {
+        let ch: u8 = str_byte(s, i);
+        if slice_eq(s, i, "-rc.") == 1 {
+            i = i + 4;
+            if i >= str_len(s) { return 0; }
+            while i < str_len(s) {
+                if is_digit(str_byte(s, i)) == 0 { return 0; }
+                i = i + 1;
+            }
+            if dots == 2 { return 1; }
+            return 0;
+        }
+        if ch == 46 {
+            dots = dots + 1;
+        } else if is_digit(ch) == 0 {
+            return 0;
+        }
+        i = i + 1;
+    }
+    if dots == 2 { return 1; }
+    0
+}
+
+fn bad_bound_code(part: str) -> i32 {
+    let rest: str = strip_bound_op(trim_space(part));
+    if has_version_shape(rest) == 1 { return 3; }
+    2
+}
+
+// True when some bound names a prerelease on the candidate's major.minor.patch.
+fn range_allows_prerelease(cand: Ver, spec: str) -> i32 {
+    let mut i: usize = 0;
+    let mut start: usize = 0;
+    while i <= str_len(spec) {
+        if i == str_len(spec) || str_byte(spec, i) == 44 {
+            let part: str = trim_space(slice_to(spec, start, i));
+            let b: Bound = parse_one_bound(part);
+            if b.ok == 1 && b.ver.rc > 0 && same_base(cand, b.ver) == 1 { return 1; }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    0
+}
+
+// Match a comma-separated constraint against a candidate version tag or bare version.
+// Returns 1 on match, 0 on no match, 2 on malformed range, 3 on malformed version in range.
+fn matches_range(cand_raw: str, range: str) -> i32 {
+    let cand: Ver = parse_version(cand_raw);
+    if cand.ok == 0 { return 3; }
+    let spec: str = trim_space(range);
+    if str_len(spec) == 0 { return 2; }
+    if cand.rc > 0 && range_allows_prerelease(cand, spec) == 0 { return 0; }
+    let mut i: usize = 0;
+    let mut start: usize = 0;
+    let mut any: i32 = 0;
+    while i <= str_len(spec) {
+        if i == str_len(spec) || str_byte(spec, i) == 44 {
+            let part: str = trim_space(slice_to(spec, start, i));
+            if str_len(part) == 0 { return 2; }
+            let b: Bound = parse_one_bound(part);
+            if b.ok == 0 { return bad_bound_code(part); }
+            if matches_bound(cand, b) == 0 { return 0; }
+            any = 1;
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    if any == 0 { return 2; }
+    1
+}
+
+fn is_exact_tag(spec: str) -> i32 {
+    let v: Ver = parse_tag(spec);
+    v.ok
+}
+
+fn normalize_tag(spec: str) -> str {
+    let v: Ver = parse_version(spec);
+    if v.ok == 0 { return ""; }
+    let mut b: Buf = buf_new();
+    buf_push(&mut b, 118);
+    emit_i32(&mut b, v.major);
+    buf_push(&mut b, 46);
+    emit_i32(&mut b, v.minor);
+    buf_push(&mut b, 46);
+    emit_i32(&mut b, v.patch);
+    if v.rc > 0 {
+        emit_str(&mut b, "-rc.");
+        emit_i32(&mut b, v.rc);
+    }
+    buf_str(&b)
+}
+
+fn emit_i32(dst: &mut Buf, n: i32) {
+    if n == 0 {
+        buf_push(dst, 48);
+        return;
+    }
+    let mut v: i32 = n;
+    let mut tmp: Buf = buf_new();
+    while v > 0 {
+        let digit: i32 = v - (v / 10) * 10;
+        buf_push(&mut tmp, (48 + digit) as u8);
+        v = v / 10;
+    }
+    let mut i: usize = buf_len(&tmp);
+    while i > 0 {
+        i = i - 1;
+        buf_push(dst, buf_byte(&tmp, i));
+    }
+}
+
+// True when spec is an exact pin (optional = / v) rather than a comparator range.
+fn is_exact_spec(spec: str) -> i32 {
+    let s: str = trim_space(spec);
+    if str_len(s) == 0 { return 0; }
+    if str_byte(s, 0) == 94 || str_byte(s, 0) == 126 { return 0; }
+    if str_byte(s, 0) == 62 || str_byte(s, 0) == 60 { return 0; }
+    let mut i: usize = 0;
+    while i < str_len(s) {
+        if str_byte(s, i) == 44 { return 0; }
+        i = i + 1;
+    }
+    let b: Bound = parse_one_bound(s);
+    if b.ok == 0 { return 0; }
+    if str_eq_lit(b.op, "=") == 0 { return 0; }
+    1
+}
+
+fn exact_tag_from_spec(spec: str) -> str {
+    if is_exact_spec(spec) == 0 { return ""; }
+    let s: str = trim_space(spec);
+    let mut rest: str = s;
+    if str_byte(s, 0) == 61 { rest = slice_to(s, 1, str_len(s)); }
+    normalize_tag(rest)
+}
+
+// Validate a constraint without a candidate. 0 ok, 2 malformed range, 3 malformed version.
+fn range_status(range: str) -> i32 {
+    let spec: str = trim_space(range);
+    if str_len(spec) == 0 { return 2; }
+    let mut i: usize = 0;
+    let mut start: usize = 0;
+    let mut any: i32 = 0;
+    while i <= str_len(spec) {
+        if i == str_len(spec) || str_byte(spec, i) == 44 {
+            let part: str = trim_space(slice_to(spec, start, i));
+            if str_len(part) == 0 { return 2; }
+            let b: Bound = parse_one_bound(part);
+            if b.ok == 0 { return bad_bound_code(part); }
+            any = 1;
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    if any == 0 { return 2; }
+    0
+}

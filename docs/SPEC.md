@@ -10,7 +10,7 @@
 
 **Modules and imports amendment (Bill, Dec 23, 2026):** Multi-file modules (directory-as-module sharing one `c.prefix` with zero intra-module import boilerplate) and concise imports (`use mod::{a, b};`, `use mod::*;`, multi-segment paths, optional `as` aliases) are specified in [docs/specs/modules-and-imports.md](specs/modules-and-imports.md). Ambiguous glob or grouped binds are hard error `K0103`. Modules with no `pub` items stay legacy-open (all top-level defs export) so `selfhost/` self-compiles under #161 without a mass `pub` annotation; a module with ≥1 `pub` is explicit. Mutual file/module references stay legal. `selfhost/` may adopt the new syntax only after a supporting compiler release (target `v0.1.12`) is cut and pinned in `scripts/ci-bootstrap.sh`. Implementation is issue #161.
 
-**Post-v1.0 CalVer amendment (Bill, Dec 23, 2026):** After the `v1.0.0` SemVer line, git tags and release archives use CalVer `vYY.M.N`: two-digit year, unpadded month `M` (1–12), and `N` as the 0-indexed release count within that month. Release candidates for the next tag append `rcX` (for example `v26.12.0`, `v26.12.1`, `v26.12.1rc1`; the next year starts at `v27.1.0`). Pre-v1.0 tags stay `v0.1.x`. Package lock entries continue to record the git tag as the package version.
+**Versioning amendment (Bill, Dec 23, 2026):** Git tags and release archives use SemVer `vMAJOR.MINOR.PATCH` with optional `-rc.N` prereleases (for example `v0.1.11`, `v1.0.0`, `v1.0.0-rc.1`; `-rc.N` tags are marked prerelease on GitHub Releases). Package lock entries continue to record the git tag as the package version.
 
 **Name:** Krait (final).
 
@@ -608,7 +608,7 @@ MIR semantics define:
 ### 5.6 Tooling
 
 - `krait build`, `krait check` (verify only), `krait test`, `krait prove --deep`, `krait mutate`, `krait axioms`.
-- Package lockfile: `krait pkg` reads `krait.toml` and writes `krait.lock`. A package version is the git tag. Path dependencies and git modules fetched at a `vMAJOR.MINOR.PATCH` tag are resolved, including transitive dependencies, and recorded in the lock with the tag, commit, and SHA-256 of the tagged files. A path dependency may be edited locally. `krait pkg --warn` turns a git package checksum mismatch into a warning.
+- Package lockfile: `krait pkg` reads `krait.toml` and writes `krait.lock`. A package version is the git tag. Path dependencies and git modules are resolved at an exact tag or a SemVer version range (`MAJOR.MINOR.PATCH` with optional `-rc.N`, caret/tilde, and comma-separated bounds; for example `"github.com/example/core" = "^1.2.0"`), including transitive dependencies, and recorded in the lock with the tag, commit, and SHA-256 of the tagged files. Stable constraints that do not name a `-rc.N` bound never select prerelease tags; opt in with an exact pin or a bound such as `>=1.0.0-rc.1, <1.0.0`. A path dependency may be edited locally. `krait pkg --warn` turns a git package checksum mismatch into a warning. Release tags for the compiler are SemVer `vMAJOR.MINOR.PATCH` with optional `-rc.N` (marked prerelease on GitHub Releases).
 - Language server: `krait lsp` answers `initialize` and publishes diagnostics with inline goal status. `textDocument/didChange` rechecks the full document, and `textDocument/didClose` clears the diagnostic. The server stays alive on a stdio pipe. Hover returns the `fn` signature line. Definition, references, implementation, document symbols, and workspace symbols use a reduced identifier scan. `textDocument/diagnostic` returns a pull report. `textDocument/completion` returns the function names in the open document.
 - Agent skill describing the diagnostic schema and the proof-repair loop. The skill ships in `plugins/krait/skills/krait-diagnostics/` and in the project skill directories Grok Build scans. Grok Build starts the server from `.grok/lsp.json` or from the plugin `.lsp.json`. `krait` must be on `PATH`.
 
@@ -719,7 +719,7 @@ Bill locked these decisions on Dec 20, 2026. They are final for v1.
 | 10 | Repository | Public GitHub repository `BillSchumacher/krait` (https://github.com/BillSchumacher/krait) |
 | — | License | MITNC-1.0 (`LicenseRef-MITNC-1.0`, MIT No Claude); source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5) |
 | 11 | Modules / imports | Single-file `mod name;` remains; directory-as-module and grouped/glob `use` per [docs/specs/modules-and-imports.md](specs/modules-and-imports.md) |
-| 12 | Post-v1.0 versioning | CalVer `vYY.M.N` (unpadded month, 0-indexed `N` within the month, `rcX` candidates); pre-v1.0 stays `v0.1.x` |
+| 12 | Versioning | SemVer `vMAJOR.MINOR.PATCH` with optional `-rc.N` prereleases (marked prerelease on GitHub Releases) |
 
 ---
 
