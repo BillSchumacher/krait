@@ -229,7 +229,8 @@ krait_sys_spawn:
 
 .Lis_exec:
     # access(X_OK) plus openat(O_DIRECTORY); skip dirs and non-executables.
-    # Linux x86_64 and aarch64 both use O_DIRECTORY=0x10000.
+    # Linux x86_64 O_DIRECTORY=0x10000 (0200000); aarch64 uses 0x4000 (040000).
+    # Only -ENOTDIR (-20) means a non-directory candidate; other errors skip.
     pushq %rbx
     movq %rdi, %rbx
     movl $1, %esi
@@ -242,8 +243,10 @@ krait_sys_spawn:
     xorl %r10d, %r10d
     movl $257, %eax
     syscall
+    cmpq $-20, %rax
+    je .Lis_yes
     testq %rax, %rax
-    js .Lis_yes
+    js .Lis_no
     movq %rax, %rdi
     movl $3, %eax
     syscall

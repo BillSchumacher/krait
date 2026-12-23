@@ -685,3 +685,25 @@ def test_runtime_sys_spawn_noshebang_path_lookup(tmp: pathlib.Path) -> None:
         extra_args=["44"],
         env=env,
     )
+
+    # A directory with the same name earlier on PATH must be skipped.
+    dir1 = tmp / "pathdir1"
+    dir2 = tmp / "pathdir2"
+    dir1.mkdir()
+    dir2.mkdir()
+    shadow = dir1 / "krait_noshebang_shadow"
+    shadow.mkdir()
+    shadow.chmod(0o755)
+    write_exec(dir2 / "krait_noshebang_shadow", "exit $1\n")
+    env_shadow = os.environ.copy()
+    env_shadow["PATH"] = (
+        str(dir1) + os.pathsep + str(dir2) + os.pathsep + env_shadow.get("PATH", "")
+    )
+    run_spawn_expect(
+        tmp,
+        "enoexec_path_dir_shadow",
+        "krait_noshebang_shadow",
+        44,
+        extra_args=["44"],
+        env=env_shadow,
+    )

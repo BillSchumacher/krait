@@ -217,7 +217,8 @@ krait_sys_spawn:
     ret
 
 .Lis_exec:
-    // access(X_OK) plus openat(O_DIRECTORY=0x10000 on aarch64).
+    // access(X_OK) plus openat(O_DIRECTORY=0x4000 / 040000 on aarch64).
+    // Only -ENOTDIR (-20) means a non-directory candidate; other errors skip.
     stp x29, x30, [sp, #-32]!
     str x19, [sp, #16]
     mov x19, x0
@@ -226,11 +227,13 @@ krait_sys_spawn:
     cbnz w0, .Lis_no
     mov x0, #-100
     mov x1, x19
-    mov x2, #0x10000
+    mov x2, #0x4000
     mov x3, xzr
     mov x8, #56
     svc #0
-    tbnz x0, #63, .Lis_yes
+    cmp x0, #-20
+    b.eq .Lis_yes
+    tbnz x0, #63, .Lis_no
     mov x8, #57
     svc #0
 .Lis_no:
