@@ -1,6 +1,6 @@
 {
   "name": "krait",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "Krait language server, diagnostics, and the proof-repair skill for Grok Build.",
   "repository": "https://github.com/BillSchumacher/krait",
   "license": "LicenseRef-MITNC-1.0",

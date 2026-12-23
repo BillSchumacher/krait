@@ -325,8 +325,8 @@ def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
     if 'KRAIT_BOOTSTRAP_TAG:-v0.1.9' not in bootstrap:
         raise AssertionError("CI bootstrap should pin the v0.1.9 release")
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    if version != "0.1.9":
-        raise AssertionError(f"VERSION should be 0.1.9, got {version!r}")
+    if version != "0.1.10":
+        raise AssertionError(f"VERSION should be 0.1.10, got {version!r}")
 
 
 def test_pkg_writes_workspace_version(tmp: pathlib.Path) -> None:
@@ -643,6 +643,9 @@ def test_grok_plugin_and_project_lsp(tmp: pathlib.Path) -> None:
         manifest = json.loads((ROOT / rel).read_text(encoding="utf-8"))
         if manifest.get("name") != "krait":
             raise AssertionError(rel)
+        version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        if manifest.get("version") != version:
+            raise AssertionError(f"{rel} version {manifest.get('version')!r} != {version!r}")
     market = json.loads((ROOT / ".grok-plugin" / "marketplace.json").read_text(encoding="utf-8"))
     if market.get("plugins", [{}])[0].get("name") != "krait":
         raise AssertionError(market)

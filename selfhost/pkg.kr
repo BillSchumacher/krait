@@ -194,7 +194,7 @@ fn registry_dir(registry: str, name: str, version: str) -> str {
 }
 
 fn compiler_version() -> str {
-    if file_ok("VERSION") == 0 { return "0.1.9"; }
+    if file_ok("VERSION") == 0 { return "0.1.10"; }
     let text: str = read_file("VERSION");
     let mut b: Buf = buf_new();
     let mut i: usize = 0;
@@ -204,7 +204,7 @@ fn compiler_version() -> str {
         buf_push(&mut b, ch);
         i = i + 1;
     }
-    if str_len(buf_str(&b)) == 0 { return "0.1.9"; }
+    if str_len(buf_str(&b)) == 0 { return "0.1.10"; }
     buf_str(&b)
 }
 
