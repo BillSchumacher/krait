@@ -1,4 +1,5 @@
-// Language server: initialize, document checks, and diagnostic goal status.
+// Language server: initialize, document checks, diagnostic goal status,
+// and full-document updates.
 mod cc;
 mod cx;
 mod diag;
@@ -298,6 +299,27 @@ fn check_doc(uri: str, text: str) {
     publish(uri, &c, err);
 }
 
+fn clear_doc(uri: str) {
+    let mut c: Cc = cc_new();
+    publish(uri, &c, 0);
+}
+
+fn slice_from(src: str, at: usize) -> str {
+    let mut b: Buf = buf_new();
+    let mut i: usize = at;
+    while i < str_len(src) {
+        buf_push(&mut b, str_byte(src, i));
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn change_text(body: str) -> str {
+    let at: usize = find_text(body, "contentChanges");
+    if at >= str_len(body) { return ""; }
+    json_string(slice_from(body, at), quoted_key("text"))
+}
+
 fn handle(body: str) -> i32 {
     let method: str = json_string(body, quoted_key("method"));
     if str_len(method) == 0 { return 0; }
@@ -312,6 +334,12 @@ fn handle(body: str) -> i32 {
     if find_text(method, "exit") == 0 && str_len(method) == 4 { return 1; }
     if find_text(method, "textDocument/didOpen") < str_len(method) {
         check_doc(json_string(body, quoted_key("uri")), json_string(body, quoted_key("text")));
+    }
+    if find_text(method, "textDocument/didChange") < str_len(method) {
+        check_doc(json_string(body, quoted_key("uri")), change_text(body));
+    }
+    if find_text(method, "textDocument/didClose") < str_len(method) {
+        clear_doc(json_string(body, quoted_key("uri")));
     }
     0
 }
