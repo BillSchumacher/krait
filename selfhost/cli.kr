@@ -14,6 +14,7 @@ mod telemetry;
 mod ll;
 mod ll_mod;
 mod rel;
+mod test_run;
 mod util;
 use cx::cc_new;
 use cx::Cc;
@@ -150,45 +151,7 @@ fn cmd_build() -> i32 {
 }
 
 fn cmd_test() -> i32 {
-    let job: Job = parse_from(2);
-    if job.bad != 0 {
-        eprint_tick("unknown option `", job.bad_opt);
-        return 2;
-    }
-    let ready: i32 = require_file(job.path);
-    if ready != 0 { return ready; }
-    let bin: str = if str_len(job.binp) == 0 { "a.out" } else { job.binp };
-    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, bin, emitted_c(&job, bin));
-    if clash != 0 { return clash; }
-    let mut c: Cc = cc_new();
-    arm(&mut c, &job);
-    telemetry::begin(&mut c);
-    let err: i32 = cc::compile_path(&mut c, job.path);
-    if err != 0 {
-        let _wrote: i32 = telemetry::finish(&mut c);
-        eprint_line("test build failed");
-        return 1;
-    }
-    let cpath: str = with_dot_c(bin);
-    if write_file(cpath, emit_ty::finish(&mut c)) != 0 {
-        eprint_line("test build failed");
-        return 1;
-    }
-    if link_user(&mut c, cpath, bin, job.target, job.static_link, job.runtime, opt_level(&job)) != 0 {
-        let _wrote: i32 = telemetry::finish(&mut c);
-        eprint_line("test build failed");
-        return 1;
-    }
-    let wrote: i32 = telemetry::finish(&mut c);
-    if wrote != 0 { return wrote; }
-    let args: Buf = buf_new();
-    let status: i32 = exec(bin, &args);
-    if status == 0 {
-        print_pref("test ok: ", job.path);
-        return 0;
-    }
-    eprint_status(status);
-    1
+    test_run::run()
 }
 
 fn cmd_release() -> i32 {
@@ -651,12 +614,16 @@ fn cmd_prove() -> i32 {
     telemetry::begin(&mut c);
     let err: i32 = cc::compile_path(&mut c, job.path);
     let wrote: i32 = telemetry::finish(&mut c);
-    if err != 0 {
+    if job.json == 1 {
+        if err != 0 { print_str(diag::json_diag(&c)); }
+        else { print_line("[]"); }
+    } else if err != 0 {
         eprint_str(diag::check_line(&c));
-        return 1;
+    } else {
+        print_pref("proved: ", job.path);
     }
+    if err != 0 { return 1; }
     if wrote != 0 { return wrote; }
-    print_pref("proved: ", job.path);
     0
 }
 
