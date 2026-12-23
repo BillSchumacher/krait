@@ -564,3 +564,75 @@ def test_grok_plugin_and_project_lsp(tmp: pathlib.Path) -> None:
     ):
         if (ROOT / rel).read_text(encoding="utf-8") != skill:
             raise AssertionError(rel)
+
+
+def test_agents_md_and_claude_md(tmp: pathlib.Path) -> None:
+    _ = tmp
+    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    for path in (
+        "selfhost/",
+        "docs/",
+        "examples/learn/",
+        "tests/",
+        "scripts/",
+        "plugins/krait/",
+        "python/",
+        "pages/",
+        ".claude-plugin/",
+        ".grok-plugin/",
+        ".cursor-plugin/",
+        "scripts/selfcompile.sh",
+        "scripts/ci-bootstrap.sh",
+        "scripts/test-selfhost.sh",
+        "scripts/build_pages.py",
+        "docs/SPEC.md",
+        "docs/REMAINING.md",
+        "selfhost/krait.kr",
+        "selfhost/cli.kr",
+        "docs/learn/",
+        "train.jsonl",
+        "LicenseRef-MITNC-1.0",
+    ):
+        if path not in agents:
+            raise AssertionError(f"AGENTS.md missing {path}")
+    agents_l = agents.lower()
+    for phrase in (
+        "strict tdd",
+        "merge commits",
+        "source-available",
+        "untrusted",
+        "common review pitfalls",
+        "quote shell",
+        "fail closed",
+        "output-path",
+        "error paths",
+        "krait check",
+        "krait prove",
+        "krait test",
+    ):
+        if phrase not in agents_l:
+            raise AssertionError(f"AGENTS.md missing {phrase}")
+    if "open source" in agents and "not OSI-approved open source" not in agents:
+        raise AssertionError("AGENTS.md must call the license source-available, not open source")
+
+    claude = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+    claude_l = claude.lower()
+    for phrase in (
+        "mitnc-1.0",
+        "licenseref-mitnc-1.0",
+        "no claude",
+        "agents.md",
+        "do not read",
+        "source-available",
+    ):
+        if phrase not in claude_l:
+            raise AssertionError(f"CLAUDE.md missing {phrase}")
+    if "open source" in claude and "not OSI-approved open source" not in claude:
+        raise AssertionError("CLAUDE.md must call the license source-available, not open source")
+
+    for rel in (
+        ".claude-plugin/marketplace.json",
+        "plugins/krait/.claude-plugin/plugin.json",
+    ):
+        if not (ROOT / rel).is_file():
+            raise AssertionError(f"keep plugin manifest path {rel}")
