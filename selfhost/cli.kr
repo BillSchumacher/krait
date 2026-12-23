@@ -89,6 +89,12 @@ fn cmd_check() -> i32 {
     if err != 0 { 1 } else { wrote }
 }
 
+fn emitted_c(job: &Job, bin: str) -> str {
+    if str_len(job.outc) > 0 { return job.outc; }
+    if str_len(bin) == 0 { return ""; }
+    with_dot_c(bin)
+}
+
 fn cmd_build() -> i32 {
     let job: Job = parse_from(2);
     if job.bad != 0 {
@@ -98,7 +104,7 @@ fn cmd_build() -> i32 {
     let ready: i32 = require_file(job.path);
     if ready != 0 { return ready; }
     let bin: str = if str_len(job.binp) == 0 { "a.out" } else { job.binp };
-    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, bin, job.outc);
+    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, bin, emitted_c(&job, bin));
     if clash != 0 { return clash; }
     let mut c: Cc = cc_new();
     arm(&mut c, &job);
@@ -151,7 +157,7 @@ fn cmd_test() -> i32 {
     let ready: i32 = require_file(job.path);
     if ready != 0 { return ready; }
     let bin: str = if str_len(job.binp) == 0 { "a.out" } else { job.binp };
-    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, bin, job.outc);
+    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, bin, emitted_c(&job, bin));
     if clash != 0 { return clash; }
     let mut c: Cc = cc_new();
     arm(&mut c, &job);

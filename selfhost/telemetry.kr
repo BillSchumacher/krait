@@ -3,6 +3,7 @@
 // --telemetry-out PATH writes the same report and turns telemetry on.
 mod cx;
 mod smt_cache;
+mod tel_path;
 mod util;
 use cx::Cc;
 use util::emit_str;
@@ -183,33 +184,21 @@ fn note(c: &mut Cc, line: str) {
     }
 }
 
-fn same_path(a: str, b: str) -> i32 {
-    if str_len(a) == 0 || str_len(b) == 0 { return 0; }
-    let mut args: Buf = buf_new();
-    smt_cache::push_arg(&mut args, "-c");
-    smt_cache::push_arg(&mut args, "import os,sys; a=sys.argv[1]; b=sys.argv[2]; ea=os.path.exists(a); eb=os.path.exists(b); same=(ea and eb and os.stat(a).st_dev==os.stat(b).st_dev and os.stat(a).st_ino==os.stat(b).st_ino) or ((not ea or not eb) and os.path.realpath(a)==os.path.realpath(b)); sys.exit(0 if same else 1)");
-    smt_cache::push_arg(&mut args, a);
-    smt_cache::push_arg(&mut args, b);
-    let st: i32 = exec("python3", &args);
-    if st == 0 { return 1; }
-    0
+fn blocked_one(outp: str, other: str, msg: str) -> i32 {
+    let hit: i32 = tel_path::compare(outp, other);
+    if hit == 0 { return 0; }
+    if hit == 1 { eprint_line(msg); }
+    else { eprint_line("could not compare telemetry output path"); }
+    2
 }
 
 fn blocked(outp: str, src: str, bin: str, extra: str) -> i32 {
     if str_len(outp) == 0 { return 0; }
-    if same_path(outp, src) == 1 {
-        eprint_line("telemetry output path collides with the input source");
-        return 2;
-    }
-    if same_path(outp, bin) == 1 {
-        eprint_line("telemetry output path collides with the -o output");
-        return 2;
-    }
-    if same_path(outp, extra) == 1 {
-        eprint_line("telemetry output path collides with the --emit-c output");
-        return 2;
-    }
-    0
+    let src_hit: i32 = blocked_one(outp, src, "telemetry output path collides with the input source");
+    if src_hit != 0 { return src_hit; }
+    let bin_hit: i32 = blocked_one(outp, bin, "telemetry output path collides with the -o output");
+    if bin_hit != 0 { return bin_hit; }
+    blocked_one(outp, extra, "telemetry output path collides with the C output")
 }
 
 fn begin(c: &mut Cc) {
