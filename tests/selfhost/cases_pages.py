@@ -7,10 +7,40 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import subprocess
 import sys
 
 from harness import ROOT
+
+_ATTR_HREF_SRC = re.compile(r"""\b(?:href|src)=["']([^"']+)["']""", re.IGNORECASE)
+_ABS_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)
+
+
+def _audit_relative_links(out: pathlib.Path) -> tuple[int, list[str]]:
+    """Return (checked_count, broken descriptions) for relative href/src targets."""
+    root = out.resolve()
+    broken: list[str] = []
+    checked = 0
+    for page in sorted(out.rglob("*.html")):
+        text = page.read_text(encoding="utf-8")
+        for match in _ATTR_HREF_SRC.finditer(text):
+            href = match.group(1)
+            if href.startswith("#") or _ABS_SCHEME.match(href):
+                continue
+            target = href.split("#", 1)[0].split("?", 1)[0]
+            if not target:
+                continue
+            checked += 1
+            resolved = (page.parent / target).resolve()
+            try:
+                resolved.relative_to(root)
+            except ValueError:
+                broken.append(f"{page.relative_to(out)} -> {href!r} escapes site root")
+                continue
+            if not resolved.is_file():
+                broken.append(f"{page.relative_to(out)} -> {href!r} missing {resolved.relative_to(root)}")
+    return checked, broken
 
 
 def test_pages_site_builds_learning_guide(tmp: pathlib.Path) -> None:
@@ -66,8 +96,26 @@ def test_pages_site_builds_learning_guide(tmp: pathlib.Path) -> None:
     ):
         if href not in modules:
             raise AssertionError(f"modules lesson should link published example {href}")
+    specs_url = (
+        "https://github.com/BillSchumacher/krait/blob/main/"
+        "docs/specs/modules-and-imports.md"
+    )
+    if f'href="{specs_url}"' not in modules:
+        raise AssertionError("modules lesson should rewrite docs/specs/ to the GitHub blob URL")
+    if 'href="../specs/' in modules:
+        raise AssertionError("modules lesson must not keep a broken relative docs/specs/ href")
     if not (out / "train.jsonl").is_file() or not (out / "lessons.json").is_file():
         raise AssertionError("Pages site should publish the training index")
+
+    checked, broken = _audit_relative_links(out)
+    if checked < 1:
+        raise AssertionError("Pages site should expose relative href/src links to audit")
+    if broken:
+        sample = "\n".join(broken[:40])
+        raise AssertionError(
+            f"Pages site has {len(broken)} broken relative link(s) "
+            f"(checked {checked}):\n{sample}"
+        )
 
     workflow = (ROOT / ".github" / "workflows" / "pages.yml").read_text(encoding="utf-8")
     for phrase in ["scripts/build_pages.py", "actions/deploy-pages@v4", "actions/upload-pages-artifact@v3"]:

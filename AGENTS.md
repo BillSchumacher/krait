@@ -97,3 +97,4 @@ Recurring rework from recent PRs. Fix these before asking for review:
 28. **`EINTR` after non-`SA_RESTART` handlers.** Blocking syscalls after a handler without `SA_RESTART` need an `EINTR` retry loop; the handler must save/restore `errno`. Test on Darwin too (race windows differ).
 29. **Fast-command timing caps.** Compare `timed - untimed` on the same runner plus a loose absolute cap so platform spawn/load cost is not mistaken for launcher overhead.
 30. **Distinct exec-error surfaces.** Exec-error pipes must reach callers via a distinct exit code or JSON field, not only `stderr` dropped by a wrapper.
+31. **Generated-site link audit.** Pages/site tests must resolve every relative `href`/`src` across all generated HTML (including nested subdirectories) to an existing file inside the output tree — not only assert that the files were written.

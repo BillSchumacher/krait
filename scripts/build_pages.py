@@ -60,8 +60,16 @@ def rewrite_href(href: str) -> str:
         return REPO + "/LICENSE" + frag
     if name in {"SPEC.md", "REMAINING.md", "RETIRING_RUST.md", "RELATED_WORK.md"}:
         return REPO + "/docs/" + name + frag
-    if "docs/specs/" in norm or (name.endswith(".md") and (ROOT / "docs" / "specs" / name).is_file()):
-        return REPO + "/docs/specs/" + name + frag
+    # Only rewrite hrefs that clearly target docs/specs/, and only when the file exists.
+    specs_rel: str | None = None
+    if "docs/specs/" in norm:
+        specs_rel = norm.split("docs/specs/", 1)[1]
+    elif "/specs/" in f"/{norm}" or norm.startswith("specs/"):
+        specs_rel = norm.rsplit("specs/", 1)[1]
+    if specs_rel is not None and specs_rel.endswith(".md"):
+        specs_path = pathlib.PurePosixPath(specs_rel)
+        if ".." not in specs_path.parts and (ROOT / "docs" / "specs" / specs_path).is_file():
+            return REPO + "/docs/specs/" + specs_rel + frag
     return href
 
 
@@ -191,8 +199,8 @@ def page_html(href: str, title: str, body: str, prefix: str = "") -> str:
     )
 
 
-def example_page_html(name: str, body: str) -> str:
-    return page_html("examples.html", name, body, prefix="../")
+def example_page_html(name: str, body: str, prefix: str = "../") -> str:
+    return page_html("examples.html", name, body, prefix=prefix)
 
 
 def copy_examples(out: pathlib.Path) -> None:
@@ -218,8 +226,9 @@ def copy_examples(out: pathlib.Path) -> None:
             f'<p><a href="{html.escape(download)}">Download {html.escape(download)}</a></p>'
             f"<pre><code>{code}</code></pre>"
         )
+        prefix = "../" * len(pathlib.PurePosixPath(rel).parts)
         (dest / f"{rel}.html").write_text(
-            example_page_html(rel, body),
+            example_page_html(rel, body, prefix=prefix),
             encoding="utf-8",
         )
         links_by_rel[rel] = (

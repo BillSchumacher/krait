@@ -89,7 +89,7 @@ krait check examples/learn/glob_private.kr
 
 **Files.** [`examples/learn/parity_main.kr`](../../examples/learn/parity_main.kr), [`examples/learn/parity/even.kr`](../../examples/learn/parity/even.kr), and [`examples/learn/parity/odd.kr`](../../examples/learn/parity/odd.kr)
 
-`mod parity;` loads every `*.kr` under `parity/` into one namespace. Sibling files call each other by bare name — no intra-module `use`:
+`mod parity;` loads every `*.kr` directly under `parity/` into one namespace (nested subdirectories are not members; a bare call into them yields `K0102`). Sibling files call each other by bare name — no intra-module `use`:
 
 `parity/even.kr`:
 
