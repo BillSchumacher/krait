@@ -30,6 +30,7 @@ CASE_MODULES = [
     "cases_late",
     "cases_audit",
     "cases_cli",
+    "cases_telemetry",
     "cases_pkg",
     "cases_restored",
     "cases_bounds",
