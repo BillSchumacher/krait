@@ -241,13 +241,50 @@ def _median(values: list[float]) -> float:
     return ordered[len(ordered) // 2]
 
 
-def test_rss_fast_timed_command_wall_ms(tmp: pathlib.Path) -> None:
-    rss = _load_rss()
-    launcher = rss.compile_launcher(tmp / "rss-build")
+def _timed_overhead_budget_ms(untimed_ms: float) -> float:
+    """Allow ~10 ms macOS load jitter; still catch 20 ms+ poll-sleep inflation.
+
+    Absolute floor 15 ms covers fast hosts where untimed /bin/true is ~1 ms.
+    Scaling with untimed_ms covers darwin-arm64 CI where /bin/true itself is
+    ~23-26 ms under parallel load (issue #204 Part 1 flake deltas were 3-9 ms).
+    """
+    return max(15.0, 0.75 * untimed_ms)
+
+
+def _assert_fast_timed_overhead(
+    untimed: list[float],
+    timed: list[float],
+    *,
+    hang_ms: float = 250.0,
+) -> None:
+    """Fail when timed-path wait overhead looks like poll-sleep inflation or hang."""
+    if len(untimed) != len(timed) or not untimed:
+        raise AssertionError(
+            f"need non-empty paired samples, got untimed={len(untimed)} timed={len(timed)}"
+        )
+    pair_deltas = [t - u for u, t in zip(untimed, timed)]
+    delta = _median(pair_deltas)
+    untimed_ms = _median(untimed)
+    timed_ms = _median(timed)
+    budget = _timed_overhead_budget_ms(untimed_ms)
+    if delta >= budget:
+        raise AssertionError(
+            f"timed-untimed /bin/true paired-median delta={delta:.3f} ms "
+            f"(budget={budget:.3f}, timed={timed_ms}, untimed={untimed_ms}, "
+            f"pair_deltas={pair_deltas}) looks like poll inflation"
+        )
+    if timed_ms >= hang_ms:
+        raise AssertionError(f"timed /bin/true wall_ms={timed_ms} hung past {hang_ms} ms")
+
+
+def _measure_true_timed_untimed(
+    launcher: pathlib.Path, tmp: pathlib.Path, *, rounds: int = 5
+) -> tuple[list[float], list[float]]:
     true = "/bin/true" if pathlib.Path("/bin/true").is_file() else "true"
+    tmp.mkdir(parents=True, exist_ok=True)
     untimed: list[float] = []
     timed: list[float] = []
-    for i in range(5):
+    for i in range(rounds):
         cold = _run_launcher_json(
             launcher, [true], tmp / f"untimed-{i}.json", timeout_ms=None
         )
@@ -260,16 +297,109 @@ def test_rss_fast_timed_command_wall_ms(tmp: pathlib.Path) -> None:
             raise AssertionError(f"maxrss_kb must be positive: {cold} {hot}")
         untimed.append(float(cold["wall_ms"]))
         timed.append(float(hot["wall_ms"]))
-    untimed_ms = _median(untimed)
-    timed_ms = _median(timed)
-    delta = timed_ms - untimed_ms
-    if delta >= 3.0:
-        raise AssertionError(
-            f"timed-untimed /bin/true delta={delta:.3f} ms "
-            f"(timed={timed_ms}, untimed={untimed_ms}) looks like poll inflation"
+    return untimed, timed
+
+
+def test_rss_timed_overhead_budget_rejects_poll_sleep(tmp: pathlib.Path) -> None:
+    """Synthetic gate: CI-shaped jitter passes; 20/50 ms timed inflation fails."""
+    del tmp  # harness always passes a temp dir
+    # darwin-arm64 CI flake shape (~4-9 ms paired deltas under load) must pass.
+    _assert_fast_timed_overhead(
+        [23.175, 24.0, 22.5, 26.391, 24.063],
+        [27.236, 26.5, 26.0, 34.36, 33.348],
+    )
+    # 20 ms poll-style inflation must fail even on a fast untimed host.
+    try:
+        _assert_fast_timed_overhead(
+            [1.0, 1.1, 0.9, 1.0, 1.2],
+            [21.0, 21.5, 20.8, 21.2, 21.0],
         )
-    if timed_ms >= 250.0:
-        raise AssertionError(f"timed /bin/true wall_ms={timed_ms} hung past 250 ms")
+    except AssertionError as exc:
+        if "poll inflation" not in str(exc):
+            raise
+    else:
+        raise AssertionError("expected 20 ms timed inflation to fail overhead check")
+    # 50 ms timed-path sleep must fail under the scaled macOS budget too.
+    try:
+        _assert_fast_timed_overhead(
+            [23.0, 24.0, 22.0, 26.0, 25.0],
+            [73.0, 74.0, 72.0, 76.0, 75.0],
+        )
+    except AssertionError as exc:
+        if "poll inflation" not in str(exc):
+            raise
+    else:
+        raise AssertionError("expected 50 ms timed inflation to fail overhead check")
+    # Hang gate is independent of paired delta (both sides slow is still a hang).
+    try:
+        _assert_fast_timed_overhead(
+            [300.0, 301.0, 299.0, 302.0, 300.0],
+            [300.0, 301.0, 299.0, 302.0, 300.0],
+        )
+    except AssertionError as exc:
+        if "hung past" not in str(exc):
+            raise
+    else:
+        raise AssertionError("expected hang check to fire for timed wall_ms >= 250")
+
+
+def test_rss_fast_timed_command_wall_ms(tmp: pathlib.Path) -> None:
+    rss = _load_rss()
+    launcher = rss.compile_launcher(tmp / "rss-build")
+    untimed, timed = _measure_true_timed_untimed(launcher, tmp)
+    _assert_fast_timed_overhead(untimed, timed)
+
+
+def test_rss_timed_overhead_catches_injected_wait_sleep(tmp: pathlib.Path) -> None:
+    """Red-path: 50 ms timed-only wait delay must trip the overhead gate."""
+    _load_rss()  # ensure launcher sources are present
+    src = RSS_C.read_text(encoding="utf-8")
+    needle = "    *timed_out = 0;\n    for (;;) {"
+    if needle not in src:
+        raise AssertionError("rss_measure.c wait_for_child marker missing for injection")
+    # Sleep only when timeout_ms > 0 so the untimed path stays undelayed.
+    # Busy-wait 50 ms so SIGCHLD EINTR cannot cancel the injected delay
+    # (a single nanosleep returns immediately when /bin/true exits).
+    patched = src.replace(
+        needle,
+        "    *timed_out = 0;\n"
+        "    if (timeout_ms > 0) {\n"
+        "        double until = monotonic_ms() + 50.0;\n"
+        "        while (monotonic_ms() < until) {\n"
+        "            struct timespec delay = {0, 1000000L};\n"
+        "            (void)nanosleep(&delay, NULL);\n"
+        "        }\n"
+        "    }\n"
+        "    for (;;) {",
+        1,
+    )
+    build = tmp / "rss-injected"
+    build.mkdir(parents=True, exist_ok=True)
+    injected_src = build / "rss_measure.c"
+    injected_src.write_text(patched, encoding="utf-8")
+    binary = build / "rss_measure"
+    cc = os.environ.get("CC", "cc")
+    built = subprocess.run(
+        [cc, "-std=c11", "-O2", "-Wall", "-Wextra", str(injected_src), "-o", str(binary)],
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    if built.returncode != 0 or not binary.is_file():
+        raise AssertionError(built.stderr or built.stdout or "inject compile failed")
+    binary.chmod(0o755)
+    untimed, timed = _measure_true_timed_untimed(binary, tmp / "inj", rounds=3)
+    try:
+        _assert_fast_timed_overhead(untimed, timed)
+    except AssertionError as exc:
+        if "poll inflation" not in str(exc):
+            raise
+    else:
+        raise AssertionError(
+            f"expected injected 50 ms timed wait sleep to fail; "
+            f"untimed={untimed} timed={timed}"
+        )
 
 
 def test_rss_launcher_retries_exec_pipe_eintr(tmp: pathlib.Path) -> None:
