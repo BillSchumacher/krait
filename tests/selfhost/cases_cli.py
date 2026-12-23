@@ -405,6 +405,8 @@ def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
         raise AssertionError("CI bootstrap should be able to skip release packaging")
     if "KRAIT_JOBS" not in readme:
         raise AssertionError("README should name KRAIT_JOBS for parallel object compiles")
+    if "--telemetry" not in readme:
+        raise AssertionError("README should name --telemetry for compiler phase timings")
     if (ROOT / "VERSION").exists():
         raise AssertionError("compiler version should come from the git tag, not a VERSION file")
 
