@@ -4,9 +4,13 @@
 //
 // ABI: process-global bump heap. `anchor()` points at 64 bytes:
 //   +0 cursor, +8 chunk end, +16 argc, +24 argv, +32 lock level.
+//   +40..+55 single-threaded print scratch until TLS/atomics land.
+//   +56..+63 reserved.
 // ABI: `str` is a pointer to `{ usize len; u8 bytes[len]; u8 0 }`.
 // ABI: `Buf` is a pointer to a 24-byte object `{ usize data; usize len; usize cap }`.
 // ABI: `alloc` never frees. Failed mmap returns 0.
+// ABI: v0.1.11 lowers `usize` as `unsigned long`. Unproved `+`/`*` use
+//   checked `krait_add_u64` / `krait_mul_u64`, so overflow guards run first.
 
 fn copy_bytes(dst: usize, src: usize, n: usize) {
     let mut i: usize = 0;
@@ -89,8 +93,23 @@ fn eprint_str(s: str) {
     write_str(2, s);
 }
 
+fn usize_max() -> usize {
+    // LP64 `unsigned long`: 63 steps of `m+m+1` yields 2^64-1 without overflow.
+    let mut m: usize = 1;
+    let mut i: i32 = 0;
+    while i < 63 {
+        m = m + m + 1;
+        i = i + 1;
+    }
+    m
+}
+
+fn digit_scratch() -> usize {
+    anchor() + 40
+}
+
 fn print_min() {
-    let p: usize = alloc(12);
+    let p: usize = digit_scratch();
     mem_store_u8(p, 45);
     mem_store_u8(p + 1, 50);
     mem_store_u8(p + 2, 49);
@@ -117,53 +136,91 @@ fn print_i32(n: i32) {
         neg = 1;
         v = 0 - n;
     }
-    let buf: usize = alloc(16);
-    let mut i: usize = 16;
-    if v == 0 {
-        i = i - 1;
-        mem_store_u8(buf + i, 48);
+    let buf: usize = digit_scratch();
+    let mut nd: usize = 1;
+    let mut tmp: i32 = v;
+    if tmp != 0 {
+        nd = 0;
+        while tmp > 0 {
+            nd = nd + 1;
+            tmp = tmp / 10;
+        }
     }
+    let mut len: usize = nd;
+    if neg == 1 {
+        mem_store_u8(buf, 45);
+        len = len + 1;
+    }
+    if v == 0 {
+        mem_store_u8(buf + (len - 1), 48);
+    }
+    let mut pos: usize = len;
     while v > 0 {
-        let d: i32 = v % 10;
-        i = i - 1;
-        mem_store_u8(buf + i, (d + 48) as u8);
+        pos = pos - 1;
+        mem_store_u8(buf + pos, ((v % 10) + 48) as u8);
         v = v / 10;
     }
-    if neg == 1 {
-        i = i - 1;
-        mem_store_u8(buf + i, 45);
-    }
-    write_bytes(1, buf + i, 16 - i);
-    let nl: usize = alloc(1);
-    mem_store_u8(nl, 10);
-    write_bytes(1, nl, 1);
+    mem_store_u8(buf + len, 10);
+    write_bytes(1, buf, len + 1);
+}
+
+fn str_need_ok(cap: usize) -> i32 {
+    // `str` storage is `cap + 9` bytes; `alloc` may round that up by 7.
+    let max: usize = usize_max();
+    if cap > max - 9 { return 0; }
+    let need: usize = cap + 9;
+    if need > max - 7 { return 0; }
+    1
+}
+
+fn str_grow(p: usize, cap: usize, len: usize) -> usize {
+    let max: usize = usize_max();
+    if cap > max / 2 { return 0; }
+    let ncap: usize = cap + cap;
+    if str_need_ok(ncap) == 0 { return 0; }
+    let fresh: usize = alloc(ncap + 9);
+    if fresh == 0 { return 0; }
+    mem_store_usize(fresh, 0);
+    if len != 0 { copy_bytes(fresh + 8, p + 8, len); }
+    fresh
 }
 
 fn read_file(path: str) -> str {
-    let p: usize = cstr(path);
-    if p == 0 { return pack(0, 0); }
-    let fd: i32 = sys_open(p, 0, 0);
+    // ABI: doubling growth from 4096 bytes straight into `str` storage.
+    // Failure (open/read/alloc/overflow) closes `fd` when needed and returns empty.
+    let path_c: usize = cstr(path);
+    if path_c == 0 { return pack(0, 0); }
+    let fd: i32 = sys_open(path_c, 0, 0);
     if fd < 0 { return pack(0, 0); }
-    let mut cap: usize = 0;
-    let mut len: usize = 0;
-    let mut data: usize = 0;
-    let tmp: usize = alloc(1024);
-    let mut got: i32 = sys_read(fd as usize, tmp, 1024);
-    while got > 0 {
-        let need: usize = len + (got as usize);
-        if need > cap {
-            let fresh: usize = alloc(need);
-            if data != 0 { copy_bytes(fresh, data, len); }
-            data = fresh;
-            cap = need;
-        }
-        copy_bytes(data + len, tmp, got as usize);
-        len = need;
-        got = sys_read(fd as usize, tmp, 1024);
+    let mut cap: usize = 4096;
+    let mut p: usize = alloc(cap + 9);
+    if p == 0 {
+        sys_close(fd as usize);
+        return pack(0, 0);
     }
+    let mut len: usize = 0;
+    let mut got: i32 = sys_read(fd as usize, p + 8 + len, cap - len);
+    while got > 0 {
+        len = len + (got as usize);
+        if len == cap {
+            let fresh: usize = str_grow(p, cap, len);
+            if fresh == 0 {
+                sys_close(fd as usize);
+                return pack(0, 0);
+            }
+            p = fresh;
+            cap = cap + cap;
+        }
+        got = sys_read(fd as usize, p + 8 + len, cap - len);
+    }
+    if got < 0 {
+        sys_close(fd as usize);
+        return pack(0, 0);
+    }
+    mem_store_usize(p, len);
+    mem_store_u8(p + 8 + len, 0);
     sys_close(fd as usize);
-    if got < 0 { return pack(0, 0); }
-    pack(data, len)
+    str_from_addr(p)
 }
 
 fn write_file(path: str, contents: str) -> i32 {
@@ -198,9 +255,16 @@ fn file_ok(path: str) -> i32 {
 
 fn grow_buf(obj: usize) -> i32 {
     // ABI: capacity starts at 8 and doubles. The previous payload is abandoned.
+    // Returns 1 on overflow, rounding overflow, or `alloc == 0`.
+    if obj == 0 { return 1; }
     let cap: usize = mem_load_usize(obj + 16);
     let mut ncap: usize = 8;
-    if cap != 0 { ncap = cap * 2; }
+    if cap != 0 {
+        let max: usize = usize_max();
+        if cap > max / 2 { return 1; }
+        ncap = cap + cap;
+        if ncap > max - 7 { return 1; }
+    }
     let fresh: usize = alloc(ncap);
     if fresh == 0 { return 1; }
     let old: usize = mem_load_usize(obj);
@@ -211,8 +275,21 @@ fn grow_buf(obj: usize) -> i32 {
     0
 }
 
+fn buf_fail() {
+    // ABI: `buf_push` keeps a unit return. Null, overflow, and OOM write
+    // `buf_push failed` plus a newline to fd 2 from a static literal and
+    // anchor scratch, then trap with checked `1/0` (`abort` on Linux/macOS).
+    eprint_str("buf_push failed");
+    let scratch: usize = digit_scratch();
+    mem_store_u8(scratch, 10);
+    sys_write(2, scratch, 1);
+    let trap: i32 = 1 / 0;
+    if trap != 0 { return; }
+}
+
 fn buf_new() -> Buf {
     let obj: usize = alloc(24);
+    if obj == 0 { return buf_from_addr(0); }
     mem_store_usize(obj, 0);
     mem_store_usize(obj + 8, 0);
     mem_store_usize(obj + 16, 0);
@@ -221,11 +298,11 @@ fn buf_new() -> Buf {
 
 fn buf_push(b: &mut Buf, byte: u8) {
     let obj: usize = mem_load_usize(as_addr(b));
-    if obj == 0 { return; }
+    if obj == 0 { buf_fail(); }
     let len: usize = mem_load_usize(obj + 8);
     let cap: usize = mem_load_usize(obj + 16);
     if len == cap {
-        if grow_buf(obj) != 0 { return; }
+        if grow_buf(obj) != 0 { buf_fail(); }
     }
     let data: usize = mem_load_usize(obj);
     mem_store_u8(data + len, byte);
