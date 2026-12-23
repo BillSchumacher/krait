@@ -8,6 +8,10 @@
 
 **Release amendment (Bill, Dec 21, 2026):** `krait build --target` accepts Go-style aliases and emits static Linux executables with zero shared-library dependencies when a static CRT or `lld` path is available. Release archives are `dist/krait-<version>-<target>.tar.gz` plus `SHA256SUMS`. The previous release's static `krait` binary is the bootstrap compiler. See `docs/RETIRING_RUST.md`.
 
+**Modules and imports amendment (Bill, Dec 23, 2026):** Multi-file modules (directory-as-module sharing one `c.prefix` with zero intra-module import boilerplate) and concise imports (`use mod::{a, b};`, `use mod::*;`, optional `as` aliases) are specified in [docs/specs/modules-and-imports.md](specs/modules-and-imports.md). Ambiguous glob or grouped binds are hard error `K0103`. Mutual file/module references stay legal. `selfhost/` may adopt the new syntax only after a supporting compiler release (target `v0.1.12`) is cut and pinned in `scripts/ci-bootstrap.sh`. Implementation is issue #161.
+
+**Post-v1.0 CalVer amendment (Bill, Dec 23, 2026):** After the `v1.0.0` SemVer line, git tags and release archives use CalVer `vYY.M.N`: two-digit year, unpadded month `M` (1–12), and `N` as the 0-indexed release count within that month. Release candidates for the next tag append `rcX` (for example `v26.12.0`, `v26.12.1`, `v26.12.1rc1`; the next year starts at `v27.1.0`). Pre-v1.0 tags stay `v0.1.x`. Package lock entries continue to record the git tag as the package version.
+
 **Name:** Krait (final).
 
 **License:** MITNC (MIT No Claude), canonical text MITNC-1.0 (`LicenseRef-MITNC-1.0`). Source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5).
@@ -655,7 +659,7 @@ All phases use strict TDD (a failing test before production code), clean archite
 - The previous release's static `krait` binary is the bootstrap compiler.
 - Stage 0: `str`, unit `enum`/`match`, file IO and print builtins, and a lexer written in Krait (`selfhost/lexer.kr`) compiled by the host.
 - Later stages: structs, growable buffers, modules, then parser, type checker, and codegen in Krait.
-- Stage 1 implementation notes: named structs support field access and literals; `Buf` is a linear growable byte buffer with `buf_new`, `buf_push`, `buf_len`, and `buf_byte`; `mod name;` loads `name.kr` beside the current file, inline `mod name { ... }` is also accepted, and `use name::item;` brings a module item into scope. Qualified calls use `name::item(...)`.
+- Stage 1 implementation notes: named structs support field access and literals; `Buf` is a linear growable byte buffer with `buf_new`, `buf_push`, `buf_len`, and `buf_byte`; `mod name;` loads `name.kr` beside the current file, inline `mod name { ... }` is also accepted, and `use name::item;` brings a module item into scope. Qualified calls use `name::item(...)`. The accepted multi-file module and grouped/glob import design (directory-as-module, `use mod::{…}` / `use mod::*`, `K0103` ambiguity) is in [docs/specs/modules-and-imports.md](specs/modules-and-imports.md); the self-hosted tree adopts that syntax only after the `v0.1.12` bootstrap pin.
 - Stage 2 start: `selfhost/parser.kr` tokenizes and parses `examples/add.kr` and prints the function count. Mutable references are affine so a `&mut Buf` parameter can be used more than once; the borrow checker still rejects overlapping mutable loans.
 - Stage 2: `selfhost/lex.kr` records token kinds with source spans, and `selfhost/parser.kr` recursively parses functions, parameters, lets, ifs, and calls in `examples/add.kr`.
 - Stage 3: `selfhost/typeck.kr` checks `examples/add.kr` and rejects `examples/type_error.kr`.
@@ -714,6 +718,8 @@ Bill locked these decisions on Dec 20, 2026. They are final for v1.
 | 9 | Phase 1 target platforms | x86-64 Linux (`x86_64-unknown-linux-gnu`), aarch64 Linux (`aarch64-unknown-linux-gnu`), and aarch64 macOS (`aarch64-apple-darwin`) |
 | 10 | Repository | Public GitHub repository `BillSchumacher/krait` (https://github.com/BillSchumacher/krait) |
 | — | License | MITNC-1.0 (`LicenseRef-MITNC-1.0`, MIT No Claude); source-available (not OSI-approved open source, as the Anthropic/Claude exclusion does not satisfy OSD Clause 5) |
+| 11 | Modules / imports | Single-file `mod name;` remains; directory-as-module and grouped/glob `use` per [docs/specs/modules-and-imports.md](specs/modules-and-imports.md) |
+| 12 | Post-v1.0 versioning | CalVer `vYY.M.N` (unpadded month, 0-indexed `N` within the month, `rcX` candidates); pre-v1.0 stays `v0.1.x` |
 
 ---
 
@@ -729,6 +735,7 @@ Bill locked these decisions on Dec 20, 2026. They are final for v1.
 
 ## Appendix B. Sources
 
+- Modules and imports (multi-file, grouped/glob): [docs/specs/modules-and-imports.md](specs/modules-and-imports.md)
 - Related work and full citations: [docs/RELATED_WORK.md](RELATED_WORK.md)
 - Rattle repository: https://github.com/anthropics/rattle (commit 3237c1496)
 - Rattle related work: https://github.com/anthropics/rattle/blob/main/rattle/RELATED_WORK.md

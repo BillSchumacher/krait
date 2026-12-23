@@ -1,0 +1,334 @@
+# Multi-file modules and concise imports
+
+**Status:** accepted for implementation (issue #161). Spec-only; no `selfhost/` changes in the PR that lands this document.
+
+**License:** MITNC-1.0 (`LicenseRef-MITNC-1.0`), source-available (not OSI-approved open source).
+
+**Grounding:** today's loader in `selfhost/cc.kr` (`walk_collect`, `scan_use`, `c.prefix`, `qualify_def` / `qualify`) plus `sibling_path` in `selfhost/util.kr` and aliases in `selfhost/tab.kr` (`add_alias`, `already_loaded`).
+
+---
+
+## 1. Goals
+
+- Keep files small for LLM/agent context: split one module across several `.kr` files.
+- Cut import boilerplate: grouped and glob `use` forms.
+- Preserve mutual file and module references (no Python/Go cyclic-import failures).
+- Stay backwards compatible with `mod foo;` → `foo.kr` and `use foo::item;`.
+
+---
+
+## 2. Today's behavior (must keep)
+
+| Mechanism | Behavior |
+|---|---|
+| `mod foo;` | Loads sibling `foo.kr` via `sibling_path`. Missing file → `K0002`. |
+| Inline `mod foo { ... }` | Nested prefix via `push_prefix` / `leave_inline`. |
+| `c.prefix` | File/module items are defined as `prefix::name` (`qualify_def`). |
+| Unqualified call in a prefixed file | `qualify` prefers `prefix::name` when that fn/struct exists, else an alias. |
+| `use foo::item;` | `add_alias(item → foo::item)`. Only this single form is parsed today. |
+| Load order | `walk_collect` loads child modules first (`already_loaded`), then the parent. Two passes: structs, then items. |
+| Mutual modules | Work because names live in one table and children load before parent bodies run. |
+
+Intra-module calls already need no `use` when both names share `c.prefix`. Multi-file modules extend that fact across files.
+
+---
+
+## 3. Multi-file modules
+
+### 3.1 Path resolution for `mod name;`
+
+Given parent file path `P` and module name `N`, let `file = sibling_path(P, N)` (`…/N.kr`) and `dir =` the path of directory `…/N/`.
+
+1. **File only** (`file` exists, `dir` does not): load `file` (today's behavior).
+2. **Directory only** (`dir` exists, `file` does not): treat `dir` as a multi-file module (below).
+3. **Both exist:** hard error `K0003` — `module \`N\` has both \`N.kr\` and \`N/\``.
+4. **Neither:** hard error `K0002` — `cannot read module \`N\`` (unchanged).
+
+Inline `mod name { ... }` is unchanged and does not look at the filesystem.
+
+### 3.2 Directory-as-module
+
+- Every `*.kr` file directly under `N/` is a **member file** of module `N`.
+- Member files are loaded in **lexicographic path order** (byte-wise UTF-8 / ASCII order of the basename). Deterministic; no `mod.kr` privilege.
+- Each member is scanned with **`c.prefix = N`** (same `set_prefix` / `qualify_def` path as a single-file module).
+- Member files **share one namespace**. A function in `math/add.kr` may call a function in `math/mul.kr` by bare name; no intra-module `use` is required.
+- Nested `mod child;` inside a member resolves relative to that member's directory (`sibling_path(member_path, child)`), so `math/nested.kr` or `math/nested/` both work.
+- `already_loaded` still keys on the **module name** `N` once. Member files of `N` are not separate modules.
+- Empty directory (no `*.kr`) → `K0002`.
+
+### 3.3 Visibility
+
+- Items in the same module prefix (any member file, or the single `N.kr`) see each other without `pub`.
+- **`pub`** marks the **export surface** of the module: names other modules may `use` or name as `N::item`.
+- Non-`pub` items remain callable as `N::item` only from inside module `N` (same prefix). Outside the module, a non-`pub` path is `K0102` (unresolved), matching the learn-docs intent that `pub` gates parent visibility.
+- Until this lands, `pub` is accepted and ignored for C emit; the new rules are the target semantics for issue #161.
+
+### 3.4 Duplicates
+
+Two `fn` / `struct` / `enum` definitions with the same unqualified name under one module prefix remain `K0101` (duplicate), even across member files.
+
+---
+
+## 4. Concise imports
+
+### 4.1 Grammar
+
+Extend `scan_use` beyond `use PathIdent :: Ident ;`.
+
+```text
+UseItem     := 'use' UseTree ';'
+UseTree     := PathIdent '::' UseTail
+UseTail     := Ident UseRename?
+             | '*'
+             | '{' UseList '}'
+UseList     := UseListItem (',' UseListItem)* ','?
+UseListItem := Ident UseRename?
+             | Ident '::' UseTail          # nested: use foo::{bar::baz, qux};
+UseRename   := 'as' Ident
+PathIdent   := Ident                       # one segment; nested paths use UseListItem
+```
+
+Accepted forms:
+
+```kr
+use util::sibling_path;           // today
+use util::{sibling_path, read_u32};
+use util::{emit_str as es, emit_nl};
+use util::*;
+use tab::{Ty, intern_join as join};
+use cx::{Cc, peek, bump};
+```
+
+Rejected (parse `K0001`): empty group `use mod::{};`, trailing `::` without a tail, `use *;`, `use {a, b};` without a module path.
+
+### 4.2 Grouped import semantics
+
+For each `Ident` (or `Ident as Alias`) in the group, bind exactly as today's `add_alias`:
+
+- `use m::{a, b};` ≡ `use m::a; use m::b;`
+- `use m::{a as x};` binds local name `x` → `m::a`
+- Nested `use m::{n::f};` binds `f` → `m::n::f` (path must resolve to a known fn/struct/enum)
+
+Each listed name must exist as a **direct export** of that module (`pub` item defined in the module). Otherwise `K0102`.
+
+### 4.3 Glob import semantics
+
+`use m::*;` binds every **direct export** of `m`:
+
+- Direct export = `pub` fn, struct, or enum **defined** in `m`'s file(s), under prefix `m`.
+- **Does not** import:
+  - private (non-`pub`) items
+  - names that exist only as `use` aliases inside `m` (no re-export chasing)
+  - child module names themselves unless a `pub` item is named that way
+
+This keeps globs finite and avoids re-export loops (`a` globs `b` which globs `a`).
+
+Binding order: sort export names lexicographically, then `add_alias` each. Order matters only for diagnostics when a conflict is reported.
+
+### 4.4 Ambiguity (hard error)
+
+A bind of local name `L` is ambiguous when an alias for `L` already exists and points at a **different** qualified target.
+
+| Situation | Code | Message |
+|---|---|---|
+| Second `use` / glob rebinds `L` to another target | `K0103` | `ambiguous import \`L\`` |
+| Two globs both export `L` into the same file | `K0103` | `ambiguous import \`L\` (from \`a\` and \`b\`)` |
+| Group lists the same local name twice with different targets | `K0103` | same |
+| Identical rebind (same `from` → same `to`) | OK (idempotent) | — |
+
+`K0103` is a hard compile error. No silent shadowing.
+
+Qualified paths `m::item` never go through aliases and are never ambiguous with imports.
+
+---
+
+## 5. Mutual references
+
+### 5.1 Same module, two files
+
+```kr
+// math/even.kr
+pub fn even(n: i32) -> bool {
+    if n == 0 { true } else { odd(n - 1) }
+}
+
+// math/odd.kr
+pub fn odd(n: i32) -> bool {
+    if n == 0 { false } else { even(n - 1) }
+}
+
+// app.kr
+mod math;
+fn main() -> i32 {
+    if math::even(4) { 0 } else { 1 }
+}
+```
+
+Both files share prefix `math`. `qualify` resolves `odd` / `even` without imports. Collection still runs in two passes (structs, then items) so signatures exist before bodies.
+
+### 5.2 Two modules
+
+```kr
+// a.kr
+mod b;
+pub fn from_a() -> i32 { b::from_b() }
+
+// b.kr
+mod a;
+pub fn from_b() -> i32 { 1 }
+```
+
+`already_loaded` prevents infinite filesystem walks. Both modules' items land in one table before emit. **Do not** introduce a cycle error for this pattern.
+
+### 5.3 Globs and mutual modules
+
+Globs only see direct defs, so mutual `use a::*;` / `use b::*;` cannot recurse. If both export the same local name into one file, that file gets `K0103`.
+
+---
+
+## 6. Incremental cache impact
+
+Native object cache keys already include function text and preamble. Multi-file modules add:
+
+- Cache identity of module `N` = sorted list of member paths plus each file's text hash.
+- Editing one member invalidates that module's object set and any importer whose preamble recorded a glob or grouped bind from `N` (glob expansion is part of the importer preamble).
+- Single-file `N.kr` keeps today's one-path key.
+
+No new global invalidation: unchanged modules stay cache hits.
+
+---
+
+## 7. Bootstrap staging
+
+`selfhost/` is compiled by the **pinned** bootstrap binary (`scripts/ci-bootstrap.sh`, today `v0.1.10`).
+
+1. Land this spec (issue #160).
+2. Implement parser/resolution/tests in a compiler that still bootstraps from the old pin (issue #161). New syntax may appear in **tests and examples**, not yet in `selfhost/` sources.
+3. Cut release **`v0.1.12`** whose binary understands multi-file modules and grouped/glob `use`.
+4. Pin `KRAIT_BOOTSTRAP_TAG=v0.1.12` in `scripts/ci-bootstrap.sh`.
+5. Only then may `selfhost/` adopt the new syntax (split oversized files, shorten import blocks).
+
+Using the new syntax in `selfhost/` before step 4 breaks bootstrap: stage0 cannot parse the tree it must compile.
+
+---
+
+## 8. Canonical examples (learn / training)
+
+### Single-file (unchanged)
+
+```kr
+// greet.kr
+pub fn message() -> str { "hello" }
+
+// main.kr
+mod greet;
+fn main() -> i32 {
+    if str_len(greet::message()) == 5 { 0 } else { 1 }
+}
+```
+
+### Multi-file module
+
+```kr
+// util/emit.kr
+pub fn emit_ok(out: &mut Buf) { /* ... */ }
+
+// util/path.kr
+pub fn sibling(path: str, name: str) -> str { /* ... */ }
+
+// main.kr
+mod util;
+use util::{emit_ok, sibling};
+fn main() -> i32 { 0 }
+```
+
+### Grouped and glob
+
+```kr
+mod tab;
+mod util;
+use tab::{Ty, intern_join};
+use util::*;
+fn main() -> i32 { 0 }
+```
+
+### Ambiguity (must fail)
+
+```kr
+mod a; // pub fn f() -> i32 { 1 }
+mod b; // pub fn f() -> i32 { 2 }
+use a::*;
+use b::*; // K0103 ambiguous import `f`
+fn main() -> i32 { f() }
+```
+
+---
+
+## 9. TDD matrix for issue #161
+
+Strict TDD: each case is a failing test before production code. Prefer `tests/selfhost/` case style (temp files + `check` / `build`).
+
+### Positive
+
+| ID | Case |
+|---|---|
+| P1 | `use m::{a, b};` resolves both; `main` returns 0 |
+| P2 | `use m::{a as x};` — call `x()`, not `a` |
+| P3 | `use m::*;` brings all `pub` items; private name still `K0102` if used bare |
+| P4 | Directory module `mod m;` with `m/a.kr` + `m/b.kr`, bare cross-calls, parent uses `m::a` |
+| P5 | Nested group `use m::{n::f};` |
+| P6 | Idempotent double `use m::a;` / glob overlap of the same target |
+
+### Mutual reference
+
+| ID | Case |
+|---|---|
+| M1 | `m/even.kr` ↔ `m/odd.kr` recursion via bare names; `check` ok |
+| M2 | Modules `a.kr` / `b.kr` each `mod` the other; qualified calls; `check` ok |
+| M3 | Mutual modules each `use other::item;` (single-item form); `check` ok |
+| M4 | Mutual modules with `use other::*;` where export sets are disjoint; `check` ok |
+
+### Negative / ambiguity
+
+| ID | Case | Expect |
+|---|---|---|
+| N1 | `foo.kr` and `foo/` both exist | `K0003` |
+| N2 | `mod missing;` | `K0002` |
+| N3 | `use a::*; use b::*;` both export `f` | `K0103` |
+| N4 | `use m::{a as x}; use m::{b as x};` | `K0103` |
+| N5 | Duplicate `fn f` in two member files | `K0101` |
+| N6 | `use m::*;` then bare use of non-`pub` item | `K0102` |
+| N7 | Empty group `use m::{};` | `K0001` |
+| N8 | Glob does not pull re-exports: `m` only `use n::f;`, `use m::*;` does not bind `f` | `K0102` on bare `f` |
+
+### LSP / cache (smoke)
+
+| ID | Case |
+|---|---|
+| L1 | `krait lsp` definition on a bare name from a glob jumps to the defining member file |
+| L2 | Edit one member file; incremental rebuild recompiles that module, not an unrelated crate file |
+
+---
+
+## 10. Implementation touchpoints (for #161, not this PR)
+
+| Area | Files (indicative) |
+|---|---|
+| Path resolve | `selfhost/util.kr` (`sibling_path` + dir probe), `selfhost/cc.kr` (`need_mod`, `walk_collect`, `walk_emit`) |
+| Use parse | `selfhost/cc.kr` `scan_use` (+ brace / star / `as`) |
+| Aliases / ambiguity | `selfhost/tab.kr` `add_alias` (reject conflicting `to`) |
+| Export set | record `pub` on fn/struct/enum during collect; glob reads that set |
+| Diagnostics | `K0003`, `K0103` in `diag` / JSON |
+| LSP | `selfhost/lsp.kr` symbol paths for member files |
+| Docs / train | `docs/learn/09-modules-generics-async.md`, `examples/learn/`, `train.jsonl` |
+
+Do not edit these in the spec-only PR for #160.
+
+---
+
+## 11. Summary for agents
+
+- Prefer directory modules when a file would exceed ~400–800 lines or mix unrelated helpers.
+- Prefer `use m::{a, b};` over long single-item lists; use `use m::*;` only for small, stable export sets.
+- Never rely on re-exports for globs; define `pub` items in the module you glob.
+- After `v0.1.12` is pinned, split `selfhost/` with directory modules and grouped imports; not before.
