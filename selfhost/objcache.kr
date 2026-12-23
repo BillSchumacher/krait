@@ -235,7 +235,7 @@ fn job_limit(root: str) -> i32 {
     while i < str_len(got) {
         let ch: u8 = str_byte(got, i);
         if ch < 48 || ch > 57 { return 1; }
-        if n > 214748364 { return 1; }
+        if n > 214748364 || (n == 214748364 && ch > 55) { return 1; }
         n = n * 10 + ((ch - 48) as i32);
         i = i + 1;
     }

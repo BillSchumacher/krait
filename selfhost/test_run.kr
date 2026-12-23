@@ -483,7 +483,28 @@ fn count_filtered(job: &Job, path: str, id: str) -> usize {
     if id_match(id, job.filters, job.nfilter) == 1 { 1 } else { 0 }
 }
 
+fn dir_telemetry_clash(job: &Job, acc: &Acc, root: str) -> i32 {
+    if str_len(job.cfg.telemetry_out) == 0 { return 0; }
+    let listp: str = test_os::join2(acc.scratch, "tel-list.txt");
+    if test_os::list_kr(root, listp) != 0 { return 2; }
+    let text: str = read_file(listp);
+    let drop_list: i32 = test_os::rm_rf(listp);
+    let n: usize = test_os::line_count(text);
+    let mut i: usize = 0;
+    while i < n {
+        let path: str = test_os::nth_line(text, i);
+        if str_len(path) > 0 && test_os::path_skipped(path) == 0 {
+            let clash: i32 = telemetry::blocked(job.cfg.telemetry_out, path, "", "");
+            if clash != 0 { return clash; }
+        }
+        i = i + 1;
+    }
+    0
+}
+
 fn walk_dir(job: &Job, acc: &mut Acc, root: str) -> i32 {
+    let clash: i32 = dir_telemetry_clash(job, acc, root);
+    if clash != 0 { return clash; }
     let units: str = collect_units(job, acc, root);
     if test_os::str_eq(units, "WALKFAIL") {
         test_rep::eprint_line("test walk failed");
@@ -610,7 +631,11 @@ fn ingest_worker(job: &Job, acc: &mut Acc, path: str, id: str, pi: usize) {
         worker_error(job, acc, id, "worker produced no report");
         return;
     }
-    let rc: i32 = test_os::parse_usize(test_os::trim_nl(read_file(donep))) as i32;
+    let rc: i32 = test_os::done_rc(read_file(donep));
+    if rc < 0 {
+        worker_error(job, acc, id, "worker done file invalid");
+        return;
+    }
     let report: str = read_file(jsonp);
     let rows: str = test_par::extract_tests(report);
     if str_len(report) == 0 || test_json::row_count(rows) != want || rows_consistent(rows, rc) == 0 {
@@ -743,6 +768,7 @@ fn run() -> i32 {
     }
     if rc != 0 {
         let drop_fail: i32 = test_os::rm_rf(scratch);
+        if rc == 2 { return 2; }
         return 1;
     }
     let out: i32 = finish(&job, &acc, t0);

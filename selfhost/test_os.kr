@@ -192,6 +192,30 @@ fn parse_usize(s: str) -> usize {
     n
 }
 
+fn is_done_space(ch: u8) -> i32 {
+    if ch == 32 || ch == 9 || ch == 10 || ch == 13 { 1 } else { 0 }
+}
+
+fn trim_done(s: str) -> str {
+    let n: usize = str_len(s);
+    let mut start: usize = 0;
+    while start < n && is_done_space(str_byte(s, start)) == 1 { start = start + 1; }
+    let mut end: usize = n;
+    while end > start && is_done_space(str_byte(s, end - 1)) == 1 { end = end - 1; }
+    if end <= start { return ""; }
+    slice(s, start, end)
+}
+
+// Worker `.done` files must be trimmed non-empty ASCII digits that fit in a
+// wait status. Empty, whitespace, junk, and overflow return -1 so ingest fails closed.
+fn done_rc(s: str) -> i32 {
+    let t: str = trim_done(s);
+    if parse_usize_ok(t) == 0 { return 0 - 1; }
+    let n: usize = parse_usize(t);
+    if n > 255 { return 0 - 1; }
+    n as i32
+}
+
 fn is_dir(path: str) -> i32 {
     let mut cmd: Buf = buf_new();
     emit_str(&mut cmd, "test -d ");

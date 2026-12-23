@@ -126,6 +126,18 @@ def test_objcache_atomic_mktemp_staging_and_capture(tmp: pathlib.Path) -> None:
             raise AssertionError(f"temps remain after failed build: {leftover_fail}")
 
 
+def test_objcache_krait_jobs_i32_boundary(tmp: pathlib.Path) -> None:
+    source = (ROOT / "selfhost" / "objcache.kr").read_text(encoding="utf-8")
+    if "n == 214748364 && ch > 55" not in source:
+        raise AssertionError("job_limit must reject 2147483648 before i32 wrap")
+    src = write_file(tmp / "cache.kr", SRC)
+    cache = tmp / "boundary-cache"
+    env = os.environ.copy()
+    env["KRAIT_JOBS"] = "2147483648"
+    built = _build(src, tmp / "boundary-bin", cache, env)
+    assert_ok(built, "KRAIT_JOBS=2147483648 fallback build")
+
+
 def test_objcache_sh_quote_single_quote_path(tmp: pathlib.Path) -> None:
     quoted_dir = tmp / "quote's-dir"
     quoted_dir.mkdir()

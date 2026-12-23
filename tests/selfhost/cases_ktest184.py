@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import shutil
 import stat
 import subprocess
 import time
@@ -368,14 +369,17 @@ def test_krait_timeout_reaps_grandchild(tmp: pathlib.Path) -> None:
     sleeper.chmod(sleeper.stat().st_mode | stat.S_IEXEC)
     pidfile = tmp / "grandchild.pid"
     started = tmp / "z3.started"
+    shim_log = tmp / "z3.log"
     z3 = bindir / "z3"
     z3.write_text(
         "#!/bin/sh\n"
         f"echo started > {_sh_quote(started)}\n"
+        f"echo shim-start >> {_sh_quote(shim_log)}\n"
         "trap '' TERM\n"
         f"{_sh_quote(sleeper)} &\n"
         f"echo $! > {_sh_quote(pidfile)}\n"
-        "wait\n",
+        "wait\n"
+        f"echo shim-exit:$? >> {_sh_quote(shim_log)}\n",
         encoding="utf-8",
     )
     z3.chmod(z3.stat().st_mode | stat.S_IEXEC)
@@ -391,16 +395,27 @@ def test_krait_timeout_reaps_grandchild(tmp: pathlib.Path) -> None:
         timed = _run_test(src, "--json", "--timeout-ms", "400", env=env, timeout=12)
     except subprocess.TimeoutExpired as exc:
         raise AssertionError("fixture check hung past --timeout-ms") from exc
-    if timed.returncode != 1:
-        raise AssertionError(timed.stdout + timed.stderr)
-    report = _json_report(timed)
+    report_text = timed.stdout
+    try:
+        report = _json_report(timed)
+    except (AssertionError, TypeError):
+        report = {}
     rows = report.get("tests") or []
-    if not started.is_file():
-        raise AssertionError("fake z3 was not invoked\n" + timed.stdout + timed.stderr)
-    if len(rows) != 1 or rows[0].get("status") != "timeout":
-        raise AssertionError(report)
+    which = shutil.which("z3", path=env["PATH"])
+    shim_text = shim_log.read_text(encoding="utf-8") if shim_log.is_file() else ""
+    dump = (
+        f"which={which}\nPATH={env['PATH']}\nshim_log={shim_text}\n"
+        f"started={started.is_file()} pidfile={pidfile.is_file()}\n"
+        f"stdout={report_text}\nstderr={timed.stderr}"
+    )
     if not pidfile.is_file():
-        raise AssertionError("fake z3 did not record the grandchild pid")
+        raise AssertionError("fake z3 did not record the grandchild pid\n" + dump)
+    if timed.returncode != 1:
+        raise AssertionError(dump)
+    if not started.is_file():
+        raise AssertionError("fake z3 was not invoked\n" + dump)
+    if len(rows) != 1 or rows[0].get("status") != "timeout":
+        raise AssertionError(f"{report}\n{dump}")
     gpid = int(pidfile.read_text(encoding="utf-8").strip())
     time.sleep(0.2)
     alive = subprocess.run(["ps", "-p", str(gpid)], capture_output=True, text=True, check=False)
@@ -445,13 +460,12 @@ def _link_path_without_python(bindir: pathlib.Path, path: str) -> None:
             if child.name == "python3" or child.name.startswith("python3."):
                 continue
             dest = bindir / child.name
-            # exists() is false for a broken symlink, but the name is still taken.
-            if dest.exists() or dest.is_symlink():
-                continue
-            try:
-                dest.symlink_to(child)
-            except FileExistsError:
-                continue
+            # exists() is false for a dangling symlink, but the name is still taken.
+            if not dest.exists() and not dest.is_symlink():
+                try:
+                    dest.symlink_to(child)
+                except FileExistsError:
+                    continue
 
 
 def _run_without_python3(tmp: pathlib.Path, path: str) -> None:
