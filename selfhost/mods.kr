@@ -1,0 +1,318 @@
+// Multi-file module path resolution: `N.kr` vs directory `N/`.
+// Listing uses `/bin/ls` because the bootstrap runtime has no directory iterator.
+mod telemetry;
+mod util;
+use telemetry::now_ns;
+use util::emit_str;
+use util::emit_usize;
+use util::join_dir;
+use util::push_u32;
+use util::read_u32;
+
+fn push_arg(args: &mut Buf, s: str) {
+    let mut i: usize = 0;
+    while i < str_len(s) {
+        buf_push(args, str_byte(s, i));
+        i = i + 1;
+    }
+    buf_push(args, 0);
+}
+
+fn sh_quote(path: str) -> str {
+    let mut b: Buf = buf_new();
+    buf_push(&mut b, 39);
+    let mut i: usize = 0;
+    while i < str_len(path) {
+        let ch: u8 = str_byte(path, i);
+        if ch == 39 {
+            buf_push(&mut b, 39);
+            buf_push(&mut b, 92);
+            buf_push(&mut b, 39);
+            buf_push(&mut b, 39);
+        } else {
+            buf_push(&mut b, ch);
+        }
+        i = i + 1;
+    }
+    buf_push(&mut b, 39);
+    buf_str(&b)
+}
+
+fn dir_ok(path: str) -> i32 {
+    file_ok(util::dir_probe(path))
+}
+
+fn file_is_reg(path: str) -> i32 {
+    if file_ok(path) == 0 { return 0; }
+    if dir_ok(path) == 1 { return 0; }
+    1
+}
+
+fn drop_temp(path: str) {
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-f");
+    push_arg(&mut args, path);
+    let _st: i32 = exec("rm", &args);
+}
+
+fn index_tmp_path(stamp: usize, n: usize) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "/tmp/krait-ls-idx-");
+    emit_usize(&mut b, stamp);
+    buf_push(&mut b, 45);
+    emit_usize(&mut b, n);
+    emit_str(&mut b, ".txt");
+    buf_str(&b)
+}
+
+fn claim_index_path() -> str {
+    let stamp: usize = now_ns();
+    let mut n: usize = 0;
+    while n < 128 {
+        let path: str = index_tmp_path(stamp, n);
+        if file_ok(path) == 0 {
+            if write_file(path, "") == 0 && file_is_reg(path) == 1 {
+                return path;
+            }
+        }
+        n = n + 1;
+    }
+    ""
+}
+
+fn trim_line(s: str) -> str {
+    let mut n: usize = str_len(s);
+    let mut going: i32 = 1;
+    while going == 1 && n > 0 {
+        let ch: u8 = str_byte(s, n - 1);
+        if ch == 10 || ch == 13 { n = n - 1; }
+        else { going = 0; }
+    }
+    if n == str_len(s) { return s; }
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < n {
+        buf_push(&mut b, str_byte(s, i));
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn safe_list_tmp(path: str) -> bool {
+    let prefix: str = "/tmp/krait-ls.";
+    if str_len(path) <= str_len(prefix) { return false; }
+    let mut i: usize = 0;
+    while i < str_len(prefix) {
+        if str_byte(path, i) != str_byte(prefix, i) { return false; }
+        i = i + 1;
+    }
+    while i < str_len(path) {
+        let ch: u8 = str_byte(path, i);
+        let alnum: bool = (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122);
+        if alnum == false { return false; }
+        i = i + 1;
+    }
+    true
+}
+
+fn list_fail() -> Buf {
+    let mut empty: Buf = buf_new();
+    buf_push(&mut empty, 1);
+    empty
+}
+
+fn ends_kr(name: str) -> bool {
+    let n: usize = str_len(name);
+    if n < 4 { return false; }
+    str_byte(name, n - 3) == 46 && str_byte(name, n - 2) == 107 && str_byte(name, n - 1) == 114
+}
+
+fn name_lt(a: str, b: str) -> bool {
+    let mut i: usize = 0;
+    while i < str_len(a) && i < str_len(b) {
+        let ca: u8 = str_byte(a, i);
+        let cb: u8 = str_byte(b, i);
+        if ca < cb { return true; }
+        if ca > cb { return false; }
+        i = i + 1;
+    }
+    str_len(a) < str_len(b)
+}
+
+fn push_name(names: &mut Buf, name: str) {
+    let mut i: usize = 0;
+    while i < str_len(name) {
+        buf_push(names, str_byte(name, i));
+        i = i + 1;
+    }
+    buf_push(names, 0);
+}
+
+fn name_at(names: &Buf, idx: usize) -> str {
+    let n: usize = buf_len(names);
+    let mut i: usize = 0;
+    let mut seen: usize = 0;
+    let mut start: usize = 0;
+    while i < n {
+        if buf_byte(names, i) == 0 {
+            if seen == idx {
+                let mut b: Buf = buf_new();
+                let mut k: usize = start;
+                while k < i {
+                    buf_push(&mut b, buf_byte(names, k));
+                    k = k + 1;
+                }
+                return buf_str(&b);
+            }
+            seen = seen + 1;
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    ""
+}
+
+fn name_count(names: &Buf) -> usize {
+    let n: usize = buf_len(names);
+    let mut i: usize = 0;
+    let mut c: usize = 0;
+    while i < n {
+        if buf_byte(names, i) == 0 { c = c + 1; }
+        i = i + 1;
+    }
+    c
+}
+
+fn sort_names(names: &Buf) -> Buf {
+    let n: usize = name_count(names);
+    let mut order: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < n {
+        push_u32(&mut order, i);
+        i = i + 1;
+    }
+    i = 1;
+    while i < n {
+        let mut j: usize = i;
+        while j > 0 {
+            let a: str = name_at(names, read_u32(&order, j - 1));
+            let b: str = name_at(names, read_u32(&order, j));
+            if name_lt(a, b) { j = 0; }
+            else {
+                let tmp: usize = read_u32(&order, j - 1);
+                // rewrite slot j-1 and j by rebuilding order prefix — swap via scan
+                let mut rebuilt: Buf = buf_new();
+                let mut k: usize = 0;
+                while k < n {
+                    if k == j - 1 { push_u32(&mut rebuilt, read_u32(&order, j)); }
+                    else if k == j { push_u32(&mut rebuilt, tmp); }
+                    else { push_u32(&mut rebuilt, read_u32(&order, k)); }
+                    k = k + 1;
+                }
+                order = rebuilt;
+                j = j - 1;
+            }
+        }
+        i = i + 1;
+    }
+    let mut out: Buf = buf_new();
+    i = 0;
+    while i < n {
+        push_name(&mut out, name_at(names, read_u32(&order, i)));
+        i = i + 1;
+    }
+    out
+}
+
+fn collect_kr_names(listing: str, dir: str) -> Buf {
+    let mut names: Buf = buf_new();
+    let mut start: usize = 0;
+    let mut i: usize = 0;
+    while i <= str_len(listing) {
+        let at_end: bool = i == str_len(listing);
+        let nl: bool = at_end == false && str_byte(listing, i) == 10;
+        if at_end || nl {
+            if i > start {
+                let mut nb: Buf = buf_new();
+                let mut k: usize = start;
+                while k < i {
+                    if str_byte(listing, k) != 13 { buf_push(&mut nb, str_byte(listing, k)); }
+                    k = k + 1;
+                }
+                let name: str = buf_str(&nb);
+                if ends_kr(name) && file_is_reg(join_dir(dir, name)) == 1 {
+                    push_name(&mut names, name);
+                }
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    sort_names(&names)
+}
+
+fn emit_dq(cmd: &mut Buf) {
+    buf_push(cmd, 34);
+}
+
+fn emit_tmp_ref(cmd: &mut Buf) {
+    emit_dq(cmd);
+    emit_str(cmd, "$tmp");
+    emit_dq(cmd);
+}
+
+fn list_shell_cmd(dir: str, idx: str) -> str {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "if [ -x /usr/bin/mktemp ]; then mk=/usr/bin/mktemp; ");
+    emit_str(&mut cmd, "elif [ -x /bin/mktemp ]; then mk=/bin/mktemp; else exit 1; fi; ");
+    emit_str(&mut cmd, "tmp=$($mk /tmp/krait-ls.XXXXXX) || exit 1; ");
+    emit_str(&mut cmd, "if ! /bin/ls -1 ");
+    emit_str(&mut cmd, sh_quote(dir));
+    emit_str(&mut cmd, " > ");
+    emit_tmp_ref(&mut cmd);
+    emit_str(&mut cmd, "; then /bin/rm -f ");
+    emit_tmp_ref(&mut cmd);
+    emit_str(&mut cmd, "; exit 1; fi; printf ");
+    buf_push(&mut cmd, 39);
+    emit_str(&mut cmd, "%s");
+    buf_push(&mut cmd, 39);
+    emit_str(&mut cmd, " ");
+    emit_tmp_ref(&mut cmd);
+    emit_str(&mut cmd, " > ");
+    emit_str(&mut cmd, sh_quote(idx));
+    buf_str(&cmd)
+}
+
+fn read_list_tmp(idx: str) -> str {
+    if file_is_reg(idx) == 0 { return ""; }
+    let path: str = trim_line(read_file(idx));
+    if safe_list_tmp(path) == false { return ""; }
+    if file_is_reg(path) == 0 { return ""; }
+    path
+}
+
+fn list_kr_members(dir: str) -> Buf {
+    let idx: str = claim_index_path();
+    if str_len(idx) == 0 { return list_fail(); }
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-c");
+    push_arg(&mut args, list_shell_cmd(dir, idx));
+    let st: i32 = exec("/bin/sh", &args);
+    let outp: str = read_list_tmp(idx);
+    drop_temp(idx);
+    if st != 0 || str_len(outp) == 0 {
+        if str_len(outp) > 0 { drop_temp(outp); }
+        return list_fail();
+    }
+    let listing: str = read_file(outp);
+    drop_temp(outp);
+    collect_kr_names(listing, dir)
+}
+
+fn list_failed(members: &Buf) -> bool {
+    buf_len(members) == 1 && buf_byte(members, 0) == 1
+}
+
+fn member_path(dir: str, members: &Buf, idx: usize) -> str {
+    join_dir(dir, name_at(members, idx))
+}

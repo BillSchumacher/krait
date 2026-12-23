@@ -3,6 +3,7 @@
 mod lex;
 mod link;
 mod ll;
+mod mods;
 mod ll_ops;
 mod ll_emit;
 mod ll_stmt;
@@ -99,7 +100,7 @@ use ll_emit::lv_emit_expr;
 use ll_emit::emit_if_expr;
 use ll_emit::emit_while;
 use ll_emit::lv_emit_for;
-use ll_emit::emit_match_expr;
+use ll_stmt::emit_match_expr;
 use ll_stmt::emit_stmt_or_tail;
 use ll_stmt::emit_block_val;
 
@@ -212,6 +213,20 @@ fn gather_mods(path: str, src: str) -> str {
             if file_ok(child) == 1 {
                 emit_nl(&mut out);
                 emit_str(&mut out, read_file(child));
+            } else {
+                let dir: str = util::sibling_dir(path, buf_str(&nb));
+                if mods::dir_ok(dir) == 1 {
+                    let members: Buf = mods::list_kr_members(dir);
+                    if mods::list_failed(&members) == false {
+                        let mc: usize = mods::name_count(&members);
+                        let mut mi: usize = 0;
+                        while mi < mc {
+                            emit_nl(&mut out);
+                            emit_str(&mut out, read_file(mods::member_path(dir, &members, mi)));
+                            mi = mi + 1;
+                        }
+                    }
+                }
             }
         }
         i = i + 1;
