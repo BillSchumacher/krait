@@ -2,11 +2,15 @@
  * Translates Linux open(2) flags passed by selfhost/runtime.kr to host POSIX flags.
  * License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available (not OSI-approved open source).
  */
+#include <errno.h>
 #include <fcntl.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+extern char **environ;
 
 static uint64_t krait_anchor_page[8];
 
@@ -80,17 +84,26 @@ int krait_sys_close(unsigned long fd) {
 }
 
 int krait_sys_spawn(unsigned long path, unsigned long argv) {
-    pid_t pid = fork();
-    if (pid < 0) {
-        return 127;
-    }
-    if (pid == 0) {
-        execvp((const char *)(uintptr_t)path, (char *const *)(uintptr_t)argv);
-        _exit(127);
-    }
+    pid_t pid = 0;
     int status = 0;
-    if (waitpid(pid, &status, 0) < 0) {
+    int rc = posix_spawnp(
+        &pid,
+        (const char *)(uintptr_t)path,
+        NULL,
+        NULL,
+        (char *const *)(uintptr_t)argv,
+        environ
+    );
+    if (rc != 0) {
         return 127;
+    }
+    for (;;) {
+        if (waitpid(pid, &status, 0) >= 0) {
+            break;
+        }
+        if (errno != EINTR) {
+            return 127;
+        }
     }
     if (WIFEXITED(status)) {
         return WEXITSTATUS(status);

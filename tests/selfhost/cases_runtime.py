@@ -1,4 +1,4 @@
-"""Runtime I/O, Buf growth, and print allocation tests.
+"""Runtime I/O, Buf growth, print allocation, and spawn tests.
 
 License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
 """
@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import os
 import pathlib
+import platform
+import re
 import subprocess
 import sys
 
@@ -395,3 +397,192 @@ def test_runtime_emitted_c_alloc_and_scratch(tmp: pathlib.Path) -> None:
     guard_at = grow_buf.find("return 1")
     if double_at >= 0 and (guard_at < 0 or guard_at > double_at):
         raise AssertionError("grow_buf doubles capacity before an overflow guard")
+
+
+def push_cstr_helpers() -> str:
+    return (
+        "fn push_cstr(b: &mut Buf, s: str) {\n"
+        "    let mut i: usize = 0;\n"
+        "    while i < str_len(s) {\n"
+        "        buf_push(b, str_byte(s, i));\n"
+        "        i = i + 1;\n"
+        "    }\n"
+        "    buf_push(b, 0);\n"
+        "}\n"
+    )
+
+
+def host_runtime_sources() -> list[pathlib.Path]:
+    """Host-OS/arch runtime files used by the linker (never hardcode amd64 on Darwin)."""
+    mach = platform.machine()
+    if sys.platform == "darwin":
+        return [ROOT / "selfhost" / "rt_darwin.c"]
+    if mach in ("arm64", "aarch64"):
+        return [ROOT / "selfhost" / "rt_arm64.s"]
+    return [ROOT / "selfhost" / "rt_amd64.s"]
+
+
+def asm_or_c_fn_body(text: str, name: str) -> str:
+    """Return the body of `name` from assembly or C runtime sources."""
+    c_sig = f"int {name}("
+    c_at = text.find(c_sig)
+    if c_at >= 0:
+        return extract_fn(text, c_sig)
+    label = f"{name}:"
+    start = text.find(label)
+    if start < 0:
+        raise AssertionError(f"missing {name} in runtime source")
+    rest = text[start + len(label) :]
+    end_markers = [
+        rest.find("\n.globl "),
+        rest.find("\n.bss"),
+        rest.find("\n.data"),
+        rest.find("\n.text"),
+    ]
+    ends = [m for m in end_markers if m >= 0]
+    end = min(ends) if ends else len(rest)
+    return rest[:end]
+
+
+def test_runtime_sys_spawn_path_exit_missing(tmp: pathlib.Path) -> None:
+    src = (
+        push_cstr_helpers()
+        + "fn main() -> i32 {\n"
+        "    let mut empty: Buf = buf_new();\n"
+        '    let st_true: i32 = exec("true", &empty);\n'
+        "    if st_true != 0 { return 10; }\n"
+        "    let mut a42: Buf = buf_new();\n"
+        '    push_cstr(&mut a42, "-c");\n'
+        '    push_cstr(&mut a42, "exit 42");\n'
+        '    let st42: i32 = exec("/bin/sh", &a42);\n'
+        "    if st42 != 42 { return 11; }\n"
+        '    let stmiss: i32 = exec("krait_missing_executable_zzz", &empty);\n'
+        "    if stmiss != 127 { return 12; }\n"
+        "    0\n"
+        "}\n"
+    )
+    bin_path, _ = build_runtime_bin(tmp, "spawn_path_exit", src)
+    ran = run_bin(bin_path)
+    if ran.returncode != 0:
+        raise AssertionError(
+            f"spawn path/exit/missing failed exit={ran.returncode}\n{ran.stderr}"
+        )
+
+
+def test_runtime_sys_spawn_signal_returns_one(tmp: pathlib.Path) -> None:
+    """krait_sys_spawn maps signal death to 1 (unlike test_os__krait_sh)."""
+    src = (
+        push_cstr_helpers()
+        + "fn main() -> i32 {\n"
+        "    let mut args: Buf = buf_new();\n"
+        '    push_cstr(&mut args, "-c");\n'
+        '    push_cstr(&mut args, "kill -TERM $$");\n'
+        '    exec("/bin/sh", &args)\n'
+        "}\n"
+    )
+    bin_path, _ = build_runtime_bin(tmp, "spawn_signal", src)
+    ran = run_bin(bin_path)
+    if ran.returncode != 1:
+        raise AssertionError(
+            f"signal death must map to exit 1, got {ran.returncode}\n{ran.stderr}"
+        )
+
+
+def test_runtime_sys_spawn_inherits_environ(tmp: pathlib.Path) -> None:
+    src = (
+        push_cstr_helpers()
+        + "fn main() -> i32 {\n"
+        "    let mut args: Buf = buf_new();\n"
+        '    push_cstr(&mut args, "-c");\n'
+        '    push_cstr(&mut args, "test x$KRAIT_SPAWN_ENV = xspawn-ok");\n'
+        '    exec("/bin/sh", &args)\n'
+        "}\n"
+    )
+    bin_path, _ = build_runtime_bin(tmp, "spawn_env", src)
+    env = os.environ.copy()
+    env["KRAIT_SPAWN_ENV"] = "spawn-ok"
+    ok = subprocess.run(
+        [str(bin_path)],
+        cwd=tmp,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        check=False,
+    )
+    if ok.returncode != 0:
+        raise AssertionError(
+            f"spawn should inherit environ, got {ok.returncode}\n{ok.stderr}"
+        )
+    env["KRAIT_SPAWN_ENV"] = "wrong"
+    bad = subprocess.run(
+        [str(bin_path)],
+        cwd=tmp,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        check=False,
+    )
+    if bad.returncode == 0:
+        raise AssertionError("spawn child saw unexpected KRAIT_SPAWN_ENV value")
+
+
+def test_runtime_sys_spawn_uses_posix_spawnp(tmp: pathlib.Path) -> None:
+    """Static guard: every backend spawn path uses posix_spawnp, not fork."""
+    _ = tmp
+    paths = [
+        ROOT / "selfhost" / "rt_arm64.s",
+        ROOT / "selfhost" / "rt_amd64.s",
+        ROOT / "selfhost" / "rt_darwin.c",
+    ]
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        if "posix_spawnp" not in text:
+            raise AssertionError(f"{path.name} must reference posix_spawnp")
+        body = asm_or_c_fn_body(text, "krait_sys_spawn")
+        if "posix_spawnp" not in body:
+            raise AssertionError(f"{path.name} krait_sys_spawn must call posix_spawnp")
+        # Reject fork in the spawn body (C fork(), asm bl fork / call fork).
+        if re.search(r"\bfork\b", body):
+            raise AssertionError(f"{path.name} krait_sys_spawn must not call fork")
+        # Linux amd64 raw fork is syscall 57; keep the check scoped to spawn.
+        if path.name == "rt_amd64.s":
+            if re.search(r"\$57\b", body) or re.search(r"\b57,\s*%eax\b", body):
+                raise AssertionError(
+                    "rt_amd64.s krait_sys_spawn must not use syscall 57 (fork)"
+                )
+        # Header comments on the asm backends should match the implementation.
+        if path.suffix == ".s" and "posix_spawnp" not in text.splitlines()[2]:
+            raise AssertionError(
+                f"{path.name} header comment should say posix_spawnp, not fork/exec"
+            )
+
+
+def test_runtime_sys_spawn_shared_pic_links(tmp: pathlib.Path) -> None:
+    """posix_spawnp + environ must link under -shared -fPIC on the host."""
+    runtime = host_runtime_sources()[0]
+    src = tmp / "spawn_pic.c"
+    src.write_text(
+        "int krait_sys_spawn(unsigned long, unsigned long);\n"
+        "int spawn_probe(unsigned long path, unsigned long argv) {\n"
+        "    return krait_sys_spawn(path, argv);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    out = tmp / "spawn_pic.so"
+    cmd = ["clang", "-shared", "-fPIC", str(src), str(runtime), "-o", str(out)]
+    linked = subprocess.run(
+        cmd,
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if linked.returncode != 0:
+        raise AssertionError(
+            f"shared -fPIC link with {runtime.name} failed\n"
+            f"stdout={linked.stdout}\nstderr={linked.stderr}"
+        )
+    if not out.is_file():
+        raise AssertionError(f"missing shared object {out}")

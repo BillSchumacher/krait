@@ -1,6 +1,6 @@
 // Linux aarch64 layer under selfhost/runtime.kr.
 // Memory, mmap, and file descriptors are raw syscalls.
-// krait_sys_spawn uses libc fork and execvpe so PATH matches the host runtime.
+// krait_sys_spawn uses libc posix_spawnp so PATH matches without page-table copy.
 // ABI: AAPCS64. Integer args in x0, x1, x2. Results in x0.
 // ABI: krait_sys_mmap(len) returns a writable anonymous mapping, or 0 on failure.
 // ABI: krait_sys_open(path, linux_flags, mode) uses openat(AT_FDCWD).
@@ -80,46 +80,52 @@ krait_sys_close:
 
 .globl krait_sys_spawn
 krait_sys_spawn:
-    stp x29, x30, [sp, #-32]!
+    // posix_spawnp(&pid, path, NULL, NULL, argv, environ) then waitpid.
+    // Frame: 48 bytes keeps 16-byte SP alignment; pid at sp+32, status at sp+40.
+    stp x29, x30, [sp, #-48]!
     stp x19, x20, [sp, #16]
     mov x19, x0
     mov x20, x1
-    bl fork
-    cbz x0, .Lspawn_child
-    tbnz x0, #63, .Lspawn_fail
-    sub sp, sp, #16
-    mov x1, sp
+    add x0, sp, #32
+    mov x1, x19
+    mov x2, xzr
+    mov x3, xzr
+    mov x4, x20
+    adrp x5, :got:environ
+    ldr x5, [x5, :got_lo12:environ]
+    ldr x5, [x5]
+    bl posix_spawnp
+    cbnz w0, .Lspawn_fail
+.Lspawn_wait:
+    ldr w0, [sp, #32]
+    add x1, sp, #40
     mov w2, wzr
     bl waitpid
-    ldr w3, [sp]
-    add sp, sp, #16
-    cmp w0, #0
-    b.lt .Lspawn_fail
+    tbz w0, #31, .Lspawn_wait_ok
+    bl __errno_location
+    ldr w1, [x0]
+    cmp w1, #4
+    b.eq .Lspawn_wait
+    b .Lspawn_fail
+.Lspawn_wait_ok:
+    ldr w3, [sp, #40]
     and w0, w3, #0x7f
     cbnz w0, .Lspawn_sig
     lsr w0, w3, #8
     and w0, w0, #0xff
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+    ldp x29, x30, [sp], #48
     ret
 .Lspawn_sig:
     mov w0, #1
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+    ldp x29, x30, [sp], #48
     ret
 .Lspawn_fail:
     mov w0, #127
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+    ldp x29, x30, [sp], #48
     ret
-.Lspawn_child:
-    mov x0, x19
-    mov x1, x20
-    adrp x2, environ
-    ldr x2, [x2, :lo12:environ]
-    bl execvpe
-    mov w0, #127
-    bl _exit
 
 .bss
 .align 3

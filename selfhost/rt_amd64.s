@@ -1,6 +1,6 @@
 # Linux x86_64 layer under selfhost/runtime.kr.
 # Memory, mmap, and file descriptors are raw syscalls.
-# krait_sys_spawn uses libc fork and execvpe so PATH matches the host runtime.
+# krait_sys_spawn uses libc posix_spawnp so PATH matches without page-table copy.
 # ABI: System V AMD64. Integer args in rdi, rsi, rdx. Results in rax.
 # ABI: krait_sys_mmap(len) returns a writable anonymous mapping, or 0 on failure.
 # ABI: krait_sys_open(path, linux_flags, mode) uses openat(AT_FDCWD).
@@ -80,54 +80,58 @@ krait_sys_close:
 
 .globl krait_sys_spawn
 krait_sys_spawn:
+    # posix_spawnp(&pid, path, NULL, NULL, argv, environ) then wait4.
+    # Stack: entry rsp≡8; two pushes -> ≡8; sub $24 -> ≡0 before call.
+    # Locals at 0(%rsp)=pid (pid_t), 8(%rsp)=status (int).
     pushq %rbx
     pushq %r12
     movq %rdi, %rbx
     movq %rsi, %r12
-    movl $57, %eax
-    syscall
-    testq %rax, %rax
-    js .Lspawn_fail
-    jz .Lspawn_child
-    subq $16, %rsp
-    movq %rax, %rdi
-    movq %rsp, %rsi
+    subq $24, %rsp
+    leaq (%rsp), %rdi
+    movq %rbx, %rsi
+    xorl %edx, %edx
+    xorl %ecx, %ecx
+    movq %r12, %r8
+    movq environ@GOTPCREL(%rip), %rax
+    movq (%rax), %r9
+    call posix_spawnp@PLT
+    testl %eax, %eax
+    jnz .Lspawn_fail
+.Lspawn_wait:
+    movslq (%rsp), %rdi
+    leaq 8(%rsp), %rsi
     xorl %edx, %edx
     xorq %r10, %r10
     movl $61, %eax
     syscall
-    movl (%rsp), %ecx
-    addq $16, %rsp
+    cmpq $-4, %rax
+    je .Lspawn_wait
     testq %rax, %rax
     js .Lspawn_fail
+    movl 8(%rsp), %ecx
     movl %ecx, %eax
     andl $0x7f, %eax
     jnz .Lspawn_sig
     movl %ecx, %eax
     shrl $8, %eax
     andl $0xff, %eax
+    addq $24, %rsp
     popq %r12
     popq %rbx
     ret
 .Lspawn_sig:
     movl $1, %eax
+    addq $24, %rsp
     popq %r12
     popq %rbx
     ret
 .Lspawn_fail:
     movl $127, %eax
+    addq $24, %rsp
     popq %r12
     popq %rbx
     ret
-.Lspawn_child:
-    subq $8, %rsp
-    movq %rbx, %rdi
-    movq %r12, %rsi
-    movq environ(%rip), %rdx
-    call execvpe@PLT
-    movl $127, %edi
-    movl $60, %eax
-    syscall
 
 .bss
 .align 8
