@@ -71,7 +71,7 @@ def true_command() -> list[str]:
     return ["sh", "-c", "true"]
 
 
-def _parse_result(path: pathlib.Path) -> tuple[float, int, int]:
+def _parse_result(path: pathlib.Path) -> tuple[float, int, int, int]:
     if not path.is_file():
         raise RssMeasureError(f"launcher wrote no JSON at {path}")
     text = path.read_text(encoding="utf-8").strip()
@@ -85,11 +85,14 @@ def _parse_result(path: pathlib.Path) -> tuple[float, int, int]:
         wall_ms = float(data["wall_ms"])
         maxrss_kb = int(data["maxrss_kb"])
         exit_code = int(data["exit_code"])
+        exec_errno = int(data.get("exec_errno", 0))
     except (KeyError, TypeError, ValueError) as exc:
         raise RssMeasureError(f"launcher JSON missing fields: {data}") from exc
     if maxrss_kb < 0 or wall_ms < 0:
         raise RssMeasureError(f"launcher reported negative metrics: {data}")
-    return wall_ms, maxrss_kb, exit_code
+    if exec_errno < 0:
+        raise RssMeasureError(f"launcher reported negative exec_errno: {data}")
+    return wall_ms, maxrss_kb, exit_code, exec_errno
 
 
 def run_measured(
@@ -148,10 +151,26 @@ def run_measured(
             raise RssMeasureError(f"launcher timed out after {timeout}s: {cmd[0]}") from exc
         except OSError as exc:
             raise RssMeasureError(f"failed to start launcher: {exc}") from exc
+        # Parse JSON even when the launcher exits 126 (exec/setup pipe error):
+        # wrappers may drop stderr, so exec_errno in JSON is the durable surface.
+        try:
+            wall_ms, maxrss_kb, exit_code, exec_errno = _parse_result(result_path)
+        except RssMeasureError:
+            if proc.returncode not in (0, 126):
+                detail = (proc.stderr or proc.stdout or "").strip()
+                raise RssMeasureError(
+                    f"launcher exited {proc.returncode}: {detail}"
+                ) from None
+            raise
+        # Launcher exits 126 only on exec/setup pipe failure. A child that
+        # itself exits 126 (exec_errno=0, launcher rc=0) is a normal exit.
+        if exec_errno != 0 or proc.returncode == 126:
+            raise RssMeasureError(
+                f"exec failed for {cmd[0]}: exec_errno={exec_errno} exit_code={exit_code}"
+            )
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or "").strip()
             raise RssMeasureError(f"launcher exited {proc.returncode}: {detail}")
-        wall_ms, maxrss_kb, exit_code = _parse_result(result_path)
     if check and exit_code != 0:
         raise RssMeasureError(f"{cmd[0]} exited {exit_code}")
     return wall_ms, maxrss_kb, exit_code

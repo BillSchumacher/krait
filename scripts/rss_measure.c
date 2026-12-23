@@ -138,9 +138,12 @@ static int map_status(int status) {
     return 1;
 }
 
-static void write_json(FILE *fp, double wall_ms, long rss_kb, int exit_code) {
-    if (fprintf(fp, "{\"wall_ms\":%.3f,\"maxrss_kb\":%ld,\"exit_code\":%d}\n",
-                wall_ms, rss_kb, exit_code) < 0) {
+static void write_json(FILE *fp, double wall_ms, long rss_kb, int exit_code,
+                       int exec_errno_val) {
+    if (fprintf(fp,
+                "{\"wall_ms\":%.3f,\"maxrss_kb\":%ld,\"exit_code\":%d,"
+                "\"exec_errno\":%d}\n",
+                wall_ms, rss_kb, exit_code, exec_errno_val) < 0) {
         die_errno("write JSON");
     }
     if (fflush(fp) != 0) {
@@ -302,7 +305,12 @@ int main(int argc, char **argv) {
     if (err_n < 0) {
         die_errno("exec pipe read");
     }
-    if (err_n > 0) {
+    if (err_n > 0 && err_n != (ssize_t)sizeof(exec_errno)) {
+        die("exec pipe read truncated");
+    }
+    if (err_n == 0) {
+        exec_errno = 0;
+    } else {
         fprintf(stderr, "rss_measure: child setup or exec failed: %s\n",
                 strerror(exec_errno));
     }
@@ -314,7 +322,16 @@ int main(int argc, char **argv) {
     wait_for_child(pid, opts.timeout_ms, t0, &status, &usage, &timed_out);
 
     double wall_ms = monotonic_ms() - t0;
-    int exit_code = timed_out ? 124 : map_status(status);
+    /* Distinct from a child that itself exits 127: exec/setup pipe errors
+     * use exit_code 126 and a positive exec_errno in JSON. */
+    int exit_code;
+    if (timed_out) {
+        exit_code = 124;
+    } else if (exec_errno != 0) {
+        exit_code = 126;
+    } else {
+        exit_code = map_status(status);
+    }
     long rss_kb = maxrss_kb(&usage);
 
     FILE *fp = stdout;
@@ -324,9 +341,11 @@ int main(int argc, char **argv) {
             die_errno("open --out");
         }
     }
-    write_json(fp, wall_ms, rss_kb, exit_code);
+    write_json(fp, wall_ms, rss_kb, exit_code, exec_errno);
     if (fp != stdout && fclose(fp) != 0) {
         die_errno("close --out");
     }
-    return 0;
+    /* Fail closed with a dedicated launcher status when exec setup failed so
+     * wrappers that drop stderr still see a distinct surface. */
+    return exec_errno != 0 ? 126 : 0;
 }

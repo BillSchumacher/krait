@@ -12,6 +12,7 @@ import pathlib
 import signal
 import subprocess
 import sys
+import time
 
 from harness import KRAIT, LINK_FLAG, ROOT, TARGET_ARGS
 
@@ -183,18 +184,24 @@ def test_rss_exit_signal_and_missing(tmp: pathlib.Path) -> None:
         raise AssertionError(f"signal death expected {expect}, got {sig_rc}")
 
     missing = str(tmp / "no-such-rss-binary")
-    raised = False
-    try:
-        rss.run_measured([missing], timeout=10.0, check=True, launcher=launcher)
-    except rss.RssMeasureError:
-        raised = True
-    if not raised:
-        raise AssertionError("missing executable must fail loudly")
-    _wall, _rss_kb, miss_rc = rss.run_measured(
-        [missing], timeout=10.0, check=False, launcher=launcher
-    )
-    if miss_rc == 0:
-        raise AssertionError("missing executable must not exit 0")
+    for check in (True, False):
+        raised = False
+        detail = ""
+        try:
+            rss.run_measured(
+                [missing], timeout=10.0, check=check, launcher=launcher
+            )
+        except rss.RssMeasureError as exc:
+            raised = True
+            detail = str(exc)
+        if not raised:
+            raise AssertionError(
+                f"missing executable must fail loudly (check={check})"
+            )
+        if "exec_errno" not in detail or "126" not in detail:
+            raise AssertionError(
+                f"missing executable must surface exec_errno/126, got {detail!r}"
+            )
 
 
 def _run_launcher_json(
@@ -277,6 +284,93 @@ def test_rss_launcher_retries_exec_pipe_eintr(tmp: pathlib.Path) -> None:
             raise AssertionError(f"repeat {i} failed: {data}")
 
 
+def test_rss_child_exit_126_is_not_exec_failure(tmp: pathlib.Path) -> None:
+    """A child that exits 126 must return (wall, rss, 126), not raise as exec fail."""
+    rss = _load_rss()
+    launcher = rss.compile_launcher(tmp / "rss-build")
+    prog = _compile_c(
+        tmp,
+        "exit126",
+        "int main(void) { return 126; }\n",
+    )
+    wall_ms, maxrss_kb, rc = rss.run_measured(
+        [str(prog)], timeout=10.0, check=False, launcher=launcher
+    )
+    if rc != 126:
+        raise AssertionError(f"expected child exit 126, got {rc}")
+    if wall_ms < 0 or maxrss_kb <= 0:
+        raise AssertionError((wall_ms, maxrss_kb))
+    # Real exec failures must still raise with exec_errno.
+    missing = tmp / "no-such-exit126-bin"
+    if missing.exists():
+        missing.unlink()
+    raised = False
+    try:
+        rss.run_measured([str(missing)], timeout=10.0, check=False, launcher=launcher)
+    except rss.RssMeasureError as exc:
+        raised = True
+        if "exec_errno" not in str(exc):
+            raise AssertionError(f"ENOENT must surface exec_errno: {exc}") from exc
+    if not raised:
+        raise AssertionError("missing binary must still raise RssMeasureError")
+
+
+def test_rss_exec_error_has_distinct_surface(tmp: pathlib.Path) -> None:
+    """Exec-pipe failures must not collapse into bare exit 127 / dropped stderr."""
+    rss = _load_rss()
+    launcher = rss.compile_launcher(tmp / "rss-build")
+    missing = tmp / "no-such-rss-child-bin"
+    if missing.exists():
+        missing.unlink()
+    out = tmp / "exec-miss.json"
+    ran = subprocess.run(
+        [
+            str(launcher),
+            "--out",
+            str(out),
+            "--stdout",
+            "/dev/null",
+            "--stderr",
+            "/dev/null",
+            "--",
+            str(missing),
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=15,
+    )
+    if not out.is_file():
+        raise AssertionError("launcher must still write JSON on exec failure")
+    data = json.loads(out.read_text(encoding="utf-8"))
+    exec_errno = data.get("exec_errno")
+    if not isinstance(exec_errno, int) or exec_errno <= 0:
+        raise AssertionError(
+            f"exec failure must set positive exec_errno in JSON, got {data}"
+        )
+    if data.get("exit_code") != 126:
+        raise AssertionError(
+            f"exec failure must use exit_code 126 (not 127), got {data}"
+        )
+    if ran.returncode not in (0, 126):
+        raise AssertionError(f"launcher process exit unexpected: {ran.returncode}")
+    # Python wrapper must surface the same distinct exec_errno, not only stderr.
+    try:
+        rss.run_measured([str(missing)], timeout=10.0, check=True, launcher=launcher)
+    except rss.RssMeasureError as exc:
+        detail = str(exc)
+        if "exec_errno" not in detail and str(exec_errno) not in detail:
+            raise AssertionError(
+                f"RssMeasureError must name exec_errno, got {detail!r}"
+            ) from exc
+        if "126" not in detail and "exec" not in detail.lower():
+            raise AssertionError(
+                f"RssMeasureError must distinguish exec failure, got {detail!r}"
+            ) from exc
+    else:
+        raise AssertionError("run_measured must raise on missing executable")
+
+
 def test_rss_timeout_reaps_grandchild(tmp: pathlib.Path) -> None:
     rss = _load_rss()
     launcher = rss.compile_launcher(tmp / "rss-build")
@@ -305,11 +399,36 @@ def test_rss_timeout_reaps_grandchild(tmp: pathlib.Path) -> None:
     if not pidfile.is_file():
         raise AssertionError("grandchild pid file was not written")
     gpid = int(pidfile.read_text(encoding="utf-8").strip())
-    try:
-        os.kill(gpid, 0)
-    except OSError:
-        return
+    # Bounded wait-for-exit poll: killpg can race with the grandchild exiting.
+    # A zombie still answers os.kill(pid, 0); treat that as exited.
+    deadline = time.monotonic() + 1.0
+    while True:
+        try:
+            os.kill(gpid, 0)
+        except OSError:
+            return
+        if _pid_is_zombie(gpid):
+            return
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.02)
     raise AssertionError(f"timeout left grandchild {gpid} running")
+
+
+def _pid_is_zombie(pid: int) -> bool:
+    """Return True when pid exists only as a zombie (Linux /proc; else False)."""
+    stat = pathlib.Path(f"/proc/{pid}/stat")
+    if not stat.is_file():
+        return False
+    try:
+        body = stat.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    # /proc/pid/stat: pid (comm) state ...
+    close = body.rfind(")")
+    if close < 0 or close + 2 >= len(body):
+        return False
+    return body[close + 2] == "Z"
 
 
 def test_rss_timeout_ms_rejects_invalid(tmp: pathlib.Path) -> None:
