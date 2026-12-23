@@ -17,6 +17,7 @@ mod util;
 use cx::cc_new;
 use cx::Cc;
 use util::emit_byte;
+use util::emit_nl;
 use util::emit_str;
 use util::emit_usize;
 

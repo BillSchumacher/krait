@@ -1,0 +1,325 @@
+// Grouped, glob, and multi-segment `use` resolution plus export visibility.
+mod cx;
+mod diag;
+mod lex;
+mod tab;
+mod util;
+use cx::Cc;
+use cx::bump;
+use cx::eat;
+use cx::expect;
+use cx::intern_tok;
+use cx::peek;
+use tab::intern_join;
+use util::push_u32;
+use util::read_u32;
+
+fn clear_aliases(c: &mut Cc) {
+    c.tab.al_from = buf_new();
+    c.tab.al_to = buf_new();
+    c.al_src = buf_new();
+    c.al_glob = buf_new();
+}
+
+fn note_def(c: &mut Cc, raw: usize, qual: usize) {
+    push_u32(&mut c.def_qual, qual);
+    push_u32(&mut c.def_raw, raw);
+    push_u32(&mut c.def_pre, c.prefix);
+    buf_push(&mut c.def_pub, c.in_pub);
+    c.in_pub = 0;
+}
+
+fn def_count(c: &Cc) -> usize {
+    buf_len(&c.def_pub)
+}
+
+fn find_def(c: &Cc, qual: usize) -> usize {
+    let n: usize = def_count(c);
+    let mut i: usize = 0;
+    while i < n {
+        if read_u32(&c.def_qual, i) == qual { return i; }
+        i = i + 1;
+    }
+    n
+}
+
+fn module_explicit(c: &Cc, prefix: usize) -> bool {
+    let n: usize = def_count(c);
+    let mut i: usize = 0;
+    while i < n {
+        if read_u32(&c.def_pre, i) == prefix && buf_byte(&c.def_pub, i) == 1 { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn module_has_defs(c: &Cc, prefix: usize) -> bool {
+    let n: usize = def_count(c);
+    let mut i: usize = 0;
+    while i < n {
+        if read_u32(&c.def_pre, i) == prefix { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn last_segment(c: &mut Cc, path: usize) -> usize {
+    let s: str = cx::buf_name(c, path);
+    let mut last: usize = 0;
+    let mut i: usize = 0;
+    while i + 1 < str_len(s) {
+        if str_byte(s, i) == 58 && str_byte(s, i + 1) == 58 { last = i + 2; }
+        i = i + 1;
+    }
+    if last == 0 { return path; }
+    intern_bytes_tail(c, s, last)
+}
+
+fn intern_bytes_tail(c: &mut Cc, s: str, start: usize) -> usize {
+    tab::intern_bytes(&mut c.tab, s, start, str_len(s) - start)
+}
+
+fn resolve_prefix(c: &mut Cc, path: usize) -> usize {
+    if module_has_defs(c, path) { return path; }
+    let last: usize = last_segment(c, path);
+    if last != path && module_has_defs(c, last) { return last; }
+    path
+}
+
+fn is_direct_export(c: &mut Cc, prefix: usize, item: usize) -> bool {
+    let resolved: usize = resolve_prefix(c, prefix);
+    let qual: usize = intern_join(&mut c.tab, resolved, item);
+    let idx: usize = find_def(c, qual);
+    if idx >= def_count(c) { return false; }
+    if module_explicit(c, resolved) && buf_byte(&c.def_pub, idx) == 0 { return false; }
+    true
+}
+
+fn same_module(c: &Cc, idx: usize) -> bool {
+    read_u32(&c.def_pre, idx) == c.prefix
+}
+
+fn guard_qual(c: &mut Cc, qual: usize) {
+    let idx: usize = find_def(c, qual);
+    if idx >= def_count(c) { return; }
+    if same_module(c, idx) { return; }
+    let pre: usize = read_u32(&c.def_pre, idx);
+    if module_explicit(c, pre) && buf_byte(&c.def_pub, idx) == 0 {
+        let mut m: Buf = buf_new();
+        util::emit_str(&mut m, "unresolved name `");
+        util::emit_str(&mut m, cx::buf_name(c, read_u32(&c.def_raw, idx)));
+        util::emit_str(&mut m, "`");
+        diag::mark_now(c, "K0102", buf_str(&m));
+    }
+}
+
+fn alias_index(c: &Cc, local: usize) -> usize {
+    let n: usize = buf_len(&c.tab.al_from) / 4;
+    let mut i: usize = 0;
+    while i < n {
+        if read_u32(&c.tab.al_from, i) == local { return i; }
+        i = i + 1;
+    }
+    n
+}
+
+fn mark_ambig(c: &mut Cc, local: usize, old_src: usize, new_src: usize, both_glob: bool) {
+    let mut m: Buf = buf_new();
+    util::emit_str(&mut m, "ambiguous import `");
+    util::emit_str(&mut m, cx::buf_name(c, local));
+    util::emit_str(&mut m, "`");
+    if both_glob {
+        util::emit_str(&mut m, " (from `");
+        util::emit_str(&mut m, cx::buf_name(c, old_src));
+        util::emit_str(&mut m, "` and `");
+        util::emit_str(&mut m, cx::buf_name(c, new_src));
+        util::emit_str(&mut m, "`)");
+    }
+    diag::mark_now(c, "K0103", buf_str(&m));
+}
+
+fn bind_alias(c: &mut Cc, local: usize, to: usize, src: usize, glob: u8) {
+    let idx: usize = alias_index(c, local);
+    let n: usize = buf_len(&c.tab.al_from) / 4;
+    if idx < n {
+        let prev: usize = read_u32(&c.tab.al_to, idx);
+        if prev == to { return; }
+        let old_src: usize = read_u32(&c.al_src, idx);
+        let both: bool = buf_byte(&c.al_glob, idx) == 1 && glob == 1;
+        mark_ambig(c, local, old_src, src, both);
+        return;
+    }
+    tab::add_alias(&mut c.tab, local, to);
+    push_u32(&mut c.al_src, src);
+    buf_push(&mut c.al_glob, glob);
+}
+
+fn mark_missing(c: &mut Cc, item: usize) {
+    let mut m: Buf = buf_new();
+    util::emit_str(&mut m, "unresolved name `");
+    util::emit_str(&mut m, cx::buf_name(c, item));
+    util::emit_str(&mut m, "`");
+    diag::mark_now(c, "K0102", buf_str(&m));
+}
+
+fn bind_item(c: &mut Cc, local: usize, prefix: usize, item: usize, glob: u8) {
+    let resolved: usize = resolve_prefix(c, prefix);
+    let to: usize = intern_join(&mut c.tab, resolved, item);
+    if c.bind_use == 2 && is_direct_export(c, prefix, item) == false {
+        mark_missing(c, item);
+        return;
+    }
+    if c.bind_use == 1 {
+        tab::add_alias(&mut c.tab, local, to);
+        return;
+    }
+    bind_alias(c, local, to, resolved, glob);
+}
+
+fn raw_lt(c: &Cc, a: usize, b: usize) -> bool {
+    let sa: str = cx::buf_name(c, a);
+    let sb: str = cx::buf_name(c, b);
+    let mut i: usize = 0;
+    while i < str_len(sa) && i < str_len(sb) {
+        let ca: u8 = str_byte(sa, i);
+        let cb: u8 = str_byte(sb, i);
+        if ca < cb { return true; }
+        if ca > cb { return false; }
+        i = i + 1;
+    }
+    str_len(sa) < str_len(sb)
+}
+
+fn collect_exports(c: &mut Cc, prefix: usize) -> Buf {
+    let resolved: usize = resolve_prefix(c, prefix);
+    let explicit: bool = module_explicit(c, resolved);
+    let n: usize = def_count(c);
+    let mut raws: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < n {
+        if read_u32(&c.def_pre, i) == resolved {
+            if explicit == false || buf_byte(&c.def_pub, i) == 1 {
+                push_u32(&mut raws, read_u32(&c.def_raw, i));
+            }
+        }
+        i = i + 1;
+    }
+    sort_raws(c, &raws)
+}
+
+fn sort_raws(c: &Cc, raws: &Buf) -> Buf {
+    let n: usize = buf_len(raws) / 4;
+    let mut out: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < n {
+        push_u32(&mut out, read_u32(raws, i));
+        i = i + 1;
+    }
+    i = 1;
+    while i < n {
+        let mut j: usize = i;
+        while j > 0 && raw_lt(c, read_u32(&out, j), read_u32(&out, j - 1)) {
+            let tmp: usize = read_u32(&out, j - 1);
+            let mut rebuilt: Buf = buf_new();
+            let mut k: usize = 0;
+            while k < n {
+                if k == j - 1 { push_u32(&mut rebuilt, read_u32(&out, j)); }
+                else if k == j { push_u32(&mut rebuilt, tmp); }
+                else { push_u32(&mut rebuilt, read_u32(&out, k)); }
+                k = k + 1;
+            }
+            out = rebuilt;
+            j = j - 1;
+        }
+        i = i + 1;
+    }
+    out
+}
+
+fn bind_glob(c: &mut Cc, prefix: usize) {
+    let resolved: usize = resolve_prefix(c, prefix);
+    if module_has_defs(c, resolved) == false {
+        if c.bind_use == 2 { mark_missing(c, prefix); }
+        return;
+    }
+    let raws: Buf = collect_exports(c, prefix);
+    let n: usize = buf_len(&raws) / 4;
+    let mut i: usize = 0;
+    while i < n {
+        let item: usize = read_u32(&raws, i);
+        bind_item(c, item, prefix, item, 1);
+        i = i + 1;
+    }
+}
+
+fn parse_rename(c: &mut Cc, name: usize) -> usize {
+    if eat(c, lex::kind_as()) {
+        let i: usize = c.i;
+        expect(c, lex::kind_ident());
+        return intern_tok(c, i);
+    }
+    name
+}
+
+fn parse_tail(c: &mut Cc, prefix: usize) {
+    if eat(c, lex::kind_star()) {
+        if c.bind_use != 0 { bind_glob(c, prefix); }
+        return;
+    }
+    if eat(c, lex::kind_lbrace()) {
+        parse_list(c, prefix);
+        expect(c, lex::kind_rbrace());
+        return;
+    }
+    let i: usize = c.i;
+    expect(c, lex::kind_ident());
+    let name: usize = intern_tok(c, i);
+    if eat(c, lex::kind_coloncolon()) {
+        let nested: usize = intern_join(&mut c.tab, prefix, name);
+        parse_tail(c, nested);
+        return;
+    }
+    let local: usize = parse_rename(c, name);
+    if c.bind_use != 0 { bind_item(c, local, prefix, name, 0); }
+}
+
+fn parse_list(c: &mut Cc, prefix: usize) {
+    if peek(c) == lex::kind_rbrace() || peek(c) == lex::kind_eof() {
+        c.tab.err = 1;
+        expect(c, lex::kind_ident());
+        return;
+    }
+    let mut going: i32 = 1;
+    while going == 1 && peek(c) != lex::kind_rbrace() && peek(c) != lex::kind_eof() {
+        let i: usize = c.i;
+        expect(c, lex::kind_ident());
+        let name: usize = intern_tok(c, i);
+        if eat(c, lex::kind_coloncolon()) {
+            let nested: usize = intern_join(&mut c.tab, prefix, name);
+            parse_tail(c, nested);
+        } else {
+            let local: usize = parse_rename(c, name);
+            if c.bind_use != 0 { bind_item(c, local, prefix, name, 0); }
+        }
+        if eat(c, lex::kind_comma()) == false { going = 0; }
+    }
+}
+
+fn scan_use(c: &mut Cc) {
+    let m: usize = c.i;
+    expect(c, lex::kind_ident());
+    let module: usize = intern_tok(c, m);
+    expect(c, lex::kind_coloncolon());
+    parse_tail(c, module);
+    expect(c, lex::kind_semi());
+}
+
+fn scan_uses(c: &mut Cc) {
+    while peek(c) != lex::kind_eof() {
+        if eat(c, lex::kind_use()) {
+            scan_use(c);
+        } else {
+            bump(c);
+        }
+    }
+}

@@ -129,6 +129,14 @@ struct Cc {
     rlen: Buf,
     fn_off: Buf,
     fn_end: Buf,
+    in_pub: u8,
+    bind_use: i32,
+    def_qual: Buf,
+    def_raw: Buf,
+    def_pre: Buf,
+    def_pub: Buf,
+    al_src: Buf,
+    al_glob: Buf,
 }
 
 fn peek(c: &Cc) -> u8 {
@@ -414,5 +422,13 @@ fn cc_new() -> Cc {
         rlen: buf_new(),
         fn_off: buf_new(),
         fn_end: buf_new(),
+        in_pub: 0,
+        bind_use: 0,
+        def_qual: buf_new(),
+        def_raw: buf_new(),
+        def_pre: buf_new(),
+        def_pub: buf_new(),
+        al_src: buf_new(),
+        al_glob: buf_new(),
     }
 }

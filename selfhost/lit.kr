@@ -1,5 +1,6 @@
 // Token text, qualified names, and string literals for C emission.
 mod cx;
+mod imp;
 mod lex;
 mod tab;
 mod util;
@@ -48,8 +49,16 @@ fn emit_qname(c: &mut Cc) -> usize {
     } else if eat(c, lex::kind_coloncolon()) {
         let j: usize = c.i;
         expect(c, lex::kind_ident());
-        let right: usize = intern_tok(c, j);
+        let mut right: usize = intern_tok(c, j);
         name = resolve_path(c, name, right);
+        while peek(c) == lex::kind_coloncolon() && c.i + 1 < buf_len(&c.kinds) && buf_byte(&c.kinds, c.i + 1) != lex::kind_lt() {
+            bump(c);
+            let k: usize = c.i;
+            expect(c, lex::kind_ident());
+            right = intern_tok(c, k);
+            name = tab::intern_join(&mut c.tab, name, right);
+            imp::guard_qual(c, name);
+        }
     } else {
         name = resolve_val(c, name);
     }
@@ -65,16 +74,25 @@ fn path_known(c: &Cc, name: usize) -> bool {
 
 fn resolve_path(c: &mut Cc, left: usize, right: usize) -> usize {
     let joined: usize = tab::intern_join(&mut c.tab, left, right);
-    if path_known(c, joined) { return joined; }
+    if path_known(c, joined) {
+        imp::guard_qual(c, joined);
+        return joined;
+    }
     let aliased: usize = tab::lookup_alias(&c.tab, left);
     if aliased != left {
         let via: usize = tab::intern_join(&mut c.tab, aliased, right);
-        if path_known(c, via) { return via; }
+        if path_known(c, via) {
+            imp::guard_qual(c, via);
+            return via;
+        }
     }
     if c.prefix < 999999 {
         let pref: usize = tab::intern_join(&mut c.tab, c.prefix, left);
         let via: usize = tab::intern_join(&mut c.tab, pref, right);
-        if path_known(c, via) { return via; }
+        if path_known(c, via) {
+            imp::guard_qual(c, via);
+            return via;
+        }
     }
     joined
 }
