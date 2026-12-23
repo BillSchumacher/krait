@@ -3,6 +3,7 @@
 // Cache misses compile in parallel. KRAIT_JOBS sets the limit; otherwise the
 // compiler uses the CPU count, capped at 16.
 mod cx;
+mod hash;
 mod link;
 mod smt_cache;
 mod telemetry;
@@ -68,47 +69,41 @@ fn push_path(objs: &mut Buf, path: str) {
     buf_push(objs, 0);
 }
 
-fn drop_temp(path: str) {
-    let mut args: Buf = buf_new();
-    push_arg(&mut args, "-f");
-    push_arg(&mut args, path);
-    let mut sha: Buf = buf_new();
-    emit_str(&mut sha, path);
-    emit_str(&mut sha, ".sha");
-    push_arg(&mut args, buf_str(&sha));
-    let _st: i32 = exec("rm", &args);
+fn emit_header(text: &mut Buf, level: i32, target: str) {
+    emit_str(text, "/* krait-obj ");
+    emit_str(text, link::opt_flag(level));
+    emit_str(text, " ");
+    if str_len(target) == 0 {
+        emit_str(text, "host");
+    } else {
+        emit_str(text, link::canonical_target(target));
+    }
+    emit_str(text, " */");
+    util::emit_nl(text);
 }
 
-// Drop the compiler output and success stamp for one unit. A leftover pair
-// can make a later failed clang look successful and poison the object cache.
-fn drop_compile_temps(cpath: str, i: usize) {
-    drop_temp(unit_path(cpath, i, ".o"));
-    drop_temp(unit_path(cpath, i, ".ok"));
-}
-
-fn move_obj(src: str, dst: str) -> i32 {
-    let mut args: Buf = buf_new();
-    push_arg(&mut args, "-f");
-    push_arg(&mut args, src);
-    push_arg(&mut args, dst);
-    exec("mv", &args)
+fn header_str(level: i32, target: str) -> str {
+    let mut text: Buf = buf_new();
+    emit_header(&mut text, level, target);
+    buf_str(&text)
 }
 
 fn write_unit(c: &Cc, path: str, a: usize, b: usize, level: i32, target: str) -> i32 {
     let mut text: Buf = buf_new();
-    emit_str(&mut text, "/* krait-obj ");
-    emit_str(&mut text, link::opt_flag(level));
-    emit_str(&mut text, " ");
-    if str_len(target) == 0 {
-        emit_str(&mut text, "host");
-    } else {
-        emit_str(&mut text, link::canonical_target(target));
-    }
-    emit_str(&mut text, " */");
-    util::emit_nl(&mut text);
+    emit_header(&mut text, level, target);
     append_buf(&mut text, &c.pre, 0, buf_len(&c.pre));
     append_buf(&mut text, &c.out, a, b);
     write_file(path, buf_str(&text))
+}
+
+fn emit_dq(script: &mut Buf) {
+    buf_push(script, 34);
+}
+
+fn emit_dqs(script: &mut Buf, s: str) {
+    emit_dq(script);
+    emit_str(script, s);
+    emit_dq(script);
 }
 
 fn sh_quote(path: str) -> str {
@@ -131,171 +126,62 @@ fn sh_quote(path: str) -> str {
     buf_str(&b)
 }
 
-fn drop_file(path: str) {
-    let mut args: Buf = buf_new();
-    push_arg(&mut args, "-f");
-    push_arg(&mut args, path);
-    let _st: i32 = exec("rm", &args);
+fn hash_mid(c: &Cc, level: i32, target: str) -> hash::Sha256 {
+    let mut st: hash::Sha256 = hash::init();
+    hash::update_str(&mut st, header_str(level, target));
+    hash::update_buf(&mut st, &c.pre, 0, buf_len(&c.pre));
+    st
 }
 
-fn sh_cmd(cmd: str) -> i32 {
-    let mut args: Buf = buf_new();
-    push_arg(&mut args, "-c");
-    push_arg(&mut args, cmd);
-    exec("/bin/sh", &args)
+fn unit_hex(mid: &hash::Sha256, c: &Cc, a: usize, b: usize) -> str {
+    let mut st: hash::Sha256 = hash::clone(mid);
+    hash::update_buf(&mut st, &c.out, a, b);
+    hash::finish(st)
 }
 
-fn excl_create(path: str) -> i32 {
-    let mut cmd: Buf = buf_new();
-    emit_str(&mut cmd, "set -C; : > ");
-    emit_str(&mut cmd, sh_quote(path));
-    sh_cmd(buf_str(&cmd))
+fn emit_mktemp_setup(script: &mut Buf) {
+    emit_str(script, "if [ -x /usr/bin/mktemp ]; then mk=/usr/bin/mktemp; ");
+    emit_str(script, "elif [ -x /bin/mktemp ]; then mk=/bin/mktemp; ");
+    emit_str(script, "elif command -v mktemp >/dev/null 2>&1; then mk=mktemp; ");
+    emit_str(script, "else echo 'krait: mktemp is required for object-cache publish' >&2; ");
+    emit_str(script, "rm -f ");
+    emit_dqs(script, "$src");
+    emit_str(script, "; exit 1; fi");
+    util::emit_nl(script);
 }
 
-fn trim_nl(s: str) -> str {
-    let mut b: Buf = buf_new();
-    let mut i: usize = 0;
-    while i < str_len(s) {
-        let ch: u8 = str_byte(s, i);
-        if ch == 10 || ch == 13 { return buf_str(&b); }
-        buf_push(&mut b, ch);
-        i = i + 1;
-    }
-    buf_str(&b)
+fn emit_job_limit(script: &mut Buf) {
+    emit_str(script, "jobs=1");
+    util::emit_nl(script);
+    emit_str(script, "if [ ");
+    emit_dqs(script, "${KRAIT_JOBS+set}");
+    emit_str(script, " = set ]; then raw=$KRAIT_JOBS; ");
+    emit_str(script, "else raw=$(getconf _NPROCESSORS_ONLN 2>/dev/null || printf 2); fi");
+    util::emit_nl(script);
+    emit_str(script, "while [ -n ");
+    emit_dqs(script, "$raw");
+    emit_str(script, " ] && [ ");
+    emit_dqs(script, "$raw");
+    emit_str(script, " != ");
+    emit_dqs(script, "${raw#0}");
+    emit_str(script, " ]; do raw=${raw#0}; done");
+    util::emit_nl(script);
+    emit_str(script, "case $raw in ''|*[!0-9]*) jobs=1 ;; *) ");
+    emit_str(script, "if [ ${#raw} -gt 10 ]; then jobs=1; ");
+    emit_str(script, "elif [ ${#raw} -eq 10 ]; then case $raw in ");
+    emit_str(script, "[01]*|20*|21[0-3]*|214[0-6]*|2147[0-3]*|21474[0-7]*|214748[0-2]*|2147483[0-5]*|21474836[0-3]*|214748364[0-7]) jobs=$raw ;; ");
+    emit_str(script, "*) jobs=1 ;; esac; ");
+    emit_str(script, "else jobs=$raw; fi; ");
+    emit_str(script, "if [ ");
+    emit_dqs(script, "$jobs");
+    emit_str(script, " -lt 1 ]; then jobs=1; fi; ");
+    emit_str(script, "if [ ");
+    emit_dqs(script, "$jobs");
+    emit_str(script, " -gt 16 ]; then jobs=16; fi ;; esac");
+    util::emit_nl(script);
 }
 
-fn unique_sidecar(dir: str) -> str {
-    let mut i: usize = 0;
-    while i < 10000 {
-        let mut b: Buf = buf_new();
-        emit_str(&mut b, dir);
-        emit_str(&mut b, "/.krait-mt-");
-        emit_usize(&mut b, telemetry::now_ns());
-        emit_str(&mut b, "-");
-        emit_usize(&mut b, i);
-        let path: str = buf_str(&b);
-        if excl_create(path) == 0 { return path; }
-        i = i + 1;
-    }
-    ""
-}
-
-fn mktemp_cmd(template: str) -> str {
-    let mut cmd: Buf = buf_new();
-    emit_str(&mut cmd, "if [ -x /usr/bin/mktemp ]; then mk=/usr/bin/mktemp; ");
-    emit_str(&mut cmd, "elif [ -x /bin/mktemp ]; then mk=/bin/mktemp; else exit 1; fi; ");
-    emit_str(&mut cmd, "$mk ");
-    emit_str(&mut cmd, sh_quote(template));
-    buf_str(&cmd)
-}
-
-// Exclusive POSIX temp. `template` must end in XXXXXX so macOS mktemp accepts it.
-fn mktemp_path(dir: str, template: str) -> str {
-    let side: str = unique_sidecar(dir);
-    if str_len(side) == 0 { return ""; }
-    let got: str = trim_nl(smt_cache::run_capture(mktemp_cmd(template), side));
-    drop_file(side);
-    if str_len(got) == 0 || file_ok(got) == 0 { return ""; }
-    got
-}
-
-fn unique_capture(root: str) -> str {
-    let mut tmpl: Buf = buf_new();
-    emit_str(&mut tmpl, root);
-    emit_str(&mut tmpl, "/krait-jobs.XXXXXX");
-    mktemp_path(root, buf_str(&tmpl))
-}
-
-fn one_jobs_line(raw: str) -> str {
-    let mut b: Buf = buf_new();
-    let mut i: usize = 0;
-    let n: usize = str_len(raw);
-    while i < n {
-        let ch: u8 = str_byte(raw, i);
-        if ch == 10 || ch == 13 {
-            if i + 1 != n { return ""; }
-            return buf_str(&b);
-        }
-        buf_push(&mut b, ch);
-        i = i + 1;
-    }
-    buf_str(&b)
-}
-
-fn job_limit(root: str) -> i32 {
-    if smt_cache::ensure_dir(root) != 0 { return 1; }
-    let outp: str = unique_capture(root);
-    if str_len(outp) == 0 { return 1; }
-    let raw: str = smt_cache::run_capture("if printenv KRAIT_JOBS >/dev/null 2>&1; then printenv KRAIT_JOBS; else getconf _NPROCESSORS_ONLN 2>/dev/null || printf 2; fi", outp);
-    drop_file(outp);
-    let got: str = one_jobs_line(raw);
-    if str_len(got) == 0 { return 1; }
-    let mut n: i32 = 0;
-    let mut i: usize = 0;
-    while i < str_len(got) {
-        let ch: u8 = str_byte(got, i);
-        if ch < 48 || ch > 57 { return 1; }
-        if n > 214748364 || (n == 214748364 && ch > 55) { return 1; }
-        n = n * 10 + ((ch - 48) as i32);
-        i = i + 1;
-    }
-    if n < 1 { return 1; }
-    if n > 16 { return 16; }
-    n
-}
-
-fn copy_file(src: str, dst: str) -> i32 {
-    let mut args: Buf = buf_new();
-    push_arg(&mut args, src);
-    push_arg(&mut args, dst);
-    exec("cp", &args)
-}
-
-fn stage_dir(dst: str) -> str {
-    let n: usize = str_len(dst);
-    let mut last: usize = n;
-    let mut i: usize = 0;
-    while i < n {
-        if str_byte(dst, i) == 47 { last = i; }
-        i = i + 1;
-    }
-    if last == n { return "."; }
-    if last == 0 { return "/"; }
-    let mut b: Buf = buf_new();
-    let mut k: usize = 0;
-    while k < last {
-        buf_push(&mut b, str_byte(dst, k));
-        k = k + 1;
-    }
-    buf_str(&b)
-}
-
-fn stage_path(dst: str, unit: usize) -> str {
-    let mut tmpl: Buf = buf_new();
-    emit_str(&mut tmpl, dst);
-    emit_str(&mut tmpl, ".stage.XXXXXX");
-    mktemp_path(stage_dir(dst), buf_str(&tmpl))
-}
-
-// Publish a compiled object through a sibling temp on the cache filesystem so
-// `mv` is a rename, even when the compile scratch lives on another mount.
-fn publish_obj(src: str, dst: str, unit: usize) -> i32 {
-    if file_ok(dst) == 1 { return 0; }
-    let stage: str = stage_path(dst, unit);
-    if str_len(stage) == 0 { return 1; }
-    if copy_file(src, stage) != 0 {
-        drop_file(stage);
-        return 1;
-    }
-    if move_obj(stage, dst) != 0 {
-        drop_file(stage);
-        if file_ok(dst) == 1 { return 0; }
-        return 1;
-    }
-    0
-}
-
-fn emit_compile(script: &mut Buf, src: str, dst: str, stamp: str, target: str, level: i32) {
+fn emit_clang(script: &mut Buf, target: str, level: i32) {
     emit_str(script, "clang ");
     emit_str(script, link::opt_flag(level));
     emit_str(script, " -Wno-unused-value");
@@ -304,47 +190,132 @@ fn emit_compile(script: &mut Buf, src: str, dst: str, stamp: str, target: str, l
         emit_str(script, sh_quote(link::canonical_target(target)));
     }
     emit_str(script, " -c ");
-    emit_str(script, sh_quote(src));
+    emit_dqs(script, "$src");
     emit_str(script, " -o ");
+    emit_dqs(script, "$stage");
+}
+
+fn emit_unit_worker(script: &mut Buf, src: str, dst: str, stamp: str, target: str, level: i32) {
+    emit_str(script, "src=");
+    emit_str(script, sh_quote(src));
+    emit_str(script, "; dst=");
     emit_str(script, sh_quote(dst));
-    emit_str(script, " && touch ");
+    emit_str(script, "; stamp=");
     emit_str(script, sh_quote(stamp));
-    emit_str(script, " &");
+    emit_str(script, "; ");
+    emit_str(script, "if [ -f ");
+    emit_dqs(script, "$dst");
+    emit_str(script, " ]; then touch ");
+    emit_dqs(script, "$stamp");
+    emit_str(script, "; rm -f ");
+    emit_dqs(script, "$src");
+    emit_str(script, "; else ");
+    emit_mktemp_setup(script);
+    emit_str(script, "stage=$($mk ");
+    emit_dqs(script, "$dst.stage.XXXXXX");
+    emit_str(script, ") || { rm -f ");
+    emit_dqs(script, "$src");
+    emit_str(script, "; exit 1; }; ");
+    emit_clang(script, target, level);
+    emit_str(script, " && mv -f ");
+    emit_dqs(script, "$stage");
+    emit_str(script, " ");
+    emit_dqs(script, "$dst");
+    emit_str(script, " && touch ");
+    emit_dqs(script, "$stamp");
+    emit_str(script, "; st=$?; rm -f ");
+    emit_dqs(script, "$stage");
+    emit_str(script, " ");
+    emit_dqs(script, "$src");
+    emit_str(script, "; exit $st; fi");
+}
+
+fn emit_compile(script: &mut Buf, src: str, dst: str, stamp: str, target: str, level: i32, parallel: i32) {
+    if parallel == 1 { emit_str(script, "( "); }
+    emit_unit_worker(script, src, dst, stamp, target, level);
+    if parallel == 1 {
+        emit_str(script, " ) &");
+    }
     util::emit_nl(script);
 }
 
-fn compile_pending(cpath: str, pending: &Buf, target: str, level: i32, root: str) -> i32 {
+fn path_at(dsts: &Buf, start: usize, end: usize) -> str {
+    let mut one: Buf = buf_new();
+    let mut k: usize = start;
+    while k < end {
+        buf_push(&mut one, buf_byte(dsts, k));
+        k = k + 1;
+    }
+    buf_str(&one)
+}
+
+fn dst_for_unit(dsts: &Buf, want: usize) -> str {
+    let mut i: usize = 0;
+    let mut start: usize = 0;
+    let mut unit: usize = 0;
+    while i <= buf_len(dsts) {
+        if i == buf_len(dsts) || buf_byte(dsts, i) == 0 {
+            if i > start {
+                if unit == want { return path_at(dsts, start, i); }
+                unit = unit + 1;
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    ""
+}
+
+fn compile_pending(cpath: str, pending: &Buf, dsts: &Buf, target: str, level: i32) -> i32 {
     let n: usize = buf_len(pending) / 4;
     if n == 0 { return 0; }
     let mut script: Buf = buf_new();
     emit_str(&mut script, "#!/bin/sh");
     util::emit_nl(&mut script);
-    emit_str(&mut script, "jobs=");
-    emit_usize(&mut script, job_limit(root) as usize);
-    util::emit_nl(&mut script);
-    emit_str(&mut script, "n=0");
-    util::emit_nl(&mut script);
+    let parallel: i32 = if n == 1 { 0 } else { 1 };
+    if parallel == 1 {
+        emit_job_limit(&mut script);
+        emit_str(&mut script, "n=0");
+        util::emit_nl(&mut script);
+    }
     let mut i: usize = 0;
     while i < n {
         let unit: usize = read_u32(pending, i);
-        drop_compile_temps(cpath, unit);
-        emit_compile(&mut script, unit_path(cpath, unit, ".c"), unit_path(cpath, unit, ".o"), unit_path(cpath, unit, ".ok"), target, level);
-        emit_str(&mut script, "n=$((n+1))");
-        util::emit_nl(&mut script);
-        emit_str(&mut script, "if [ $n -ge $jobs ]; then wait; n=0; fi");
-        util::emit_nl(&mut script);
+        let dst: str = dst_for_unit(dsts, unit);
+        if str_len(dst) == 0 { return 1; }
+        emit_compile(&mut script, unit_path(cpath, unit, ".c"), dst, unit_path(cpath, unit, ".ok"), target, level, parallel);
+        if parallel == 1 {
+            emit_str(&mut script, "n=$((n+1))");
+            util::emit_nl(&mut script);
+            emit_str(&mut script, "if [ $n -ge $jobs ]; then wait; n=0; fi");
+            util::emit_nl(&mut script);
+        }
         i = i + 1;
     }
-    emit_str(&mut script, "wait");
-    util::emit_nl(&mut script);
+    if parallel == 1 {
+        emit_str(&mut script, "wait");
+        util::emit_nl(&mut script);
+    }
     i = 0;
     while i < n {
         let unit: usize = read_u32(pending, i);
         emit_str(&mut script, "test -f ");
         emit_str(&mut script, sh_quote(unit_path(cpath, unit, ".ok")));
+        emit_str(&mut script, " || exit 1");
         util::emit_nl(&mut script);
         i = i + 1;
     }
+    i = 0;
+    emit_str(&mut script, "rm -f");
+    while i < n {
+        let unit: usize = read_u32(pending, i);
+        emit_str(&mut script, " ");
+        emit_str(&mut script, sh_quote(unit_path(cpath, unit, ".ok")));
+        emit_str(&mut script, " ");
+        emit_str(&mut script, sh_quote(unit_path(cpath, unit, ".c")));
+        i = i + 1;
+    }
+    util::emit_nl(&mut script);
     let path: str = unit_path(cpath, 0, ".jobs.sh");
     if write_file(path, buf_str(&script)) != 0 { return 1; }
     let mut args: Buf = buf_new();
@@ -357,47 +328,59 @@ fn compile_pending(cpath: str, pending: &Buf, target: str, level: i32, root: str
     st
 }
 
-fn unit_dst(c: &Cc, cpath: str, i: usize, a: usize, b: usize, target: str, level: i32) -> str {
-    let src: str = unit_path(cpath, i, ".c");
-    if write_unit(c, src, a, b, level, target) != 0 { return ""; }
-    let hex: str = smt_cache::hash_smt(src);
-    if str_len(hex) == 0 {
-        drop_temp(src);
-        return "";
-    }
-    obj_path(c, hex)
-}
-
-fn finish_obj(cpath: str, i: usize, dst: str) -> i32 {
-    let src: str = unit_path(cpath, i, ".c");
-    let stamp: str = unit_path(cpath, i, ".ok");
-    if file_ok(dst) == 0 {
-        let tmp: str = unit_path(cpath, i, ".o");
-        if file_ok(tmp) == 0 || file_ok(stamp) == 0 {
-            drop_temp(src);
-            drop_temp(stamp);
-            return 1;
-        }
-        if publish_obj(tmp, dst, i) != 0 {
-            drop_temp(src);
-            drop_temp(stamp);
-            drop_temp(tmp);
-            return 1;
-        }
-        drop_temp(tmp);
-        drop_temp(stamp);
-    }
-    drop_temp(src);
+fn finish_obj(dst: str) -> i32 {
+    if file_ok(dst) == 0 { return 1; }
     0
 }
 
-fn drop_units(cpath: str, total: usize) {
+fn drop_units(c: &Cc, cpath: str, total: usize) {
+    let mut script: Buf = buf_new();
+    emit_str(&mut script, "#!/bin/sh");
+    util::emit_nl(&mut script);
+    emit_str(&mut script, "rm -f");
     let mut i: usize = 0;
     while i < total {
-        drop_temp(unit_path(cpath, i, ".c"));
-        drop_compile_temps(cpath, i);
+        emit_str(&mut script, " ");
+        emit_str(&mut script, sh_quote(unit_path(cpath, i, ".c")));
+        emit_str(&mut script, " ");
+        emit_str(&mut script, sh_quote(unit_path(cpath, i, ".o")));
+        emit_str(&mut script, " ");
+        emit_str(&mut script, sh_quote(unit_path(cpath, i, ".ok")));
+        emit_str(&mut script, " ");
+        emit_str(&mut script, sh_quote(unit_path(cpath, i, ".sha")));
         i = i + 1;
     }
+    emit_str(&mut script, " ");
+    emit_str(&mut script, sh_quote(unit_path(cpath, 0, ".jobs.sh")));
+    util::emit_nl(&mut script);
+    emit_str(&mut script, "rm -f ");
+    emit_str(&mut script, sh_quote(obj_dir(c)));
+    emit_str(&mut script, "/*.stage.*");
+    util::emit_nl(&mut script);
+    let path: str = unit_path(cpath, 0, ".drop.sh");
+    if write_file(path, buf_str(&script)) != 0 { return; }
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, path);
+    let _st: i32 = exec("/bin/sh", &args);
+    let mut rm: Buf = buf_new();
+    push_arg(&mut rm, "-f");
+    push_arg(&mut rm, path);
+    let _drop: i32 = exec("rm", &rm);
+}
+
+fn unit_range(c: &Cc, n: usize, i: usize) -> Buf {
+    let mut span: Buf = buf_new();
+    let mut a: usize = 0;
+    let mut b: usize = buf_len(&c.out);
+    if i < n {
+        a = read_u32(&c.fn_off, i);
+        b = read_u32(&c.fn_end, i);
+    } else if n > 0 {
+        a = read_u32(&c.fn_end, n - 1);
+    }
+    util::push_u32(&mut span, a);
+    util::push_u32(&mut span, b);
+    span
 }
 
 fn build(c: &mut Cc, cpath: str, target: str, level: i32) -> Buf {
@@ -409,23 +392,27 @@ fn build(c: &mut Cc, cpath: str, target: str, level: i32) -> Buf {
     let mut dsts: Buf = buf_new();
     let mut i: usize = 0;
     let total: usize = if buf_len(&c.out) > 0 { n + 1 } else { n };
+    let mid: hash::Sha256 = hash_mid(c, level, target);
     while i < total {
-        let mut a: usize = 0;
-        let mut b: usize = buf_len(&c.out);
-        if i < n {
-            a = read_u32(&c.fn_off, i);
-            b = read_u32(&c.fn_end, i);
-            if b < a || b > buf_len(&c.out) { return buf_new(); }
-        } else if n > 0 {
-            a = read_u32(&c.fn_end, n - 1);
-        }
-        let dst: str = unit_dst(c, cpath, i, a, b, target, level);
-        if str_len(dst) == 0 {
-            drop_units(cpath, i);
+        let span: Buf = unit_range(c, n, i);
+        let a: usize = read_u32(&span, 0);
+        let b: usize = read_u32(&span, 1);
+        if b < a || b > buf_len(&c.out) {
+            drop_units(c, cpath, i);
             return buf_new();
         }
+        let hex: str = unit_hex(&mid, c, a, b);
+        if str_len(hex) != 64 {
+            drop_units(c, cpath, i);
+            return buf_new();
+        }
+        let dst: str = obj_path(c, hex);
         push_path(&mut dsts, dst);
         if file_ok(dst) == 0 {
+            if write_unit(c, unit_path(cpath, i, ".c"), a, b, level, target) != 0 {
+                drop_units(c, cpath, i);
+                return buf_new();
+            }
             util::push_u32(&mut pending, i);
             telemetry::count(c, 0);
         } else {
@@ -434,25 +421,20 @@ fn build(c: &mut Cc, cpath: str, target: str, level: i32) -> Buf {
         i = i + 1;
     }
     telemetry::phase(c, "objects");
-    if compile_pending(cpath, &pending, target, level, cache_root(c)) != 0 {
-        drop_units(cpath, total);
+    if compile_pending(cpath, &pending, &dsts, target, level) != 0 {
+        drop_units(c, cpath, total);
         return buf_new();
     }
+    telemetry::phase(c, "clang");
     i = 0;
     let mut start: usize = 0;
     let mut unit: usize = 0;
     while i <= buf_len(&dsts) {
         if i == buf_len(&dsts) || buf_byte(&dsts, i) == 0 {
             if i > start {
-                let mut one: Buf = buf_new();
-                let mut k: usize = start;
-                while k < i {
-                    buf_push(&mut one, buf_byte(&dsts, k));
-                    k = k + 1;
-                }
-                let dst: str = buf_str(&one);
-                if unit >= total || finish_obj(cpath, unit, dst) != 0 {
-                    drop_units(cpath, total);
+                let dst: str = path_at(&dsts, start, i);
+                if unit >= total || finish_obj(dst) != 0 {
+                    drop_units(c, cpath, total);
                     return buf_new();
                 }
                 push_path(&mut objs, dst);
@@ -463,9 +445,9 @@ fn build(c: &mut Cc, cpath: str, target: str, level: i32) -> Buf {
         i = i + 1;
     }
     if unit != total {
-        drop_units(cpath, total);
+        drop_units(c, cpath, total);
         return buf_new();
     }
-    telemetry::phase(c, "clang");
+    telemetry::phase(c, "obj_publish");
     objs
 }

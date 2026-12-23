@@ -1,0 +1,392 @@
+// FIPS 180-4 SHA-256. Words are usize values in 0..2^32-1.
+// v0.1.11 has no bitwise operators, so XOR/AND/ROTR use arithmetic and nibbles.
+// Streaming API: init, update_buf, update_str, clone, finish -> 64 lowercase hex chars.
+
+struct Sha256 {
+    h0: usize,
+    h1: usize,
+    h2: usize,
+    h3: usize,
+    h4: usize,
+    h5: usize,
+    h6: usize,
+    h7: usize,
+    pending: Buf,
+    total: usize,
+}
+
+fn wrap32(x: usize) -> usize {
+    x % 4294967296
+}
+
+fn pow2(n: usize) -> usize {
+    let mut r: usize = 1;
+    let mut i: usize = 0;
+    while i < n {
+        r = r * 2;
+        i = i + 1;
+    }
+    r
+}
+
+fn xor4(a: usize, b: usize) -> usize {
+    let mut r: usize = 0;
+    let mut p: usize = 1;
+    let mut x: usize = a;
+    let mut y: usize = b;
+    let mut i: usize = 0;
+    while i < 4 {
+        if x % 2 != y % 2 { r = r + p; }
+        x = x / 2;
+        y = y / 2;
+        p = p * 2;
+        i = i + 1;
+    }
+    r
+}
+
+fn and4(a: usize, b: usize) -> usize {
+    let mut r: usize = 0;
+    let mut p: usize = 1;
+    let mut x: usize = a;
+    let mut y: usize = b;
+    let mut i: usize = 0;
+    while i < 4 {
+        if x % 2 == 1 && y % 2 == 1 { r = r + p; }
+        x = x / 2;
+        y = y / 2;
+        p = p * 2;
+        i = i + 1;
+    }
+    r
+}
+
+fn xor32(a: usize, b: usize) -> usize {
+    let mut r: usize = 0;
+    let mut p: usize = 1;
+    let mut x: usize = wrap32(a);
+    let mut y: usize = wrap32(b);
+    let mut i: usize = 0;
+    while i < 8 {
+        r = r + xor4(x % 16, y % 16) * p;
+        x = x / 16;
+        y = y / 16;
+        p = p * 16;
+        i = i + 1;
+    }
+    r
+}
+
+fn and32(a: usize, b: usize) -> usize {
+    let mut r: usize = 0;
+    let mut p: usize = 1;
+    let mut x: usize = wrap32(a);
+    let mut y: usize = wrap32(b);
+    let mut i: usize = 0;
+    while i < 8 {
+        r = r + and4(x % 16, y % 16) * p;
+        x = x / 16;
+        y = y / 16;
+        p = p * 16;
+        i = i + 1;
+    }
+    r
+}
+
+fn not32(x: usize) -> usize {
+    let ones: usize = 4294967295;
+    ones - wrap32(x)
+}
+
+fn shr32(x: usize, n: usize) -> usize {
+    wrap32(x) / pow2(n)
+}
+
+fn rotr32(x: usize, n: usize) -> usize {
+    let w: usize = wrap32(x);
+    let hi: usize = w / pow2(n);
+    let lo: usize = w % pow2(n);
+    wrap32(lo * pow2(32 - n) + hi)
+}
+
+fn ch(x: usize, y: usize, z: usize) -> usize {
+    xor32(and32(x, y), and32(not32(x), z))
+}
+
+fn maj(x: usize, y: usize, z: usize) -> usize {
+    xor32(xor32(and32(x, y), and32(x, z)), and32(y, z))
+}
+
+fn bsig0(x: usize) -> usize {
+    xor32(xor32(rotr32(x, 2), rotr32(x, 13)), rotr32(x, 22))
+}
+
+fn bsig1(x: usize) -> usize {
+    xor32(xor32(rotr32(x, 6), rotr32(x, 11)), rotr32(x, 25))
+}
+
+fn ssig0(x: usize) -> usize {
+    xor32(xor32(rotr32(x, 7), rotr32(x, 18)), shr32(x, 3))
+}
+
+fn ssig1(x: usize) -> usize {
+    xor32(xor32(rotr32(x, 17), rotr32(x, 19)), shr32(x, 10))
+}
+
+fn k_lo(i: usize) -> usize {
+    if i == 0 { return 1116352408; }
+    if i == 1 { return 1899447441; }
+    if i == 2 { return 3049323471; }
+    if i == 3 { return 3921009573; }
+    if i == 4 { return 961987163; }
+    if i == 5 { return 1508970993; }
+    if i == 6 { return 2453635748; }
+    if i == 7 { return 2870763221; }
+    if i == 8 { return 3624381080; }
+    if i == 9 { return 310598401; }
+    if i == 10 { return 607225278; }
+    if i == 11 { return 1426881987; }
+    if i == 12 { return 1925078388; }
+    if i == 13 { return 2162078206; }
+    if i == 14 { return 2614888103; }
+    if i == 15 { return 3248222580; }
+    if i == 16 { return 3835390401; }
+    if i == 17 { return 4022224774; }
+    if i == 18 { return 264347078; }
+    if i == 19 { return 604807628; }
+    if i == 20 { return 770255983; }
+    if i == 21 { return 1249150122; }
+    if i == 22 { return 1555081692; }
+    if i == 23 { return 1996064986; }
+    if i == 24 { return 2554220882; }
+    if i == 25 { return 2821834349; }
+    if i == 26 { return 2952996808; }
+    if i == 27 { return 3210313671; }
+    if i == 28 { return 3336571891; }
+    if i == 29 { return 3584528711; }
+    if i == 30 { return 113926993; }
+    338241895
+}
+
+fn k_hi(i: usize) -> usize {
+    if i == 32 { return 666307205; }
+    if i == 33 { return 773529912; }
+    if i == 34 { return 1294757372; }
+    if i == 35 { return 1396182291; }
+    if i == 36 { return 1695183700; }
+    if i == 37 { return 1986661051; }
+    if i == 38 { return 2177026350; }
+    if i == 39 { return 2456956037; }
+    if i == 40 { return 2730485921; }
+    if i == 41 { return 2820302411; }
+    if i == 42 { return 3259730800; }
+    if i == 43 { return 3345764771; }
+    if i == 44 { return 3516065817; }
+    if i == 45 { return 3600352804; }
+    if i == 46 { return 4094571909; }
+    if i == 47 { return 275423344; }
+    if i == 48 { return 430227734; }
+    if i == 49 { return 506948616; }
+    if i == 50 { return 659060556; }
+    if i == 51 { return 883997877; }
+    if i == 52 { return 958139571; }
+    if i == 53 { return 1322822218; }
+    if i == 54 { return 1537002063; }
+    if i == 55 { return 1747873779; }
+    if i == 56 { return 1955562222; }
+    if i == 57 { return 2024104815; }
+    if i == 58 { return 2227730452; }
+    if i == 59 { return 2361852424; }
+    if i == 60 { return 2428436474; }
+    if i == 61 { return 2756734187; }
+    if i == 62 { return 3204031479; }
+    3329325298
+}
+
+fn k_at(i: usize) -> usize {
+    if i < 32 { return k_lo(i); }
+    k_hi(i)
+}
+
+fn word_at(block: &Buf, i: usize) -> usize {
+    let b0: usize = buf_byte(block, i * 4) as usize;
+    let b1: usize = buf_byte(block, i * 4 + 1) as usize;
+    let b2: usize = buf_byte(block, i * 4 + 2) as usize;
+    let b3: usize = buf_byte(block, i * 4 + 3) as usize;
+    b0 * 16777216 + b1 * 65536 + b2 * 256 + b3
+}
+
+fn push_word(buf: &mut Buf, n: usize) {
+    let w: usize = wrap32(n);
+    buf_push(buf, ((w / 16777216) % 256) as u8);
+    buf_push(buf, ((w / 65536) % 256) as u8);
+    buf_push(buf, ((w / 256) % 256) as u8);
+    buf_push(buf, (w % 256) as u8);
+}
+
+fn copy_buf(src: &Buf) -> Buf {
+    let mut dst: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < buf_len(src) {
+        buf_push(&mut dst, buf_byte(src, i));
+        i = i + 1;
+    }
+    dst
+}
+
+fn schedule(block: &Buf) -> Buf {
+    let mut w: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < 16 {
+        push_word(&mut w, word_at(block, i));
+        i = i + 1;
+    }
+    while i < 64 {
+        let w2: usize = word_at_sched(&w, i - 2);
+        let w7: usize = word_at_sched(&w, i - 7);
+        let w15: usize = word_at_sched(&w, i - 15);
+        let w16: usize = word_at_sched(&w, i - 16);
+        push_word(&mut w, wrap32(ssig1(w2) + w7 + ssig0(w15) + w16));
+        i = i + 1;
+    }
+    w
+}
+
+fn word_at_sched(w: &Buf, i: usize) -> usize {
+    word_at(w, i)
+}
+
+fn compress(st: &mut Sha256, block: &Buf) {
+    let w: Buf = schedule(block);
+    let mut a: usize = st.h0;
+    let mut b: usize = st.h1;
+    let mut c: usize = st.h2;
+    let mut d: usize = st.h3;
+    let mut e: usize = st.h4;
+    let mut f: usize = st.h5;
+    let mut g: usize = st.h6;
+    let mut h: usize = st.h7;
+    let mut i: usize = 0;
+    while i < 64 {
+        let t1: usize = wrap32(h + bsig1(e) + ch(e, f, g) + k_at(i) + word_at_sched(&w, i));
+        let t2: usize = wrap32(bsig0(a) + maj(a, b, c));
+        h = g;
+        g = f;
+        f = e;
+        e = wrap32(d + t1);
+        d = c;
+        c = b;
+        b = a;
+        a = wrap32(t1 + t2);
+        i = i + 1;
+    }
+    st.h0 = wrap32(st.h0 + a);
+    st.h1 = wrap32(st.h1 + b);
+    st.h2 = wrap32(st.h2 + c);
+    st.h3 = wrap32(st.h3 + d);
+    st.h4 = wrap32(st.h4 + e);
+    st.h5 = wrap32(st.h5 + f);
+    st.h6 = wrap32(st.h6 + g);
+    st.h7 = wrap32(st.h7 + h);
+}
+
+fn init() -> Sha256 {
+    Sha256 {
+        h0: 1779033703,
+        h1: 3144134277,
+        h2: 1013904242,
+        h3: 2773480762,
+        h4: 1359893119,
+        h5: 2600822924,
+        h6: 528734635,
+        h7: 1541459225,
+        pending: buf_new(),
+        total: 0,
+    }
+}
+
+fn update_byte(st: &mut Sha256, byte: u8) {
+    buf_push(&mut st.pending, byte);
+    st.total = st.total + 1;
+    if buf_len(&st.pending) == 64 {
+        compress(st, &st.pending);
+        st.pending = buf_new();
+    }
+}
+
+fn update_buf(st: &mut Sha256, src: &Buf, a: usize, b: usize) {
+    if b < a || b > buf_len(src) { return; }
+    let mut i: usize = a;
+    while i < b {
+        update_byte(st, buf_byte(src, i));
+        i = i + 1;
+    }
+}
+
+fn update_str(st: &mut Sha256, text: str) {
+    let mut i: usize = 0;
+    while i < str_len(text) {
+        update_byte(st, str_byte(text, i));
+        i = i + 1;
+    }
+}
+
+fn clone(st: &Sha256) -> Sha256 {
+    Sha256 {
+        h0: st.h0,
+        h1: st.h1,
+        h2: st.h2,
+        h3: st.h3,
+        h4: st.h4,
+        h5: st.h5,
+        h6: st.h6,
+        h7: st.h7,
+        pending: copy_buf(&st.pending),
+        total: st.total,
+    }
+}
+
+fn hex_nibble(digit: usize) -> u8 {
+    if digit < 10 { return (48 + digit) as u8; }
+    return (87 + digit) as u8;
+}
+
+fn emit_hex_word(out: &mut Buf, w: usize) {
+    let mut shift: usize = 28;
+    let mut i: usize = 0;
+    while i < 8 {
+        buf_push(out, hex_nibble((wrap32(w) / pow2(shift)) % 16));
+        if shift >= 4 { shift = shift - 4; }
+        i = i + 1;
+    }
+}
+
+fn push_len64(buf: &mut Buf, bits: usize) {
+    let mut i: usize = 0;
+    while i < 8 {
+        let shift: usize = (7 - i) * 8;
+        buf_push(buf, ((bits / pow2(shift)) % 256) as u8);
+        i = i + 1;
+    }
+}
+
+fn finish(st: Sha256) -> str {
+    let mut cur: Sha256 = st;
+    let bits: usize = cur.total * 8;
+    update_byte(&mut cur, 128);
+    while buf_len(&cur.pending) != 56 {
+        update_byte(&mut cur, 0);
+    }
+    push_len64(&mut cur.pending, bits);
+    compress(&mut cur, &cur.pending);
+    let mut hex: Buf = buf_new();
+    emit_hex_word(&mut hex, cur.h0);
+    emit_hex_word(&mut hex, cur.h1);
+    emit_hex_word(&mut hex, cur.h2);
+    emit_hex_word(&mut hex, cur.h3);
+    emit_hex_word(&mut hex, cur.h4);
+    emit_hex_word(&mut hex, cur.h5);
+    emit_hex_word(&mut hex, cur.h6);
+    emit_hex_word(&mut hex, cur.h7);
+    buf_str(&hex)
+}

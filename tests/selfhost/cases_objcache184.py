@@ -128,7 +128,7 @@ def test_objcache_atomic_mktemp_staging_and_capture(tmp: pathlib.Path) -> None:
 
 def test_objcache_krait_jobs_i32_boundary(tmp: pathlib.Path) -> None:
     source = (ROOT / "selfhost" / "objcache.kr").read_text(encoding="utf-8")
-    if "n == 214748364 && ch > 55" not in source:
+    if "2147483647" not in source and "214748364[0-7]" not in source:
         raise AssertionError("job_limit must reject 2147483648 before i32 wrap")
     src = write_file(tmp / "cache.kr", SRC)
     cache = tmp / "boundary-cache"
