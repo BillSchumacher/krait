@@ -24,6 +24,9 @@ from harness import (
 def test_audit_emit_llvm_const_generic_and_compiler(tmp: pathlib.Path) -> None:
     for src, name in [("examples/at.kr", "at"), ("selfhost/krait.kr", "krait")]:
         ll_path = tmp / f"{name}.ll"
+        # Darwin CI compiles the compiler near this budget while the suite runs
+        # other tests in parallel. Keep a hang cap, with room above that cost.
+        limit = 180 if src == "selfhost/krait.kr" else 60
         proc = subprocess.run(
             [
                 KRAIT,
@@ -38,7 +41,7 @@ def test_audit_emit_llvm_const_generic_and_compiler(tmp: pathlib.Path) -> None:
             cwd=ROOT,
             text=True,
             capture_output=True,
-            timeout=60,
+            timeout=limit,
             check=False,
         )
         assert_ok(proc, f"emit-llvm {src}")

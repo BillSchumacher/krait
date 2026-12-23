@@ -350,20 +350,31 @@ def test_krait_timeout_helper_path_is_unique(tmp: pathlib.Path) -> None:
         raise AssertionError(f"shared timeout helper remains: {leftovers}")
 
 
+def _sh_quote(path: pathlib.Path) -> str:
+    return "'" + str(path).replace("'", "'\\''") + "'"
+
+
 def test_krait_timeout_reaps_grandchild(tmp: pathlib.Path) -> None:
     token = f"kraitgc{os.getpid()}{int(time.time() * 1000) % 100000}"
     bindir = tmp / "fakebin"
     bindir.mkdir()
     sleeper = bindir / token
-    sleeper.write_bytes(pathlib.Path("/bin/sleep").read_bytes())
+    sleeper.write_text(
+        "#!/bin/sh\n"
+        "trap '' TERM\n"
+        "exec sleep 30\n",
+        encoding="utf-8",
+    )
     sleeper.chmod(sleeper.stat().st_mode | stat.S_IEXEC)
     pidfile = tmp / "grandchild.pid"
+    started = tmp / "z3.started"
     z3 = bindir / "z3"
     z3.write_text(
         "#!/bin/sh\n"
+        f"echo started > {_sh_quote(started)}\n"
         "trap '' TERM\n"
-        f"{sleeper} 30 &\n"
-        f"echo $! > {pidfile}\n"
+        f"{_sh_quote(sleeper)} &\n"
+        f"echo $! > {_sh_quote(pidfile)}\n"
         "wait\n",
         encoding="utf-8",
     )
@@ -384,6 +395,8 @@ def test_krait_timeout_reaps_grandchild(tmp: pathlib.Path) -> None:
         raise AssertionError(timed.stdout + timed.stderr)
     report = _json_report(timed)
     rows = report.get("tests") or []
+    if not started.is_file():
+        raise AssertionError("fake z3 was not invoked\n" + timed.stdout + timed.stderr)
     if len(rows) != 1 or rows[0].get("status") != "timeout":
         raise AssertionError(report)
     if not pidfile.is_file():
@@ -419,29 +432,63 @@ def test_krait_dir_skipped_count(tmp: pathlib.Path) -> None:
         raise AssertionError(f"mode-0 lib.kr must count as skipped, got {report}")
 
 
-def test_krait_runs_without_python3(tmp: pathlib.Path) -> None:
-    src = write_file(tmp / "ok.kr", "fn main() -> i32 { 0 }\n")
-    bindir = tmp / "nopy"
-    bindir.mkdir()
-    for part in os.environ.get("PATH", "").split(os.pathsep):
+def _link_path_without_python(bindir: pathlib.Path, path: str) -> None:
+    for part in path.split(os.pathsep):
         folder = pathlib.Path(part)
         if not folder.is_dir():
             continue
-        for child in folder.iterdir():
+        try:
+            children = list(folder.iterdir())
+        except OSError:
+            continue
+        for child in children:
             if child.name == "python3" or child.name.startswith("python3."):
                 continue
             dest = bindir / child.name
-            if not dest.exists():
+            # exists() is false for a broken symlink, but the name is still taken.
+            if dest.exists() or dest.is_symlink():
+                continue
+            try:
                 dest.symlink_to(child)
+            except FileExistsError:
+                continue
+
+
+def _run_without_python3(tmp: pathlib.Path, path: str) -> None:
+    src = write_file(tmp / "ok.kr", "fn main() -> i32 { 0 }\n")
+    bindir = tmp / "nopy"
+    bindir.mkdir()
+    _link_path_without_python(bindir, path)
     env = os.environ.copy()
     env["PATH"] = str(bindir)
-    if (bindir / "python3").exists():
+    if (bindir / "python3").exists() or (bindir / "python3").is_symlink():
         raise AssertionError("python3 leaked into the no-python PATH")
     proc = _run_test(src, "--json", "--timeout-ms", "5000", env=env, timeout=20)
     if proc.returncode != 0:
         raise AssertionError(
             "krait test must run without python3 on PATH\n" + proc.stdout + proc.stderr
         )
+
+
+def test_krait_runs_without_python3(tmp: pathlib.Path) -> None:
+    _run_without_python3(tmp, os.environ.get("PATH", ""))
+
+
+def test_krait_nopy_path_skips_broken_duplicate(tmp: pathlib.Path) -> None:
+    # A broken symlink in an earlier PATH dir must not make a later duplicate
+    # name raise FileExistsError while building the no-python PATH.
+    first = tmp / "path_a"
+    second = tmp / "path_b"
+    first.mkdir()
+    second.mkdir()
+    (first / "krait-broken-tool").symlink_to(tmp / "missing-tool")
+    later = second / "krait-broken-tool"
+    later.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    later.chmod(later.stat().st_mode | stat.S_IEXEC)
+    path = os.pathsep.join((str(first), str(second), os.environ.get("PATH", "")))
+    _run_without_python3(tmp, path)
+    if not (tmp / "nopy" / "krait-broken-tool").is_symlink():
+        raise AssertionError("broken PATH entry was not recorded")
 
 
 def test_krait_parallel_killed_worker_is_error(tmp: pathlib.Path) -> None:
