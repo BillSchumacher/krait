@@ -284,9 +284,9 @@ Stdout is a single JSON object. Every executed caseâ€”including each `#[test]`â€
   "schema": "krait.test.v1",
   "summary": {
     "total": 13,
-    "passed": 12,
+    "passed": 11,
     "failed": 1,
-    "timeout": 0,
+    "timeout": 1,
     "skipped": 0,
     "filtered": 13,
     "duration_ms": 1440,
