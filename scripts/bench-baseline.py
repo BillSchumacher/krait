@@ -23,6 +23,16 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import rss_measure
+from bench_compare import (
+    DEFAULT_DISK_PCT,
+    DEFAULT_RSS_PCT,
+    DEFAULT_WALL_FLOOR_MS,
+    DEFAULT_WALL_PCT,
+    CompareThresholds,
+    compare_rows,
+    format_compare_report,
+    run_compare,
+)
 
 SCHEMA = "krait.baseline.v1"
 RSS_METHOD = "c-wait4-launcher"
@@ -30,6 +40,15 @@ COMPILE_TIMEOUT_S = 300.0
 PROVE_TIMEOUT_S = 180.0
 RUNTIME_TIMEOUT_S = 600.0
 TARGET_INCREMENTAL_MS = 100
+DEFAULT_BASELINES = HERE.parent / "docs" / "perf" / "baselines.jsonl"
+
+# Re-export compare helpers for tests that load this module.
+__all__ = (
+    "CompareThresholds",
+    "compare_rows",
+    "format_compare_report",
+    "run_compare",
+)
 
 
 def link_flag() -> str:
@@ -541,24 +560,68 @@ def append_jsonl(path: pathlib.Path, row: dict) -> None:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--krait-bin", default=os.environ.get("KRAIT_BIN", ""))
-    parser.add_argument("--source-root", required=True)
-    parser.add_argument("--release-tag", required=True)
-    parser.add_argument("--commit-sha", required=True)
-    parser.add_argument("--bootstrap-tag", required=True)
-    parser.add_argument("--out", required=True)
+    parser.add_argument("--source-root", default="")
+    parser.add_argument("--release-tag", default="")
+    parser.add_argument("--commit-sha", default="")
+    parser.add_argument("--bootstrap-tag", default="")
+    parser.add_argument("--out", default="")
     parser.add_argument("--cache-state", choices=("cold", "warm", "both"), default="both")
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--skip-runtime", action="store_true")
     parser.add_argument("--skip-prove", action="store_true")
     parser.add_argument("--quick", action="store_true", help="smaller smoke measurement")
+    parser.add_argument(
+        "--compare",
+        default="",
+        help="previous release_tag to compare against (report-only by default)",
+    )
+    parser.add_argument(
+        "--baselines",
+        default=str(DEFAULT_BASELINES),
+        help="append-only baselines JSONL (default: docs/perf/baselines.jsonl)",
+    )
+    parser.add_argument(
+        "--candidate",
+        default="",
+        help="candidate JSONL path or release_tag to compare",
+    )
+    parser.add_argument(
+        "--markdown",
+        action="store_true",
+        help="emit a markdown compare table (also used for GITHUB_STEP_SUMMARY)",
+    )
+    parser.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help=(
+            "exit 1 when compare finds REGRESSION rows; also honored when "
+            "KRAIT_BASELINE_FAIL_ON_REGRESSION=1 (for a future blocking gate)"
+        ),
+    )
+    parser.add_argument("--rss-pct", type=float, default=DEFAULT_RSS_PCT)
+    parser.add_argument("--disk-pct", type=float, default=DEFAULT_DISK_PCT)
+    parser.add_argument("--wall-pct", type=float, default=DEFAULT_WALL_PCT)
+    parser.add_argument("--wall-floor-ms", type=float, default=DEFAULT_WALL_FLOOR_MS)
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
+    if args.compare:
+        return run_compare(args)
+
     krait = args.krait_bin
     if not krait or not os.access(krait, os.X_OK):
         raise SystemExit("--krait-bin must point to an executable krait compiler")
+    if not args.source_root:
+        raise SystemExit("--source-root is required unless --compare is set")
+    if not args.release_tag or not args.commit_sha or not args.bootstrap_tag:
+        raise SystemExit(
+            "--release-tag, --commit-sha, and --bootstrap-tag are required "
+            "unless --compare is set"
+        )
+    if not args.out:
+        raise SystemExit("--out is required unless --compare is set")
     source_root = pathlib.Path(args.source_root).resolve()
     if not (source_root / "selfhost" / "krait.kr").is_file():
         raise SystemExit(f"--source-root missing selfhost/krait.kr: {source_root}")
@@ -580,6 +643,8 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="krait-baseline-") as td:
         work = pathlib.Path(td)
+        # Cold and warm rows both use isolated TemporaryDirectory caches under
+        # `work` — never the checkout .krait-cache restored by CI.
         runtime = measure_runtime(
             krait, source_root, work, args.skip_runtime, args.quick, runtime_repeats
         )
@@ -613,7 +678,9 @@ def main() -> int:
                 "notes": (
                     "maxrss_kb is wait4 ru_maxrss of the measured child "
                     "(krait or the runtime binary), normalized to KiB; "
-                    "isolated TemporaryDirectory caches; not the checkout .krait-cache"
+                    "isolated TemporaryDirectory caches; not the checkout .krait-cache. "
+                    "Z3-backed prove fixtures wait on #183 moving SMT sidecars "
+                    "out of source dirs."
                 ),
             }
             append_jsonl(out, row)

@@ -46,6 +46,7 @@ CASE_MODULES = [
     "cases_imports",
     "cases_runtime",
     "cases_perf164",
+    "cases_baseline186",
 ]
 
 
