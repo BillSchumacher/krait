@@ -345,6 +345,16 @@ fn discover(src: str) -> Disc {
         d.err = "K0601";
         return d;
     }
+    if has_expect(&d, "expect-prove-fail") == 1 && d.unproved == 1 {
+        d.mode = 4;
+        d.err = "K0601";
+        return d;
+    }
+    if bad_prove_code(&d) == 1 {
+        d.mode = 4;
+        d.err = "K0602";
+        return d;
+    }
     if expect_count(&d) > 0 { d.mode = 1; return d; }
     if d.ntests > 0 { d.mode = 2; return d; }
     if d.has_main == 1 { d.mode = 3; return d; }
@@ -405,19 +415,58 @@ fn diag_has_code(diags: str, code: str) -> i32 {
 }
 
 fn proof_code(code: str) -> i32 {
-    if str_len(code) < 5 { return 0; }
-    if str_byte(code, 0) != 75 { return 0; }
-    if str_byte(code, 1) != 48 { return 0; }
-    if str_byte(code, 2) != 51 { return 0; }
+    if str_eq(code, "K0301") { return 1; }
+    if str_eq(code, "K0302") { return 1; }
+    if str_eq(code, "K0303") { return 1; }
+    if str_eq(code, "K0304") { return 1; }
+    if str_eq(code, "K0305") { return 1; }
+    if str_eq(code, "K0310") { return 1; }
+    if str_eq(code, "K0320") { return 1; }
+    0
+}
+
+fn looks_code(diags: str, i: usize) -> i32 {
+    if i + 5 > str_len(diags) { return 0; }
+    if str_byte(diags, i) != 75 { return 0; }
+    if str_byte(diags, i + 1) != 48 { return 0; }
+    let mut k: usize = 2;
+    while k < 5 {
+        let ch: u8 = str_byte(diags, i + k);
+        if ch < 48 || ch > 57 { return 0; }
+        k = k + 1;
+    }
     1
+}
+
+fn diag_has_proof(diags: str) -> i32 {
+    let mut i: usize = 0;
+    while i + 5 <= str_len(diags) {
+        if looks_code(diags, i) == 1 {
+            if proof_code(slice(diags, i, i + 5)) == 1 { return 1; }
+        }
+        i = i + 1;
+    }
+    0
+}
+
+fn bad_prove_code(d: &Disc) -> i32 {
+    let n: usize = expect_count(d);
+    let mut i: usize = 0;
+    while i < n {
+        let line: str = nth_expect(d, i);
+        if str_eq(token_of(line), "expect-prove-fail") {
+            let code: str = payload_code(line);
+            if str_len(code) >= 5 && proof_code(code) == 0 { return 1; }
+        }
+        i = i + 1;
+    }
+    0
 }
 
 fn first_code(diags: str) -> str {
     let mut i: usize = 0;
     while i + 5 <= str_len(diags) {
-        if str_byte(diags, i) == 75 && str_byte(diags, i + 1) == 48 {
-            return slice(diags, i, i + 5);
-        }
+        if looks_code(diags, i) == 1 { return slice(diags, i, i + 5); }
         i = i + 1;
     }
     ""

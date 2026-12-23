@@ -29,6 +29,8 @@ struct Cfg {
     scratch: str,
     telemetry: i32,
     telemetry_out: str,
+    timeout_ms: usize,
+    prove: i32,
 }
 
 struct Outcome {
@@ -103,8 +105,16 @@ fn check_file(path: str, cfg: &Cfg, file_unproved: i32, proved: i32) -> Outcome 
     let mut out: Outcome = blank_out();
     let t0: usize = test_os::now_us(test_os::join2(cfg.scratch, "clock.txt"));
     let mut c: Cc = cc_new();
-    arm(&mut c, cfg, file_unproved);
-    if proved == 0 { c.proved = 0; }
+    if proved == 1 && file_unproved == 0 {
+        if str_len(cfg.solver) > 0 { c.solver = cfg.solver; }
+        if str_len(cfg.cache_dir) > 0 { c.cache_dir = cfg.cache_dir; }
+        if cfg.telemetry == 1 { c.telemetry = 1; }
+        if str_len(cfg.telemetry_out) > 0 { c.tel_out = cfg.telemetry_out; }
+        c.proved = 1;
+    } else {
+        arm(&mut c, cfg, file_unproved);
+        if proved == 0 { c.proved = 0; }
+    }
     telemetry::begin(&mut c);
     let err: i32 = cc::compile_path(&mut c, path);
     let wrote: i32 = telemetry::finish(&mut c);
@@ -151,10 +161,26 @@ fn build_bin(path: str, bin: str, cfg: &Cfg, file_unproved: i32) -> i32 {
     telemetry::finish(&mut c)
 }
 
-fn run_bin(bin: str, arg1: str) -> i32 {
-    let mut args: Buf = buf_new();
-    if str_len(arg1) > 0 { test_os::push_arg(&mut args, arg1); }
-    exec(bin, &args)
+fn run_bin(bin: str, arg1: str, cfg: &Cfg) -> i32 {
+    let mark: str = test_os::join2(test_os::dirname(bin), "timeout.mark");
+    test_os::run_timed(bin, arg1, cfg.timeout_ms, mark)
+}
+
+fn apply_status(out: &mut Outcome, status: i32) {
+    out.exit_code = status;
+    if status == 0 {
+        out.status = "passed";
+        out.message = "";
+        return;
+    }
+    if status < 0 {
+        out.status = "timeout";
+        out.exit_code = 0 - 1;
+        out.message = "timed out";
+        return;
+    }
+    out.status = "failed";
+    out.message = fail_exit(status);
 }
 
 fn run_main(path: str, bin: str, cfg: &Cfg, file_unproved: i32) -> Outcome {
@@ -165,17 +191,10 @@ fn run_main(path: str, bin: str, cfg: &Cfg, file_unproved: i32) -> Outcome {
         return out;
     }
     let t0: usize = test_os::now_us(test_os::join2(test_os::dirname(bin), "clock.txt"));
-    let status: i32 = run_bin(bin, "");
+    let status: i32 = run_bin(bin, "", cfg);
     let t1: usize = test_os::now_us(test_os::join2(test_os::dirname(bin), "clock.txt"));
     out.duration_us = elapsed(t0, t1);
-    out.exit_code = status;
-    if status == 0 {
-        out.status = "passed";
-        out.message = "";
-    } else {
-        out.status = "failed";
-        out.message = fail_exit(status);
-    }
+    apply_status(&mut out, status);
     out
 }
 
@@ -186,20 +205,13 @@ fn fail_exit(status: i32) -> str {
     buf_str(&b)
 }
 
-fn run_unit_one(bin: str, name: str) -> Outcome {
+fn run_unit_one(bin: str, name: str, cfg: &Cfg) -> Outcome {
     let mut out: Outcome = blank_out();
     let t0: usize = test_os::now_us(test_os::join2(test_os::dirname(bin), "clock.txt"));
-    let status: i32 = run_bin(bin, name);
+    let status: i32 = run_bin(bin, name, cfg);
     let t1: usize = test_os::now_us(test_os::join2(test_os::dirname(bin), "clock.txt"));
     out.duration_us = elapsed(t0, t1);
-    out.exit_code = status;
-    if status == 0 {
-        out.status = "passed";
-        out.message = "";
-    } else {
-        out.status = "failed";
-        out.message = fail_exit(status);
-    }
+    apply_status(&mut out, status);
     out
 }
 
@@ -319,11 +331,9 @@ fn harness_src(d: &Disc) -> str {
     emit_nl(&mut b);
     emit_str(&mut b, "    let mut i: usize = 0;");
     emit_nl(&mut b);
-    emit_str(&mut b, "    while i < str_len(a)");
+    emit_str(&mut b, "    while i < 256 {");
     emit_nl(&mut b);
-    emit_str(&mut b, "        invariant { i <= str_len(a) }");
-    emit_nl(&mut b);
-    emit_str(&mut b, "    {");
+    emit_str(&mut b, "        if i >= str_len(a) { return 1; }");
     emit_nl(&mut b);
     emit_str(&mut b, "        if str_byte(a, i) != str_byte(b, i) { return 0; }");
     emit_nl(&mut b);
@@ -417,11 +427,12 @@ fn run_fixture_check(path: str, cfg: &Cfg, d: &Disc) -> Outcome {
         out.message = "expect-check failed";
         return out;
     }
-    let mut checked: Outcome = check_file(path, cfg, d.unproved, 1);
     if test_os::str_eq(kind, "expect-error") {
+        let checked: Outcome = check_file(path, cfg, d.unproved, 1);
         return match_errors(d, checked);
     }
-    match_prove(d, checked)
+    let proved: Outcome = check_file(path, cfg, 0, 1);
+    match_prove(d, proved)
 }
 
 fn match_errors(d: &Disc, checked: Outcome) -> Outcome {
@@ -482,18 +493,20 @@ fn match_prove(d: &Disc, checked: Outcome) -> Outcome {
         i = i + 1;
     }
     if str_len(want) >= 5 {
+        if test_disc::proof_code(want) == 0 {
+            out.status = "error";
+            out.message = "K0602 unknown expect directive";
+            return out;
+        }
         if test_disc::diag_has_code(out.diags, want) == 0 {
             out.status = "failed";
             out.message = miss_code(want);
             return out;
         }
-    } else {
-        let got: str = test_disc::first_code(out.diags);
-        if test_disc::proof_code(got) == 0 {
-            out.status = "failed";
-            out.message = "expected proof failure";
-            return out;
-        }
+    } else if test_disc::diag_has_proof(out.diags) == 0 {
+        out.status = "failed";
+        out.message = "expected proof failure";
+        return out;
     }
     out.status = "passed";
     out.message = "";

@@ -24,6 +24,7 @@ def _run_test(
     *args: str,
     cwd: pathlib.Path | None = None,
     env: dict[str, str] | None = None,
+    timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [KRAIT, "test", *args, LINK_FLAG, *TARGET_ARGS],
@@ -32,6 +33,7 @@ def _run_test(
         text=True,
         capture_output=True,
         check=False,
+        timeout=timeout,
     )
 
 
@@ -136,6 +138,8 @@ def test_krait_unit_discover_filter_and_timing(tmp: pathlib.Path) -> None:
             raise AssertionError(row)
         _assert_timing(row)
     summary = report.get("summary") or {}
+    if "timeout" not in summary:
+        raise AssertionError(summary)
     _assert_timing(summary)
 
     filtered = _run_test(src, "--json", "--filter", "adds_two")
@@ -162,7 +166,7 @@ def test_krait_unit_continue_fail_fast_and_json_failure(tmp: pathlib.Path) -> No
     if not rows[0].get("message"):
         raise AssertionError(rows[0])
     summary = report.get("summary") or {}
-    if summary.get("passed", 0) + summary.get("failed", 0) != len(rows):
+    if summary.get("passed", 0) + summary.get("failed", 0) + summary.get("timeout", 0) != len(rows):
         raise AssertionError(summary)
 
     stopped = _run_test(src, "--json", "--fail-fast")
@@ -187,6 +191,8 @@ def test_krait_json_schema_dir_walk_list_and_skip(tmp: pathlib.Path) -> None:
     report = _json_report(proc)
     if report.get("schema") != "krait.test.v1":
         raise AssertionError(report)
+    if "timeout" not in (report.get("summary") or {}):
+        raise AssertionError(report)
     rows = report.get("tests") or []
     ids = [row.get("id", "") for row in rows]
     if not any(item.endswith("unit.kr::one_name") for item in ids):
@@ -203,7 +209,7 @@ def test_krait_json_schema_dir_walk_list_and_skip(tmp: pathlib.Path) -> None:
     lines = [line for line in listed.stdout.splitlines() if line.strip()]
     if len(lines) != 1 or "one_name" not in lines[0]:
         raise AssertionError(listed.stdout)
-    if "ok" in listed.stdout or "passed" in listed.stdout:
+    if any(line.startswith(("ok ", "FAIL ", "TIME ", "ERR ")) or "passed" in line for line in lines):
         raise AssertionError(listed.stdout)
 
     none = _run_test(str(tree), "--filter", "zzz_no_match")
@@ -356,3 +362,169 @@ def test_krait_jobs_parallel_and_corpus(tmp: pathlib.Path) -> None:
         raise AssertionError(corpus_report)
     if (corpus_report.get("summary") or {}).get("failed", 1) != 0:
         raise AssertionError(corpus_report)
+
+
+UNIT_UNBOUNDED_ADD = """fn add(a: i32, b: i32) -> i32 { a + b }
+
+#[test]
+fn adds_small() -> i32 {
+    if add(2, 3) == 5 { 0 } else { 1 }
+}
+"""
+
+UNIT_HANG = """#[test]
+fn never_returns() -> i32 {
+    let n: i32 = 0;
+    while n < 1 {
+    }
+    0
+}
+"""
+
+
+def test_krait_timeout_kills_and_json(tmp: pathlib.Path) -> None:
+    src = write_file(tmp / "hang.kr", UNIT_HANG)
+    try:
+        timed = _run_test(src, "--json", "--timeout-ms", "50", timeout=8)
+    except subprocess.TimeoutExpired as exc:
+        raise AssertionError("krait test hung past the --timeout-ms budget") from exc
+    if timed.returncode != 1:
+        raise AssertionError(timed.stdout + timed.stderr)
+    report = _json_report(timed)
+    rows = report.get("tests") or []
+    if len(rows) != 1 or rows[0].get("status") != "timeout":
+        raise AssertionError(report)
+    if rows[0].get("exit_code") != -1:
+        raise AssertionError(rows[0])
+    if (report.get("summary") or {}).get("timeout", 0) < 1:
+        raise AssertionError(report)
+    human = _run_test(src, "--timeout-ms", "50", timeout=8)
+    if human.returncode != 1:
+        raise AssertionError(human.stdout + human.stderr)
+    if "TIME" not in (human.stdout + human.stderr):
+        raise AssertionError(human.stdout + human.stderr)
+
+    bad = _run_test(src, "--timeout-ms", "nope")
+    if bad.returncode != 2:
+        raise AssertionError(f"invalid --timeout-ms should exit 2, got {bad.returncode}\n{bad.stderr}")
+    missing = _run_test(src, "--timeout-ms")
+    if missing.returncode != 2:
+        raise AssertionError(missing.stdout + missing.stderr)
+
+
+def test_krait_default_unproved_and_prove_flag(tmp: pathlib.Path) -> None:
+    src = write_file(tmp / "unbounded.kr", UNIT_UNBOUNDED_ADD)
+    defaulted = _run_test(src, "--json")
+    assert_ok(defaulted, "default unproved unit")
+    report = _json_report(defaulted)
+    rows = report.get("tests") or []
+    if len(rows) != 1 or rows[0].get("status") != "passed":
+        raise AssertionError(report)
+
+    proved = _run_test(src, "--json", "--prove")
+    if proved.returncode != 1:
+        raise AssertionError(proved.stdout + proved.stderr)
+    proved_rows = _json_report(proved).get("tests") or []
+    if not proved_rows or proved_rows[0].get("status") == "passed":
+        raise AssertionError(proved_rows)
+
+    both = _run_test(src, "--prove", "--unproved")
+    if both.returncode != 2:
+        raise AssertionError(f"--prove with --unproved should exit 2, got {both.returncode}\n{both.stderr}")
+
+    main_src = write_file(
+        tmp / "main_unbounded.kr",
+        "fn add(a: i32, b: i32) -> i32 { a + b }\nfn main() -> i32 { if add(2, 3) == 5 { 0 } else { 1 } }\n",
+    )
+    assert_ok(_run_test(main_src), "default unproved main")
+    main_proved = _run_test(main_src, "--prove")
+    if main_proved.returncode != 1:
+        raise AssertionError(main_proved.stdout + main_proved.stderr)
+
+
+def test_krait_prove_fail_closed_set_and_conflicts(tmp: pathlib.Path) -> None:
+    bare = write_file(
+        tmp / "bare_bounds.kr",
+        "// expect-prove-fail\n"
+        "fn get(xs: &[i32; 4], i: usize) -> i32 { xs[i] }\n"
+        "fn main() -> i32 {\n"
+        "    let xs: [i32; 4] = [1, 2, 3, 4];\n"
+        "    get(&xs, 1)\n"
+        "}\n",
+    )
+    assert_ok(_run_test(bare), "bare expect-prove-fail")
+    assert_ok(_run_test(bare, "--unproved"), "prove-fail ignores --unproved")
+
+    grad = write_file(
+        tmp / "grad_k0330.kr",
+        "// expect-prove-fail\n"
+        "#[grad]\n"
+        "fn bad(x: i32) -> i32 { x + 1 }\n"
+        "fn main() -> i32 { 0 }\n",
+    )
+    grad_proc = _run_test(grad, "--json")
+    if grad_proc.returncode != 1:
+        raise AssertionError(grad_proc.stdout + grad_proc.stderr)
+    grad_row = (_json_report(grad_proc).get("tests") or [None])[0]
+    if not grad_row or grad_row.get("status") == "passed":
+        raise AssertionError(grad_row)
+
+    typed = write_file(
+        tmp / "type_noise.kr",
+        "// expect-prove-fail\n"
+        "fn add(a: i32, b: i32) -> i32 { a + b }\n"
+        "fn main() -> i32 {\n"
+        "    let s: bool = add(2, 3);\n"
+        "    if s { 0 } else { 1 }\n"
+        "}\n",
+    )
+    typed_proc = _run_test(typed, "--json")
+    if typed_proc.returncode != 1:
+        raise AssertionError(typed_proc.stdout + typed_proc.stderr)
+    typed_row = (_json_report(typed_proc).get("tests") or [None])[0]
+    if not typed_row or typed_row.get("status") == "passed":
+        raise AssertionError(typed_row)
+
+    bad_code = write_file(
+        tmp / "bad_prove_code.kr",
+        "// expect-prove-fail K0201\n"
+        "fn add(a: i32, b: i32) -> i32 { a + b }\n"
+        "fn main() -> i32 {\n"
+        "    let s: bool = add(2, 3);\n"
+        "    if s { 0 } else { 1 }\n"
+        "}\n",
+    )
+    bad_proc = _run_test(bad_code, "--json")
+    if bad_proc.returncode != 1:
+        raise AssertionError(bad_proc.stdout + bad_proc.stderr)
+    bad_blob = bad_proc.stdout + bad_proc.stderr
+    if "K0602" not in bad_blob:
+        raise AssertionError(bad_blob)
+    bad_row = (_json_report(bad_proc).get("tests") or [None])[0]
+    if not bad_row or bad_row.get("status") != "error":
+        raise AssertionError(bad_row)
+
+    mixed = write_file(
+        tmp / "unproved_prove.kr",
+        "// unproved\n// expect-prove-fail K0301\n"
+        "fn get(xs: &[i32; 4], i: usize) -> i32 { xs[i] }\n"
+        "fn main() -> i32 {\n"
+        "    let xs: [i32; 4] = [1, 2, 3, 4];\n"
+        "    get(&xs, 1)\n"
+        "}\n",
+    )
+    mixed_proc = _run_test(mixed, "--json")
+    if mixed_proc.returncode != 1:
+        raise AssertionError(mixed_proc.stdout + mixed_proc.stderr)
+    if "K0601" not in (mixed_proc.stdout + mixed_proc.stderr):
+        raise AssertionError(mixed_proc.stdout + mixed_proc.stderr)
+
+    build_fail = write_file(tmp / "broken.kr", "fn main() -> i32 { missing }\n")
+    broken = _run_test(build_fail, "--json")
+    if broken.returncode != 1:
+        raise AssertionError(broken.stdout + broken.stderr)
+    if "ERR" not in broken.stderr:
+        raise AssertionError(broken.stdout + broken.stderr)
+    broken_row = (_json_report(broken).get("tests") or [None])[0]
+    if not broken_row or broken_row.get("status") != "error":
+        raise AssertionError(broken_row)

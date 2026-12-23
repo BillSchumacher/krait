@@ -613,12 +613,16 @@ fn cmd_prove() -> i32 {
     telemetry::begin(&mut c);
     let err: i32 = cc::compile_path(&mut c, job.path);
     let wrote: i32 = telemetry::finish(&mut c);
-    if err != 0 {
+    if job.json == 1 {
+        if err != 0 { print_str(diag::json_diag(&c)); }
+        else { print_line("[]"); }
+    } else if err != 0 {
         eprint_str(diag::check_line(&c));
-        return 1;
+    } else {
+        print_pref("proved: ", job.path);
     }
+    if err != 0 { return 1; }
     if wrote != 0 { return wrote; }
-    print_pref("proved: ", job.path);
     0
 }
 

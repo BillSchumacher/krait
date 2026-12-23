@@ -34,6 +34,8 @@ fn eprint_line(s: str) {
 fn human_row(json: i32, status: str, id: str, duration_ms: usize, message: str) {
     let mut b: Buf = buf_new();
     if str_eq(status, "passed") { emit_str(&mut b, "ok   "); }
+    else if str_eq(status, "timeout") { emit_str(&mut b, "TIME "); }
+    else if str_eq(status, "error") { emit_str(&mut b, "ERR  "); }
     else { emit_str(&mut b, "FAIL "); }
     emit_str(&mut b, id);
     emit_str(&mut b, " (");
@@ -115,7 +117,7 @@ fn field_int(b: &mut Buf, key: str, val: i32, comma: i32) {
     emit_nl(b);
 }
 
-fn json_report(rows: str, total: usize, passed: usize, failed: usize, skipped: usize, filtered: usize, duration_us: usize) -> str {
+fn json_report(rows: str, total: usize, passed: usize, failed: usize, timeout: usize, skipped: usize, filtered: usize, duration_us: usize) -> str {
     let mut b: Buf = buf_new();
     emit_byte(&mut b, 123);
     emit_nl(&mut b);
@@ -132,6 +134,7 @@ fn json_report(rows: str, total: usize, passed: usize, failed: usize, skipped: u
     sum_num(&mut b, "total", total, 1);
     sum_num(&mut b, "passed", passed, 1);
     sum_num(&mut b, "failed", failed, 1);
+    sum_num(&mut b, "timeout", timeout, 1);
     sum_num(&mut b, "skipped", skipped, 1);
     sum_num(&mut b, "filtered", filtered, 1);
     sum_num(&mut b, "duration_ms", duration_us / 1000, 1);

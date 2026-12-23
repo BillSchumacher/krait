@@ -22,6 +22,7 @@ struct Job {
     bad_opt: str,
     cfg: Cfg,
     nfilter: usize,
+    saw_unproved: i32,
 }
 
 struct Acc {
@@ -31,6 +32,7 @@ struct Acc {
     errors: usize,
     skipped: usize,
     filtered: usize,
+    timeout: usize,
     ran: usize,
     stop: i32,
     seq: usize,
@@ -43,7 +45,7 @@ fn blank_cfg() -> Cfg {
         target: "",
         runtime: "",
         static_link: 1,
-        unproved: 0,
+        unproved: 1,
         debug: 0,
         release: 0,
         solver: "",
@@ -53,6 +55,8 @@ fn blank_cfg() -> Cfg {
         scratch: "",
         telemetry: 0,
         telemetry_out: "",
+        timeout_ms: 30000,
+        prove: 0,
     }
 }
 
@@ -69,6 +73,7 @@ fn parse_job() -> Job {
         bad_opt: "",
         cfg: blank_cfg(),
         nfilter: 0,
+        saw_unproved: 0,
     };
     let mut i: usize = 2;
     while i < arg_count() {
@@ -79,8 +84,9 @@ fn parse_job() -> Job {
         else if test_os::str_eq(a, "--keep-artifacts") { job.keep = 1; job.cfg.keep = 1; i = i + 1; }
         else if test_os::str_eq(a, "--static") { job.cfg.static_link = 1; i = i + 1; }
         else if test_os::str_eq(a, "--dynamic") { job.cfg.static_link = 0; i = i + 1; }
-        else if test_os::str_eq(a, "--unproved") { job.cfg.unproved = 1; i = i + 1; }
-        else if test_os::str_eq(a, "--debug") { job.cfg.unproved = 1; job.cfg.debug = 1; i = i + 1; }
+        else if test_os::str_eq(a, "--unproved") { job.cfg.unproved = 1; job.saw_unproved = 1; i = i + 1; }
+        else if test_os::str_eq(a, "--prove") { job.cfg.prove = 1; job.cfg.unproved = 0; i = i + 1; }
+        else if test_os::str_eq(a, "--debug") { job.cfg.unproved = 1; job.cfg.debug = 1; job.saw_unproved = 1; i = i + 1; }
         else if test_os::str_eq(a, "--release") { job.cfg.release = 1; i = i + 1; }
         else if test_os::str_eq(a, "--telemetry") { job.cfg.telemetry = 1; i = i + 1; }
         else if test_os::str_eq(a, "--deep") { i = i + 1; }
@@ -100,7 +106,7 @@ fn parse_job() -> Job {
 }
 
 fn valued(a: str) -> bool {
-    test_os::str_eq(a, "--filter") || test_os::str_eq(a, "--jobs") || test_os::str_eq(a, "--target") || test_os::str_eq(a, "--runtime") || test_os::str_eq(a, "-o") || test_os::str_eq(a, "--solver") || test_os::str_eq(a, "--cache-dir") || test_os::str_eq(a, "--telemetry-out")
+    test_os::str_eq(a, "--filter") || test_os::str_eq(a, "--jobs") || test_os::str_eq(a, "--target") || test_os::str_eq(a, "--runtime") || test_os::str_eq(a, "-o") || test_os::str_eq(a, "--solver") || test_os::str_eq(a, "--cache-dir") || test_os::str_eq(a, "--telemetry-out") || test_os::str_eq(a, "--timeout-ms")
 }
 
 fn take_val(job: &mut Job, a: str, i: usize) -> usize {
@@ -121,6 +127,14 @@ fn take_val(job: &mut Job, a: str, i: usize) -> usize {
     else if test_os::str_eq(a, "--runtime") { job.cfg.runtime = v; }
     else if test_os::str_eq(a, "-o") { job.cfg.binp = v; }
     else if test_os::str_eq(a, "--solver") { job.cfg.solver = v; }
+    else if test_os::str_eq(a, "--timeout-ms") {
+        if test_os::is_digits(v) == 0 {
+            job.bad = 2;
+            job.bad_opt = a;
+        } else {
+            job.cfg.timeout_ms = test_os::parse_usize(v);
+        }
+    }
     else if test_os::str_eq(a, "--cache-dir") { job.cfg.cache_dir = v; }
     else if test_os::str_eq(a, "--telemetry-out") {
         if str_len(v) > 0 && str_byte(v, 0) == 45 {
@@ -185,6 +199,7 @@ fn cleanup(dir: str, keep: i32) {
 fn record(job: &Job, acc: &mut Acc, id: str, kind: str, out: Outcome, legacy: i32) {
     acc.ran = acc.ran + 1;
     if test_os::str_eq(out.status, "passed") { acc.passed = acc.passed + 1; }
+    else if test_os::str_eq(out.status, "timeout") { acc.timeout = acc.timeout + 1; }
     else if test_os::str_eq(out.status, "error") { acc.errors = acc.errors + 1; acc.failed = acc.failed + 1; }
     else { acc.failed = acc.failed + 1; }
     if job.fail_fast == 1 && test_os::str_eq(out.status, "passed") == false { acc.stop = 1; }
@@ -239,7 +254,8 @@ fn run_disc_err(job: &Job, acc: &mut Acc, id: str, d: Disc) -> i32 {
         return 0;
     }
     let mut out: Outcome = test_case::blank_out();
-    out.status = "failed";
+    if test_os::str_eq(d.err, "K0602") { out.status = "error"; }
+    else { out.status = "failed"; }
     out.message = test_disc::err_msg(d.err);
     record(job, acc, id, "main", out, 0);
     0
@@ -314,7 +330,8 @@ fn run_unit(job: &Job, acc: &mut Acc, path: str, id: str, d: Disc) -> i32 {
     if str_len(dir) == 0 { return 1; }
     let unit_path: str = test_case::write_unit_src(path, dir, &d);
     let bin: str = test_os::join2(dir, "case.bin");
-    if str_len(unit_path) == 0 || test_case::build_bin(unit_path, bin, &job.cfg, 1) != 0 {
+    let unit_unproved: i32 = if job.cfg.prove == 1 { 0 } else { 1 };
+    if str_len(unit_path) == 0 || test_case::build_bin(unit_path, bin, &job.cfg, unit_unproved) != 0 {
         let mut out: Outcome = test_case::blank_out();
         out.message = "test build failed";
         record(job, acc, id, "unit", out, 0);
@@ -328,7 +345,7 @@ fn run_unit(job: &Job, acc: &mut Acc, path: str, id: str, d: Disc) -> i32 {
         let name: str = test_disc::nth_test(&d, i);
         let tid: str = unit_id(id, name);
         if id_match(tid, job.filters, job.nfilter) == 1 {
-            let out: Outcome = test_case::run_unit_one(bin, name);
+            let out: Outcome = test_case::run_unit_one(bin, name, &job.cfg);
             record(job, acc, tid, "unit", out, 0);
         }
         i = i + 1;
@@ -387,20 +404,24 @@ fn finish(job: &Job, acc: &Acc, t0: usize) -> i32 {
         emit_str(&mut b, job.filters);
         test_rep::eprint_line(buf_str(&b));
         if job.json == 1 {
-            print_str(test_rep::json_report(acc.rows, 0, 0, 0, acc.skipped, 0, dur));
+            print_str(test_rep::json_report(acc.rows, 0, 0, 0, 0, acc.skipped, 0, dur));
         }
         return 1;
     }
     if job.json == 1 {
-        print_str(test_rep::json_report(acc.rows, acc.ran, acc.passed, acc.failed, acc.skipped, acc.filtered, dur));
+        print_str(test_rep::json_report(acc.rows, acc.ran, acc.passed, acc.failed, acc.timeout, acc.skipped, acc.filtered, dur));
     } else if acc.ran > 0 {
         test_rep::human_summary(0, acc.passed, acc.ran, dur / 1000);
     }
-    if acc.failed > 0 { 1 } else { 0 }
+    if acc.failed > 0 || acc.timeout > 0 { 1 } else { 0 }
 }
 
 fn run() -> i32 {
     let mut job: Job = parse_job();
+    if job.cfg.prove == 1 && job.saw_unproved == 1 {
+        test_rep::eprint_line("cannot combine --prove and --unproved");
+        return 2;
+    }
     if job.bad != 0 {
         let mut b: Buf = buf_new();
         emit_str(&mut b, "unknown option `");
@@ -440,6 +461,7 @@ fn run() -> i32 {
         errors: 0,
         skipped: 0,
         filtered: 0,
+        timeout: 0,
         ran: 0,
         stop: 0,
         seq: 0,
