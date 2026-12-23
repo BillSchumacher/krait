@@ -1,5 +1,7 @@
 // Per-function object cache. A function object is reused when the preamble,
 // the function text, the optimization level, and the target match a previous build.
+// Cache misses compile in parallel. KRAIT_JOBS sets the limit; otherwise the
+// compiler uses the CPU count, capped at 16.
 mod cx;
 mod link;
 mod smt_cache;
@@ -101,7 +103,99 @@ fn write_unit(c: &Cc, path: str, a: usize, b: usize, level: i32, target: str) ->
     write_file(path, buf_str(&text))
 }
 
-fn ensure_obj(c: &Cc, cpath: str, i: usize, a: usize, b: usize, target: str, level: i32) -> str {
+fn sh_quote(path: str) -> str {
+    let mut b: Buf = buf_new();
+    buf_push(&mut b, 39);
+    let mut i: usize = 0;
+    while i < str_len(path) {
+        let ch: u8 = str_byte(path, i);
+        if ch != 39 { buf_push(&mut b, ch); }
+        i = i + 1;
+    }
+    buf_push(&mut b, 39);
+    buf_str(&b)
+}
+
+fn job_limit(root: str) -> i32 {
+    if smt_cache::ensure_dir(root) != 0 { return 1; }
+    let mut outp: Buf = buf_new();
+    emit_str(&mut outp, root);
+    emit_str(&mut outp, "/jobs.txt");
+    let got: str = smt_cache::run_capture("if printenv KRAIT_JOBS >/dev/null 2>&1; then printenv KRAIT_JOBS; else getconf _NPROCESSORS_ONLN 2>/dev/null || printf 2; fi", buf_str(&outp));
+    let mut n: i32 = 0;
+    let mut i: usize = 0;
+    while i < str_len(got) {
+        let ch: u8 = str_byte(got, i);
+        if ch >= 48 && ch <= 57 { n = n * 10 + ((ch - 48) as i32); }
+        i = i + 1;
+    }
+    if n < 1 { return 1; }
+    if n > 16 { return 16; }
+    n
+}
+
+fn emit_compile(script: &mut Buf, src: str, dst: str, stamp: str, target: str, level: i32) {
+    emit_str(script, "clang ");
+    emit_str(script, link::opt_flag(level));
+    emit_str(script, " -Wno-unused-value");
+    if str_len(target) != 0 {
+        emit_str(script, " -target ");
+        emit_str(script, link::canonical_target(target));
+    }
+    emit_str(script, " -c ");
+    emit_str(script, sh_quote(src));
+    emit_str(script, " -o ");
+    emit_str(script, sh_quote(dst));
+    emit_str(script, " && touch ");
+    emit_str(script, sh_quote(stamp));
+    emit_str(script, " &");
+    util::emit_nl(script);
+}
+
+fn compile_pending(cpath: str, pending: &Buf, target: str, level: i32, root: str) -> i32 {
+    let n: usize = buf_len(pending) / 4;
+    if n == 0 { return 0; }
+    let mut script: Buf = buf_new();
+    emit_str(&mut script, "#!/bin/sh");
+    util::emit_nl(&mut script);
+    emit_str(&mut script, "jobs=");
+    emit_usize(&mut script, job_limit(root) as usize);
+    util::emit_nl(&mut script);
+    emit_str(&mut script, "n=0");
+    util::emit_nl(&mut script);
+    let mut i: usize = 0;
+    while i < n {
+        let unit: usize = read_u32(pending, i);
+        emit_compile(&mut script, unit_path(cpath, unit, ".c"), unit_path(cpath, unit, ".o"), unit_path(cpath, unit, ".ok"), target, level);
+        emit_str(&mut script, "n=$((n+1))");
+        util::emit_nl(&mut script);
+        emit_str(&mut script, "if [ $n -ge $jobs ]; then wait; n=0; fi");
+        util::emit_nl(&mut script);
+        i = i + 1;
+    }
+    emit_str(&mut script, "wait");
+    util::emit_nl(&mut script);
+    i = 0;
+    while i < n {
+        let unit: usize = read_u32(pending, i);
+        emit_str(&mut script, "test -f ");
+        emit_str(&mut script, sh_quote(unit_path(cpath, unit, ".ok")));
+        util::emit_nl(&mut script);
+        i = i + 1;
+    }
+    let path: str = unit_path(cpath, 0, ".jobs.sh");
+    if write_file(path, buf_str(&script)) != 0 { return 1; }
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, path);
+    let st: i32 = exec("/bin/sh", &args);
+    let mut rm: Buf = buf_new();
+    push_arg(&mut rm, "-f");
+    push_arg(&mut rm, path);
+    let _drop: i32 = exec("rm", &rm);
+    st
+}
+
+fn unit_dst(c: &Cc, cpath: str, i: usize, a: usize, b: usize, target: str, level: i32) -> str {
     let src: str = unit_path(cpath, i, ".c");
     if write_unit(c, src, a, b, level, target) != 0 { return ""; }
     let hex: str = smt_cache::hash_smt(src);
@@ -109,20 +203,37 @@ fn ensure_obj(c: &Cc, cpath: str, i: usize, a: usize, b: usize, target: str, lev
         drop_temp(src);
         return "";
     }
-    let dst: str = obj_path(c, hex);
+    obj_path(c, hex)
+}
+
+fn finish_obj(cpath: str, i: usize, dst: str) -> i32 {
+    let src: str = unit_path(cpath, i, ".c");
+    let stamp: str = unit_path(cpath, i, ".ok");
     if file_ok(dst) == 0 {
         let tmp: str = unit_path(cpath, i, ".o");
-        if link::compile_c(src, tmp, target, level) != 0 {
+        if file_ok(tmp) == 0 || file_ok(stamp) == 0 {
             drop_temp(src);
-            return "";
+            drop_temp(stamp);
+            return 1;
         }
         if move_obj(tmp, dst) != 0 {
             drop_temp(src);
-            return "";
+            drop_temp(stamp);
+            return 1;
         }
+        drop_temp(stamp);
     }
     drop_temp(src);
-    dst
+    0
+}
+
+fn drop_units(cpath: str, total: usize) {
+    let mut i: usize = 0;
+    while i < total {
+        drop_temp(unit_path(cpath, i, ".c"));
+        drop_temp(unit_path(cpath, i, ".ok"));
+        i = i + 1;
+    }
 }
 
 fn build(c: &Cc, cpath: str, target: str, level: i32) -> Buf {
@@ -130,22 +241,60 @@ fn build(c: &Cc, cpath: str, target: str, level: i32) -> Buf {
     if smt_cache::ensure_dir(obj_dir(c)) != 0 { return objs; }
     let n: usize = buf_len(&c.fn_off) / 4;
     if buf_len(&c.fn_end) / 4 != n { return objs; }
+    let mut pending: Buf = buf_new();
+    let mut dsts: Buf = buf_new();
     let mut i: usize = 0;
-    while i < n {
-        let a: usize = read_u32(&c.fn_off, i);
-        let b: usize = read_u32(&c.fn_end, i);
-        if b < a || b > buf_len(&c.out) { return buf_new(); }
-        let path: str = ensure_obj(c, cpath, i, a, b, target, level);
-        if str_len(path) == 0 { return buf_new(); }
-        push_path(&mut objs, path);
+    let total: usize = if buf_len(&c.out) > 0 { n + 1 } else { n };
+    while i < total {
+        let mut a: usize = 0;
+        let mut b: usize = buf_len(&c.out);
+        if i < n {
+            a = read_u32(&c.fn_off, i);
+            b = read_u32(&c.fn_end, i);
+            if b < a || b > buf_len(&c.out) { return buf_new(); }
+        } else if n > 0 {
+            a = read_u32(&c.fn_end, n - 1);
+        }
+        let dst: str = unit_dst(c, cpath, i, a, b, target, level);
+        if str_len(dst) == 0 {
+            drop_units(cpath, i);
+            return buf_new();
+        }
+        push_path(&mut dsts, dst);
+        if file_ok(dst) == 0 { util::push_u32(&mut pending, i); }
         i = i + 1;
     }
-    let mut tail: usize = 0;
-    if n > 0 { tail = read_u32(&c.fn_end, n - 1); }
-    if tail < buf_len(&c.out) {
-        let path: str = ensure_obj(c, cpath, n, tail, buf_len(&c.out), target, level);
-        if str_len(path) == 0 { return buf_new(); }
-        push_path(&mut objs, path);
+    if compile_pending(cpath, &pending, target, level, cache_root(c)) != 0 {
+        drop_units(cpath, total);
+        return buf_new();
+    }
+    i = 0;
+    let mut start: usize = 0;
+    let mut unit: usize = 0;
+    while i <= buf_len(&dsts) {
+        if i == buf_len(&dsts) || buf_byte(&dsts, i) == 0 {
+            if i > start {
+                let mut one: Buf = buf_new();
+                let mut k: usize = start;
+                while k < i {
+                    buf_push(&mut one, buf_byte(&dsts, k));
+                    k = k + 1;
+                }
+                let dst: str = buf_str(&one);
+                if unit >= total || finish_obj(cpath, unit, dst) != 0 {
+                    drop_units(cpath, total);
+                    return buf_new();
+                }
+                push_path(&mut objs, dst);
+                unit = unit + 1;
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    if unit != total {
+        drop_units(cpath, total);
+        return buf_new();
     }
     objs
 }

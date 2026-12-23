@@ -10,9 +10,7 @@ import pathlib
 import subprocess
 
 from harness import (
-    LINK_FLAG,
     ROOT,
-    TARGET_ARGS,
     assert_err_contains,
     assert_ok,
     build_and_run,
@@ -58,38 +56,50 @@ def test_learn_docs_and_index(tmp: pathlib.Path) -> None:
                 raise AssertionError(f"missing {example['file']}")
 
 
-def test_learn_examples_check_and_run(tmp: pathlib.Path) -> None:
-    for example in _examples():
-        path = example["file"]
-        checked = run_krait("check", path)
-        expect = example["check"]
-        if expect == "ok":
-            assert_ok(checked, f"check {path}")
-            if f"ok: {path}" not in checked.stdout:
-                raise AssertionError(checked.stdout)
-        else:
-            assert_err_contains(checked, expect, label=path)
-        if example.get("prove"):
-            proved = run_krait("prove", path)
-            assert_ok(proved, f"prove {path}")
-            if f"proved: {path}" not in proved.stdout:
-                raise AssertionError(proved.stdout)
-        if example.get("run"):
-            name = pathlib.Path(path).stem
-            build_and_run(tmp, f"learn_{name}", path)
-            if "stdout" in example:
-                _assert_stdout(tmp, name, path, example["stdout"])
+def _check_example(example: dict) -> None:
+    path = example["file"]
+    checked = run_krait("check", path)
+    expect = example["check"]
+    if expect == "ok":
+        assert_ok(checked, f"check {path}")
+        if f"ok: {path}" not in checked.stdout:
+            raise AssertionError(checked.stdout)
+    else:
+        assert_err_contains(checked, expect, label=path)
+    if example.get("prove"):
+        proved = run_krait("prove", path)
+        assert_ok(proved, f"prove {path}")
+        if f"proved: {path}" not in proved.stdout:
+            raise AssertionError(proved.stdout)
 
 
-def _assert_stdout(tmp: pathlib.Path, name: str, path: str, want: str) -> None:
-    out = tmp / f"learn_{name}-stdout"
-    built = run_krait("build", path, LINK_FLAG, *TARGET_ARGS, "-o", str(out))
-    assert_ok(built, f"build stdout {path}")
-    ran = subprocess.run([str(out)], capture_output=True, text=True, check=False)
+def _assert_stdout(bin_path: pathlib.Path, path: str, want: str) -> None:
+    ran = subprocess.run([str(bin_path)], capture_output=True, text=True, check=False)
     if ran.returncode != 0:
         raise AssertionError(f"{path} exited {ran.returncode}\n{ran.stderr}")
     if ran.stdout != want:
         raise AssertionError(f"{path} stdout {ran.stdout!r} != {want!r}")
+
+
+def _learn_test(example: dict):
+    def test(tmp: pathlib.Path) -> None:
+        _check_example(example)
+        if not example.get("run"):
+            return
+        path = example["file"]
+        name = pathlib.Path(path).stem
+        build_and_run(tmp, f"learn_{name}", path)
+        if "stdout" in example:
+            _assert_stdout(tmp / f"learn_{name}-bin", path, example["stdout"])
+
+    stem = pathlib.Path(example["file"]).stem
+    test.__name__ = f"test_learn_example_{stem}"
+    return test
+
+
+for _example in _examples():
+    _fn = _learn_test(_example)
+    globals()[_fn.__name__] = _fn
 
 
 def test_learn_json_diagnostics(tmp: pathlib.Path) -> None:

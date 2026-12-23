@@ -80,9 +80,14 @@ def build_and_run(
 ) -> None:
     c_path = tmp / f"{name}.c"
     bin_path = tmp / f"{name}-bin"
+    flags = list(extra or [])
+    # Unproved test programs keep runtime checks. --debug also selects -O0,
+    # which is enough for these binaries and cheaper than the default -O1.
+    if "--unproved" in flags and "--debug" not in flags and "--release" not in flags:
+        flags.append("--debug")
     args = ["build", src_path, LINK_FLAG, *TARGET_ARGS, "--emit-c", str(c_path), "-o", str(bin_path)]
-    if extra:
-        args[2:2] = extra
+    if flags:
+        args[2:2] = flags
     built = run_krait(*args)
     assert_ok(built, f"build {name}")
     if needles:
@@ -124,6 +129,7 @@ def build_stub_and_run(tmp: pathlib.Path, name: str, src_path: str, stub: str) -
         "build",
         src_path,
         "--unproved",
+        "--debug",
         "--dynamic",
         *TARGET_ARGS,
         "--emit-c",

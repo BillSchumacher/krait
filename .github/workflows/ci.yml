@@ -34,8 +34,16 @@ jobs:
           sudo apt-get install -y clang lld gcc libc6-dev
       - name: Install SMT solvers
         run: ./scripts/install-solvers.sh
+      - name: Cache function objects
+        uses: actions/cache@v4
+        with:
+          path: .krait-cache/obj
+          key: obj-${{ matrix.target }}-${{ hashFiles('selfhost/**', 'scripts/ci-bootstrap.sh', 'scripts/verify-selfhost-bootstrap.sh', 'scripts/selfcompile.sh') }}
+          restore-keys: |
+            obj-${{ matrix.target }}-
       - name: Bootstrap, test, and package from the release binary
         env:
           KRAIT_TARGET: ${{ matrix.target }}
           KRAIT_REQUIRE_STATIC: ${{ matrix.require_static }}
+          KRAIT_SKIP_RELEASE: ${{ github.event_name == 'pull_request' && '1' || '0' }}
         run: ./scripts/ci-bootstrap.sh
