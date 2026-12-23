@@ -405,7 +405,7 @@ fn one_line(raw: str) -> str {
 
 fn env_jobs(scratch: str) -> i32 {
     let outp: str = test_os::join2(scratch, "krait-jobs-env.txt");
-    let cmd: str = "if printenv KRAIT_JOBS >/dev/null 2>&1; then printenv KRAIT_JOBS; else printf '__unset__'; fi";
+    let cmd: str = test_os::jobs_env_cmd();
     if test_os::capture_ok(cmd, outp) == 0 {
         let drop_fail: i32 = test_os::rm_rf(outp);
         return 0 - 3;

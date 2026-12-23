@@ -171,6 +171,27 @@ fn capture(cmd: str, outp: str) -> str {
     read_file(outp)
 }
 
+// POSIX probe: print KRAIT_JOBS when set (including empty), else `__unset__`.
+fn jobs_env_cmd() -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "if [ -n ");
+    buf_push(&mut b, 34);
+    emit_str(&mut b, "${KRAIT_JOBS+x}");
+    buf_push(&mut b, 34);
+    emit_str(&mut b, " ]; then printf ");
+    buf_push(&mut b, 39);
+    emit_str(&mut b, "%s");
+    buf_push(&mut b, 92);
+    emit_str(&mut b, "n");
+    buf_push(&mut b, 39);
+    buf_push(&mut b, 32);
+    buf_push(&mut b, 34);
+    emit_str(&mut b, "$KRAIT_JOBS");
+    buf_push(&mut b, 34);
+    emit_str(&mut b, "; else printf __unset__; fi");
+    buf_str(&b)
+}
+
 fn trim_nl(s: str) -> str {
     let mut b: Buf = buf_new();
     let mut i: usize = 0;
@@ -349,12 +370,23 @@ fn excl_create(path: str) -> i32 {
     let mut cmd: Buf = buf_new();
     emit_str(&mut cmd, "set -C; : > ");
     emit_str(&mut cmd, sh_quote(path));
+    emit_str(&mut cmd, " 2>/dev/null");
     sh(buf_str(&cmd))
 }
 
+fn dir_writable(dir: str) -> i32 {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "test -d ");
+    emit_str(&mut cmd, sh_quote(dir));
+    emit_str(&mut cmd, " && test -w ");
+    emit_str(&mut cmd, sh_quote(dir));
+    if sh(buf_str(&cmd)) == 0 { 1 } else { 0 }
+}
+
 fn unique_sidecar(dir: str) -> str {
+    if dir_writable(dir) == 0 { return ""; }
     let mut i: usize = 0;
-    while i < 10000 {
+    while i < 32 {
         let mut b: Buf = buf_new();
         emit_str(&mut b, dir);
         emit_str(&mut b, "/.krait-mt-");

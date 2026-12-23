@@ -26,6 +26,15 @@ EXPECT_ERROR = (
     "fn main() -> i32 { let s: bool = add(1, 3); if s { 0 } else { 1 } }\n"
 )
 
+UNIT_HANG = """#[test]
+fn never_returns() -> i32 {
+    let n: i32 = 0;
+    while n < 1 {
+    }
+    0
+}
+"""
+
 
 def _unit(name: str, body: str = "0") -> str:
     return f"#[test]\nfn {name}() -> i32 {{ {body} }}\n"
@@ -69,7 +78,7 @@ def _fn_body(source: str, name: str) -> str:
     return rest if nxt < 0 else rest[:nxt]
 
 
-def _sh_quote(path: pathlib.Path) -> str:
+def _sh_quote(path: pathlib.Path | str) -> str:
     return "'" + str(path).replace("'", "'\\''") + "'"
 
 
@@ -77,10 +86,33 @@ def _chmod_exec(path: pathlib.Path) -> None:
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
 
+def _present(path: pathlib.Path) -> bool:
+    return path.exists() or path.is_symlink()
+
+
+def _real_printenv() -> str:
+    for cand in ("/usr/bin/printenv", "/bin/printenv"):
+        path = pathlib.Path(cand)
+        if _present(path):
+            return cand
+    raise AssertionError("printenv is required for the PATH shim tests")
+
+
 def _dir_entries(root: pathlib.Path) -> set[str]:
     if not root.is_dir():
         return set()
     return {path.name for path in root.iterdir()}
+
+
+def _chmod_run_dir_unwritable(scratch: pathlib.Path, proc: subprocess.Popen[str]) -> pathlib.Path | None:
+    deadline = time.time() + 5
+    while time.time() < deadline and proc.poll() is None:
+        found = list(scratch.glob("krait-test-run-*"))
+        if found:
+            found[0].chmod(0o555)
+            return found[0]
+        time.sleep(0.0005)
+    return None
 
 
 def test_krait_pool_helper_atomic_done_and_readonly_running_count(tmp: pathlib.Path) -> None:
@@ -96,14 +128,9 @@ def test_krait_pool_helper_atomic_done_and_readonly_running_count(tmp: pathlib.P
     count_body = running.split("running_count()", 1)[1].split("note_fail", 1)[0]
     if "echo $rc" in count_body or "publish " in count_body:
         raise AssertionError("running_count must not write worker done files")
-    loop = _fn_body(source, "pool_loop")
-    if "mv -f" not in loop and "mv -f" not in source:
+    if "mv -f" not in source:
         raise AssertionError("worker pid/done files must be published with atomic mv -f")
-    if 'echo $rc > \\"$out/w-$i.done\\"' in loop or 'echo $rc > "$out/w-$i.done"' in loop:
-        raise AssertionError("worker must not truncate w-$i.done in place")
-    if 'echo $! > \\"$out/w-$i.pid\\"' in loop or 'echo $! > "$out/w-$i.pid"' in loop:
-        raise AssertionError("pool must not truncate w-$i.pid in place")
-    if "exit $rc" not in loop:
+    if "exit $rc" not in source:
         raise AssertionError("workers must exit $rc inside the background subshell")
     tail = _fn_body(source, "pool_tail")
     if "wait" not in tail:
@@ -135,28 +162,35 @@ def test_krait_invalid_krait_jobs_boundaries_still_exit_2(tmp: pathlib.Path) -> 
 
 def test_krait_jobs_capture_failure_is_not_invalid_jobs(tmp: pathlib.Path) -> None:
     src = write_file(tmp / "ok.kr", "fn main() -> i32 { 0 }\n")
-    bindir = tmp / "bin"
-    bindir.mkdir()
-    ran = tmp / "printenv.ran"
-    shim = bindir / "printenv"
-    shim.write_text(
-        "#!/bin/sh\n"
-        f"echo ran > {_sh_quote(ran)}\n"
-        'if [ "$1" = "KRAIT_JOBS" ]; then\n'
-        "  kill -9 \"$PPID\"\n"
-        "  exit 1\n"
-        "fi\n"
-        'exec /usr/bin/printenv "$@"\n',
-        encoding="utf-8",
-    )
-    _chmod_exec(shim)
+    scratch = tmp / "scratch"
+    scratch.mkdir()
     env = os.environ.copy()
-    env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
+    env["TMPDIR"] = str(scratch)
     env["KRAIT_JOBS"] = "1"
-    proc = _run_test(src, env=env, timeout=20)
-    blob = proc.stdout + proc.stderr
-    if not ran.is_file():
-        raise AssertionError("printenv shim did not run\n" + blob)
+    proc = subprocess.Popen(
+        [KRAIT, "test", src, LINK_FLAG, *TARGET_ARGS],
+        cwd=str(ROOT),
+        env=env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    locked = _chmod_run_dir_unwritable(scratch, proc)
+    try:
+        stdout, stderr = proc.communicate(timeout=20)
+    except subprocess.TimeoutExpired as exc:
+        proc.kill()
+        stdout, stderr = proc.communicate()
+        raise AssertionError(f"capture-failure probe hung\n{stdout}{stderr}") from exc
+    finally:
+        if locked is not None:
+            try:
+                locked.chmod(0o755)
+            except OSError:
+                pass
+    blob = stdout + stderr
+    if locked is None:
+        raise AssertionError("did not observe a krait-test-run directory to lock\n" + blob)
     if proc.returncode == 0:
         raise AssertionError("capture/exec failure must not exit 0\n" + blob)
     if proc.returncode == 2 or "invalid KRAIT_JOBS" in blob:
@@ -167,6 +201,45 @@ def test_krait_jobs_capture_failure_is_not_invalid_jobs(tmp: pathlib.Path) -> No
         raise AssertionError(
             f"capture/exec failure should exit 1, got {proc.returncode}\n{blob}"
         )
+    if "KRAIT_JOBS capture failed" not in blob:
+        raise AssertionError("capture/exec failure must report KRAIT_JOBS capture failed\n" + blob)
+
+
+def test_krait_failing_printenv_does_not_hide_invalid_jobs(tmp: pathlib.Path) -> None:
+    src = write_file(tmp / "ok.kr", "fn main() -> i32 { 0 }\n")
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    ran = tmp / "printenv.ran"
+    shim = bindir / "printenv"
+    real = _real_printenv()
+    shim.write_text(
+        "#!/bin/sh\n"
+        f"echo ran >> {_sh_quote(ran)}\n"
+        'if [ "$1" = "KRAIT_JOBS" ]; then\n'
+        "  exit 127\n"
+        "fi\n"
+        f'exec {_sh_quote(real)} "$@"\n',
+        encoding="utf-8",
+    )
+    _chmod_exec(shim)
+    if not _present(shim):
+        raise AssertionError("printenv shim was not installed")
+    env = os.environ.copy()
+    env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
+    env["KRAIT_JOBS"] = "abc"
+    proc = _run_test(src, env=env, timeout=20)
+    blob = proc.stdout + proc.stderr
+    if not ran.is_file():
+        raise AssertionError("printenv shim did not run\n" + blob)
+    if proc.returncode != 2 or "invalid KRAIT_JOBS" not in blob:
+        raise AssertionError(
+            f"failing printenv must not treat KRAIT_JOBS=abc as unset\n{blob}"
+        )
+    env["KRAIT_JOBS"] = ""
+    empty = _run_test(src, env=env, timeout=20)
+    empty_blob = empty.stdout + empty.stderr
+    if empty.returncode != 2 or "invalid KRAIT_JOBS" not in empty_blob:
+        raise AssertionError(f'KRAIT_JOBS="" must still exit 2\n{empty_blob}')
 
 
 def test_krait_parallel_workers_keep_valid_done_files(tmp: pathlib.Path) -> None:
@@ -273,11 +346,12 @@ def test_krait_tmp_root_honors_tmpdir_without_printenv_per_unit(tmp: pathlib.Pat
     log = tmp / "printenv.log"
     ran = tmp / "printenv.ran"
     shim = bindir / "printenv"
+    real = _real_printenv()
     shim.write_text(
         "#!/bin/sh\n"
         f"echo ran > {_sh_quote(ran)}\n"
         f"printf '%s\\n' \"$1\" >> {_sh_quote(log)}\n"
-        'exec /usr/bin/printenv "$@"\n',
+        f'exec {_sh_quote(real)} "$@"\n',
         encoding="utf-8",
     )
     _chmod_exec(shim)
@@ -312,18 +386,43 @@ def test_krait_tmp_root_honors_tmpdir_without_printenv_per_unit(tmp: pathlib.Pat
     if not saw_under_tmp:
         raise AssertionError("krait test did not create scratch entries under TMPDIR")
     if not ran.is_file():
-        # printenv may be unused after the fix; that still honors TMPDIR.
-        pass
+        raise AssertionError("printenv shim did not run")
     tmpdir_hits = 0
     if log.is_file():
         tmpdir_hits = sum(1 for line in log.read_text(encoding="utf-8").splitlines() if line == "TMPDIR")
-    if tmpdir_hits >= 6:
+    if tmpdir_hits != 1:
         raise AssertionError(
-            f"tmp_root re-ran printenv TMPDIR per unit ({tmpdir_hits} times)"
+            f"tmp_root must resolve TMPDIR once per invocation, saw {tmpdir_hits} printenv TMPDIR calls"
         )
     leftover = _dir_entries(scratch) - before
     if leftover:
         raise AssertionError(f"temp dir leak under TMPDIR: {sorted(leftover)}")
+
+
+def test_krait_readonly_tmpdir_fails_fast(tmp: pathlib.Path) -> None:
+    src = write_file(tmp / "ok.kr", _unit("ro_ok"))
+    readonly = tmp / "readonly-tmp"
+    readonly.mkdir()
+    readonly.chmod(0o555)
+    env = os.environ.copy()
+    env["TMPDIR"] = str(readonly)
+    env.pop("KRAIT_JOBS", None)
+    started = time.monotonic()
+    try:
+        proc = _run_test(src, env=env, timeout=8)
+    finally:
+        readonly.chmod(0o755)
+    elapsed = time.monotonic() - started
+    blob = proc.stdout + proc.stderr
+    if proc.returncode == 0:
+        raise AssertionError("read-only TMPDIR must fail closed\n" + blob)
+    if elapsed > 1.5:
+        raise AssertionError(f"read-only TMPDIR took {elapsed:.2f}s; expected a fast failure\n{blob}")
+    lines = [line for line in proc.stderr.splitlines() if line.strip()]
+    if len(lines) > 20:
+        raise AssertionError(
+            f"read-only TMPDIR emitted {len(lines)} stderr lines\n{proc.stderr}"
+        )
 
 
 def test_krait_temp_cleanup_uses_directory_entry_diff(tmp: pathlib.Path) -> None:
@@ -379,6 +478,53 @@ def test_krait_expect_error_diagnostics_survive_parallel_and_serial(tmp: pathlib
                 raise AssertionError(f"--jobs {jobs} missing K0201 diagnostics: {row}")
             if row.get("message") == "expected K0201, got []":
                 raise AssertionError(row)
+
+
+def test_krait_check_empty_diagnostics_are_error(tmp: pathlib.Path) -> None:
+    src = pathlib.Path(write_file(tmp / "bad.kr", EXPECT_ERROR))
+    scratch = tmp / "scratch"
+    scratch.mkdir()
+    env = os.environ.copy()
+    env["TMPDIR"] = str(scratch)
+    proc = subprocess.Popen(
+        [KRAIT, "test", src, "--json", LINK_FLAG, *TARGET_ARGS],
+        cwd=str(ROOT),
+        env=env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    chmodded = False
+    deadline = time.time() + 5
+    try:
+        while time.time() < deadline and proc.poll() is None:
+            if list(scratch.glob("**/case-*")):
+                src.chmod(0)
+                chmodded = True
+                break
+            time.sleep(0.0005)
+        stdout, stderr = proc.communicate(timeout=20)
+    except subprocess.TimeoutExpired as exc:
+        proc.kill()
+        stdout, stderr = proc.communicate()
+        raise AssertionError(f"empty-diagnostics probe hung\n{stdout}{stderr}") from exc
+    finally:
+        src.chmod(0o644)
+    if not chmodded:
+        raise AssertionError("did not observe a case scratch dir before check\n" + stdout + stderr)
+    report = json.loads(stdout)
+    rows = report.get("tests") or []
+    if len(rows) != 1:
+        raise AssertionError(report)
+    row = rows[0]
+    if row.get("status") != "error":
+        raise AssertionError(f"empty check diagnostics must be status error: {row}")
+    if row.get("diagnostics") not in ([], None):
+        raise AssertionError(row)
+    if row.get("message") == "expected K0201, got []":
+        raise AssertionError(row)
+    if proc.returncode != 1:
+        raise AssertionError(f"empty diagnostics should exit 1, got {proc.returncode}\n{stderr}")
 
 
 def test_krait_selfhost_test_helpers_have_no_python3(tmp: pathlib.Path) -> None:

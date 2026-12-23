@@ -30,6 +30,10 @@ fn pool_traps(b: &mut Buf) {
     sh_line(b, "  cj=0");
     sh_line(b, "  while [ $cj -lt $i ]; do");
     emit_str(b, "    if [ -f ");
+    sh_dq(b, "$out/w-$cj.done");
+    sh_line(b, " ]; then");
+    sh_line(b, "      :");
+    emit_str(b, "    elif [ -f ");
     sh_dq(b, "$out/w-$cj.pid");
     sh_line(b, " ]; then");
     emit_str(b, "      cpid=$(cat ");
@@ -47,6 +51,52 @@ fn pool_traps(b: &mut Buf) {
     sh_line(b, "trap 'cleanup_workers' EXIT");
     sh_line(b, "trap 'cleanup_workers; exit 130' INT");
     sh_line(b, "trap 'cleanup_workers; exit 143' TERM");
+}
+
+fn pool_child_trap(b: &mut Buf, sig: str, code: str) {
+    emit_str(b, "      trap 'if [ -n ");
+    sh_dq(b, "$child");
+    emit_str(b, " ]; then kill ");
+    sh_dq(b, "$child");
+    emit_str(b, " 2>/dev/null; wait ");
+    sh_dq(b, "$child");
+    emit_str(b, " 2>/dev/null; fi; exit ");
+    emit_str(b, code);
+    emit_str(b, "' ");
+    sh_line(b, sig);
+}
+
+fn pool_worker(b: &mut Buf) {
+    sh_line(b, "    (");
+    sh_line(b, "      child=");
+    pool_child_trap(b, "INT", "130");
+    pool_child_trap(b, "TERM", "143");
+    emit_str(b, "      TMPDIR=");
+    sh_dq(b, "$out");
+    emit_str(b, " KRAIT_JOBS=1 ");
+    sh_dq(b, "$krait");
+    emit_str(b, " test ");
+    sh_dq(b, "$unit");
+    emit_str(b, " --jobs 1 --json ");
+    sh_dq(b, "$@");
+    emit_str(b, " > ");
+    sh_dq(b, "$out/w-$i.json");
+    emit_str(b, " 2> ");
+    sh_dq(b, "$out/w-$i.err");
+    sh_line(b, " &");
+    sh_line(b, "      child=$!");
+    emit_str(b, "      wait ");
+    sh_dq(b, "$child");
+    sh_nl(b);
+    sh_line(b, "      rc=$?");
+    sh_line(b, "      trap - INT TERM");
+    emit_str(b, "      publish ");
+    sh_dq(b, "$out/w-$i.done");
+    emit_str(b, " ");
+    sh_dq(b, "$rc");
+    sh_line(b, " || exit 1");
+    sh_line(b, "      exit $rc");
+    sh_line(b, "    ) &");
 }
 
 fn pool_publish(b: &mut Buf) {
@@ -123,6 +173,21 @@ fn pool_loop(b: &mut Buf) {
     emit_str(b, "      if [ ");
     sh_dq(b, "$rc");
     sh_line(b, " -ne 0 ]; then note_fail; fi");
+    emit_str(b, "    elif [ -f ");
+    sh_dq(b, "$out/w-$j.pid");
+    sh_line(b, " ]; then");
+    emit_str(b, "      pid=$(cat ");
+    sh_dq(b, "$out/w-$j.pid");
+    sh_line(b, " 2>/dev/null)");
+    emit_str(b, "      if [ -n ");
+    sh_dq(b, "$pid");
+    emit_str(b, " ] && ! kill -0 ");
+    sh_dq(b, "$pid");
+    sh_line(b, " 2>/dev/null; then");
+    emit_str(b, "        if [ ! -f ");
+    sh_dq(b, "$out/w-$j.done");
+    sh_line(b, " ]; then note_fail; fi");
+    sh_line(b, "      fi");
     sh_line(b, "    fi");
     sh_line(b, "    j=$((j+1))");
     sh_line(b, "  done");
@@ -133,26 +198,7 @@ fn pool_loop(b: &mut Buf) {
     sh_dq(b, "$out/w-$i.skip");
     sh_nl(b);
     sh_line(b, "  else");
-    sh_line(b, "    (");
-    emit_str(b, "      KRAIT_JOBS=1 ");
-    sh_dq(b, "$krait");
-    emit_str(b, " test ");
-    sh_dq(b, "$unit");
-    emit_str(b, " --jobs 1 --json ");
-    sh_dq(b, "$@");
-    emit_str(b, " > ");
-    sh_dq(b, "$out/w-$i.json");
-    emit_str(b, " 2> ");
-    sh_dq(b, "$out/w-$i.err");
-    sh_nl(b);
-    sh_line(b, "      rc=$?");
-    emit_str(b, "      publish ");
-    sh_dq(b, "$out/w-$i.done");
-    emit_str(b, " ");
-    sh_dq(b, "$rc");
-    sh_line(b, " || exit 1");
-    sh_line(b, "      exit $rc");
-    sh_line(b, "    ) &");
+    pool_worker(b);
     emit_str(b, "    publish ");
     sh_dq(b, "$out/w-$i.pid");
     emit_str(b, " ");
@@ -167,6 +213,7 @@ fn pool_loop(b: &mut Buf) {
 
 fn pool_tail(b: &mut Buf) {
     sh_line(b, "wait");
+    sh_line(b, "trap - EXIT INT TERM");
     sh_line(b, "j=0");
     sh_line(b, "while [ $j -lt $i ]; do");
     emit_str(b, "  if [ -f ");

@@ -51,6 +51,7 @@ CASE_MODULES = [
     "cases_issue200",
     "cases_issue205",
     "cases_issue210",
+    "cases_issue210_pool",
 ]
 
 
