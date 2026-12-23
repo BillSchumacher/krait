@@ -1,5 +1,5 @@
 // Language server: live stdio, document checks, diagnostic goal status,
-// and the hover, definition, reference, and symbol requests Grok Build sends.
+// and the hover, definition, reference, symbol, and completion requests.
 mod cc;
 mod cx;
 mod diag;
@@ -246,7 +246,9 @@ fn init_result() -> str {
     emit_q(&mut b, "interFileDependencies");
     emit_str(&mut b, ":false,");
     emit_q(&mut b, "workspaceDiagnostics");
-    emit_str(&mut b, ":false}},");
+    emit_str(&mut b, ":false},");
+    emit_q(&mut b, "completionProvider");
+    emit_str(&mut b, ":{}},");
     emit_q(&mut b, "serverInfo");
     emit_str(&mut b, ":{");
     emit_q(&mut b, "name");
@@ -487,6 +489,10 @@ fn answer_symbol(body: str, method: str, tag: usize) -> i32 {
     }
     if find_text(method, "textDocument/diagnostic") < str_len(method) {
         pull_diag(json_id(body), uri, tag);
+        return 1;
+    }
+    if find_text(method, "textDocument/completion") < str_len(method) {
+        reply(json_id(body), lsp_sym::completion_json(src, name));
         return 1;
     }
     0

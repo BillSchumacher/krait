@@ -553,8 +553,9 @@ def _assert_grok_caps(caps: dict) -> None:
         "workspaceSymbolProvider",
         "implementationProvider",
         "diagnosticProvider",
+        "completionProvider",
     ):
-        if not caps.get(key):
+        if key not in caps or caps.get(key) is False or caps.get(key) is None:
             raise AssertionError(caps)
 
 
@@ -576,6 +577,10 @@ def _assert_live_symbols(proc: subprocess.Popen[bytes], uri: str, col: int) -> N
     note = _lsp_read(proc)
     if note.get("method") != "textDocument/publishDiagnostics":
         raise AssertionError(note)
+    completed = _lsp_query(proc, 7, "textDocument/completion", pos).get("result") or []
+    labels = [item.get("label") for item in completed]
+    if labels != ["add"]:
+        raise AssertionError(completed)
 
 
 def test_lsp_live_grok_requests(tmp: pathlib.Path) -> None:
