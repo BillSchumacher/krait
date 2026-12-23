@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import pathlib
+import platform
 import shutil
 import statistics
 import subprocess
@@ -115,6 +116,18 @@ def link_flag() -> str:
     return "--static"
 
 
+def target_args() -> list[str]:
+    env_target = os.environ.get("KRAIT_TARGET", "")
+    if env_target:
+        return ["--target", env_target]
+    mach = platform.machine()
+    if sys.platform == "darwin" and mach in ("arm64", "aarch64"):
+        return ["--target", "darwin-arm64"]
+    if sys.platform.startswith("linux") and mach in ("arm64", "aarch64"):
+        return ["--target", "linux-arm64"]
+    return []
+
+
 def which_krait() -> str:
     krait = os.environ.get("KRAIT_BIN", "")
     if krait and os.access(krait, os.X_OK):
@@ -170,9 +183,7 @@ def build_krait(krait: str, src: pathlib.Path, out: pathlib.Path) -> None:
         "-o",
         str(out),
     ]
-    target = os.environ.get("KRAIT_TARGET", "")
-    if target:
-        cmd.extend(["--target", target])
+    cmd.extend(target_args())
     built = subprocess.run(cmd, cwd=ROOT, text=True, capture_output=True, check=False)
     if built.returncode != 0:
         raise SystemExit(f"krait build failed\n{built.stderr or built.stdout}")

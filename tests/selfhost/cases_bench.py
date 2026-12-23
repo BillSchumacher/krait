@@ -5,17 +5,26 @@ License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import pathlib
 import subprocess
 import sys
 
-from harness import KRAIT, ROOT
+from harness import KRAIT, LINK_FLAG, ROOT, TARGET_ARGS
 
 SCRIPT = ROOT / "scripts" / "bench-runtime.py"
 AUDIT = ROOT / "docs" / "audits" / "runtime-audit.md"
 EXAMPLE = ROOT / "examples" / "runtime_buf.kr"
+
+
+def example_link_flag() -> str:
+    if os.environ.get("KRAIT_TEST_LINK"):
+        return LINK_FLAG
+    if sys.platform == "darwin":
+        return "--dynamic"
+    return LINK_FLAG
 
 
 def _run_bench(tmp: pathlib.Path, extra: list[str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -141,7 +150,7 @@ def test_runtime_audit_report_and_example(tmp: pathlib.Path) -> None:
         raise AssertionError(checked.stderr or checked.stdout)
     built = tmp / "runtime_buf"
     build = subprocess.run(
-        [KRAIT, "build", str(EXAMPLE), "--release", "-o", str(built)],
+        [KRAIT, "build", str(EXAMPLE), "--release", example_link_flag(), *TARGET_ARGS, "-o", str(built)],
         cwd=ROOT,
         text=True,
         capture_output=True,
@@ -152,6 +161,20 @@ def test_runtime_audit_report_and_example(tmp: pathlib.Path) -> None:
     ran = subprocess.run([str(built)], capture_output=True, text=True, check=False)
     if ran.returncode != 0:
         raise AssertionError(f"runtime_buf exited {ran.returncode}\n{ran.stderr}")
+
+
+def test_bench_host_dispatch_matches_harness(tmp: pathlib.Path) -> None:
+    _ = tmp
+    example_src = inspect.getsource(test_runtime_audit_report_and_example)
+    bench = SCRIPT.read_text(encoding="utf-8")
+    if "example_link_flag()" not in example_src or "TARGET_ARGS" not in example_src:
+        raise AssertionError("example build must pass host link and TARGET_ARGS")
+    if "def target_args" not in bench:
+        raise AssertionError("bench-runtime.py must dispatch --target by host OS/arch")
+    if 'sys.platform == "darwin"' not in bench:
+        raise AssertionError("bench-runtime.py must avoid --static on Darwin")
+    if "linux-arm64" not in bench or "darwin-arm64" not in bench:
+        raise AssertionError("bench-runtime.py must name linux-arm64 and darwin-arm64 targets")
 
 
 def test_runtime_abi_comments(tmp: pathlib.Path) -> None:
