@@ -51,13 +51,6 @@ def _load_rss():
     return rss_measure
 
 
-def _touch_mib(n: int) -> bytearray:
-    buf = bytearray(n * 1024 * 1024)
-    for i in range(0, len(buf), 4096):
-        buf[i] = 1
-    return buf
-
-
 def _compile_c(tmp: pathlib.Path, name: str, source: str) -> pathlib.Path:
     src = tmp / f"{name}.c"
     out = tmp / name
@@ -77,20 +70,48 @@ def _compile_c(tmp: pathlib.Path, name: str, source: str) -> pathlib.Path:
 
 def test_rss_true_ignores_python_hiwater(tmp: pathlib.Path) -> None:
     rss = _load_rss()
-    held = _touch_mib(64)
-    if held[0] != 1:
-        raise AssertionError("failed to touch the 64 MiB live buffer")
     launcher = rss.compile_launcher(tmp / "rss-build")
-    wall_ms, maxrss_kb, rc = rss.run_measured(
-        ["/bin/true"] if pathlib.Path("/bin/true").is_file() else ["true"],
-        timeout=10.0,
-        check=False,
-        launcher=launcher,
+    # Allocate in a child interpreter so this suite process does not raise
+    # hiwater_rss. Other tests still measure RSS with Python wait4.
+    probe = tmp / "hiwater_probe.py"
+    probe.write_text(
+        "import json\n"
+        "import pathlib\n"
+        "import sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import rss_measure\n"
+        "buf = bytearray(64 * 1024 * 1024)\n"
+        "for i in range(0, len(buf), 4096):\n"
+        "    buf[i] = 1\n"
+        "true = '/bin/true' if pathlib.Path('/bin/true').is_file() else 'true'\n"
+        "wall_ms, maxrss_kb, rc = rss_measure.run_measured(\n"
+        "    [true], timeout=10.0, check=False, launcher=sys.argv[2]\n"
+        ")\n"
+        "print(json.dumps({\n"
+        "    'held': buf[0],\n"
+        "    'wall_ms': wall_ms,\n"
+        "    'maxrss_kb': maxrss_kb,\n"
+        "    'rc': rc,\n"
+        "}))\n",
+        encoding="utf-8",
     )
-    if rc != 0:
-        raise AssertionError(f"/bin/true exited {rc}")
-    if wall_ms < 0:
-        raise AssertionError(f"wall_ms must be non-negative: {wall_ms}")
+    ran = subprocess.run(
+        [sys.executable, str(probe), str(ROOT / "scripts"), str(launcher)],
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    if ran.returncode != 0:
+        raise AssertionError(ran.stderr or ran.stdout)
+    data = json.loads(ran.stdout)
+    if data.get("held") != 1:
+        raise AssertionError("failed to touch the 64 MiB live buffer")
+    if data.get("rc") != 0:
+        raise AssertionError(f"/bin/true exited {data.get('rc')}")
+    if data.get("wall_ms", -1) < 0:
+        raise AssertionError(f"wall_ms must be non-negative: {data}")
+    maxrss_kb = data.get("maxrss_kb", 0)
     if maxrss_kb <= 0:
         raise AssertionError(f"maxrss_kb must be positive: {maxrss_kb}")
     if maxrss_kb >= 10_240:
