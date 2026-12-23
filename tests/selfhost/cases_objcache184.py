@@ -67,15 +67,63 @@ def test_objcache_concurrent_atomic_and_no_shared_jobs_txt(tmp: pathlib.Path) ->
         ran = subprocess.run([str(tmp / f"bin{idx}")], capture_output=True, text=True, check=False)
         if ran.returncode != 0:
             raise AssertionError(f"cached binary {idx} exited {ran.returncode}\n{ran.stderr}")
-    leftovers = list(cache.glob("jobs*.txt")) + list(cache.glob("**/jobs.txt"))
+    leftovers = (
+        list(cache.glob("jobs*.txt"))
+        + list(cache.glob("**/jobs.txt"))
+        + list(cache.glob("krait-jobs*"))
+        + list(cache.glob("**/.krait-mt-*"))
+    )
     if leftovers:
         raise AssertionError(f"shared jobs capture files remain: {leftovers}")
     objects = list((cache / "obj").glob("*.o"))
     if len(objects) < 2:
         raise AssertionError(f"expected cached objects, got {objects}")
-    stages = list((cache / "obj").glob("*.stage*")) + list((cache / "obj").glob("*.tmp"))
+    stages = (
+        list((cache / "obj").glob("*.stage*"))
+        + list((cache / "obj").glob("*.tmp"))
+        + list((cache / "obj").glob("**/.krait-mt-*"))
+    )
     if stages:
         raise AssertionError(f"staging temps remain: {stages}")
+
+
+def test_objcache_atomic_mktemp_staging_and_capture(tmp: pathlib.Path) -> None:
+    source = (ROOT / "selfhost" / "objcache.kr").read_text(encoding="utf-8")
+    if "mktemp" not in source:
+        raise AssertionError("objcache unique temps must use exclusive mktemp creation")
+    if "telemetry::now_ns()" in source and "fn unique_capture" in source:
+        capture = source.split("fn unique_capture", 1)[1].split("fn job_limit", 1)[0]
+        stage = source.split("fn stage_path", 1)[1].split("fn publish_obj", 1)[0]
+        if "now_ns" in capture or "file_ok(path)" in capture:
+            raise AssertionError("unique_capture still races on now_ns/file_ok")
+        if "now_ns" in stage or "file_ok(path)" in stage:
+            raise AssertionError("stage_path still races on now_ns/file_ok")
+    src = write_file(tmp / "cache.kr", SRC)
+    cache = tmp / "atomic-cache"
+    env = os.environ.copy()
+    env["KRAIT_JOBS"] = "2"
+
+    def one(idx: int) -> subprocess.CompletedProcess[str]:
+        return _build(src, tmp / f"atomic{idx}", cache, env)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(one, range(4)))
+    for idx, built in enumerate(results):
+        assert_ok(built, f"atomic cache build {idx}")
+    leftovers = list(cache.glob("krait-jobs*")) + list((cache / "obj").glob("*.stage*"))
+    leftovers += list(cache.glob("**/.krait-mt-*"))
+    if leftovers:
+        raise AssertionError(f"atomic temps remain after publish/job_limit: {leftovers}")
+    missing = tmp / "missing-src"
+    cache2 = tmp / "fail-cache"
+    failed = _build(str(missing), tmp / "no-bin", cache2, env)
+    if failed.returncode == 0:
+        raise AssertionError("missing source should fail closed")
+    if cache2.exists():
+        leftover_fail = list(cache2.glob("krait-jobs*")) + list(cache2.glob("**/*.stage*"))
+        leftover_fail += list(cache2.glob("**/.krait-mt-*"))
+        if leftover_fail:
+            raise AssertionError(f"temps remain after failed build: {leftover_fail}")
 
 
 def test_objcache_sh_quote_single_quote_path(tmp: pathlib.Path) -> None:

@@ -327,38 +327,102 @@ fn py_line(b: &mut Buf, s: str) {
     buf_push(b, 10);
 }
 
+fn excl_create(path: str) -> i32 {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "set -C; : > ");
+    emit_str(&mut cmd, sh_quote(path));
+    sh(buf_str(&cmd))
+}
+
+fn unique_sidecar(dir: str) -> str {
+    let mut i: usize = 0;
+    while i < 10000 {
+        let mut b: Buf = buf_new();
+        emit_str(&mut b, dir);
+        emit_str(&mut b, "/.krait-mt-");
+        emit_usize(&mut b, telemetry::now_ns());
+        emit_str(&mut b, "-");
+        emit_usize(&mut b, i);
+        let path: str = buf_str(&b);
+        if excl_create(path) == 0 { return path; }
+        i = i + 1;
+    }
+    ""
+}
+
+fn mktemp_cmd(template: str) -> str {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "if [ -x /usr/bin/mktemp ]; then mk=/usr/bin/mktemp; ");
+    emit_str(&mut cmd, "elif [ -x /bin/mktemp ]; then mk=/bin/mktemp; else exit 1; fi; ");
+    emit_str(&mut cmd, "$mk ");
+    emit_str(&mut cmd, sh_quote(template));
+    buf_str(&cmd)
+}
+
+// Exclusive POSIX temp in `dir`. Template must end in XXXXXX for macOS mktemp.
+fn mktemp_file(dir: str, prefix: str) -> str {
+    let side: str = unique_sidecar(dir);
+    if str_len(side) == 0 { return ""; }
+    let mut tmpl: Buf = buf_new();
+    emit_str(&mut tmpl, dir);
+    emit_str(&mut tmpl, "/");
+    emit_str(&mut tmpl, prefix);
+    emit_str(&mut tmpl, ".XXXXXX");
+    let got: str = trim_nl(capture(mktemp_cmd(buf_str(&tmpl)), side));
+    let drop_side: i32 = rm_rf(side);
+    if str_len(got) == 0 || file_ok(got) == 0 { return ""; }
+    got
+}
+
 fn timeout_helper() -> str {
     let mut b: Buf = buf_new();
-    py_line(&mut b, "import os,signal,subprocess,sys,time");
+    py_line(&mut b, "import errno,os,signal,subprocess,sys,time");
+    py_line(&mut b, "def kill_group(pid,sig):");
+    py_line(&mut b, " try:");
+    py_line(&mut b, "  os.killpg(pid,sig)");
+    py_line(&mut b, " except OSError as e:");
+    py_line(&mut b, "  if e.errno!=errno.ESRCH and e.errno!=errno.EPERM:");
+    py_line(&mut b, "   raise");
     py_line(&mut b, "timeout_ms=int(sys.argv[1]); mark=sys.argv[2]; cmd=sys.argv[3]");
-    py_line(&mut b, "proc=subprocess.Popen(cmd,shell=True,start_new_session=True)");
+    py_line(&mut b, "try:");
+    py_line(&mut b, " proc=subprocess.Popen(cmd,shell=True,start_new_session=True)");
+    py_line(&mut b, "except OSError:");
+    py_line(&mut b, " sys.exit(1)");
     py_line(&mut b, "deadline=time.monotonic()+timeout_ms/1000.0");
-    py_line(&mut b, "while True:");
-    py_line(&mut b, " rc=proc.poll()");
-    py_line(&mut b, " if rc is not None:");
-    py_line(&mut b, "  sys.exit(rc if rc>=0 else 1)");
-    py_line(&mut b, " if time.monotonic()>=deadline:");
-    py_line(&mut b, "  try:");
-    py_line(&mut b, "   os.killpg(proc.pid, signal.SIGTERM)");
-    py_line(&mut b, "  except ProcessLookupError:");
-    py_line(&mut b, "   pass");
-    py_line(&mut b, "  time.sleep(0.05)");
-    py_line(&mut b, "  try:");
-    py_line(&mut b, "   os.killpg(proc.pid, signal.SIGKILL)");
-    py_line(&mut b, "  except ProcessLookupError:");
-    py_line(&mut b, "   pass");
-    py_line(&mut b, "  proc.wait()");
-    py_line(&mut b, "  open(mark,'w').write('timeout')");
-    py_line(&mut b, "  sys.exit(0)");
-    py_line(&mut b, " time.sleep(0.01)");
+    py_line(&mut b, "timed_out=False");
+    py_line(&mut b, "try:");
+    py_line(&mut b, " while True:");
+    py_line(&mut b, "  rc=proc.poll()");
+    py_line(&mut b, "  if rc is not None:");
+    py_line(&mut b, "   sys.exit(rc if rc>=0 else 1)");
+    py_line(&mut b, "  if time.monotonic()>=deadline:");
+    py_line(&mut b, "   timed_out=True");
+    py_line(&mut b, "   kill_group(proc.pid, signal.SIGTERM)");
+    py_line(&mut b, "   time.sleep(0.05)");
+    py_line(&mut b, "   kill_group(proc.pid, signal.SIGKILL)");
+    py_line(&mut b, "   try:");
+    py_line(&mut b, "    proc.wait(timeout=1)");
+    py_line(&mut b, "   except Exception:");
+    py_line(&mut b, "    pass");
+    py_line(&mut b, "   sys.exit(0)");
+    py_line(&mut b, "  time.sleep(0.01)");
+    py_line(&mut b, "finally:");
+    py_line(&mut b, " if timed_out:");
+    py_line(&mut b, "  with open(mark,'w') as f:");
+    py_line(&mut b, "   f.write('timeout')");
     buf_str(&b)
 }
 
 fn run_timed_cmd(launch: str, timeout_ms: usize, mark: str) -> i32 {
     if timeout_ms == 0 { return sh(launch); }
     let drop_mark: i32 = rm_rf(mark);
-    let helper: str = join2(dirname(mark), "krait-timeout.py");
-    if write_file(helper, timeout_helper()) != 0 { return 1; }
+    let dir: str = dirname(mark);
+    let helper: str = mktemp_file(dir, "krait-timeout");
+    if str_len(helper) == 0 { return 1; }
+    if write_file(helper, timeout_helper()) != 0 {
+        let drop_bad: i32 = rm_rf(helper);
+        return 1;
+    }
     let mut cmd: Buf = buf_new();
     emit_str(&mut cmd, "python3 ");
     emit_str(&mut cmd, sh_quote(helper));
@@ -371,7 +435,6 @@ fn run_timed_cmd(launch: str, timeout_ms: usize, mark: str) -> i32 {
     let status: i32 = sh(buf_str(&cmd));
     let drop_helper: i32 = rm_rf(helper);
     if file_ok(mark) == 1 { return 0 - 1; }
-    if status != 0 && file_ok(helper) == 1 { return 1; }
     status
 }
 

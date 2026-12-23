@@ -10,7 +10,9 @@ import os
 import pathlib
 import stat
 import subprocess
+import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from harness import (
     KRAIT,
@@ -20,6 +22,15 @@ from harness import (
     assert_ok,
     write_file,
 )
+
+UNIT_HANG = """#[test]
+fn never_returns() -> i32 {
+    let n: i32 = 0;
+    while n < 1 {
+    }
+    0
+}
+"""
 
 
 def _run_test(
@@ -286,6 +297,133 @@ def test_krait_timeout_ms_int64_boundary(tmp: pathlib.Path) -> None:
         blob = proc.stdout + proc.stderr
         if "Illegal number" in blob:
             raise AssertionError(blob)
+
+
+def _timeout_helper_from_source() -> str:
+    text = (ROOT / "selfhost" / "test_os.kr").read_text(encoding="utf-8")
+    start = text.find("fn timeout_helper()")
+    end = text.find("fn run_timed_cmd(", start)
+    if start < 0 or end < 0:
+        raise AssertionError("timeout_helper() not found in selfhost/test_os.kr")
+    lines: list[str] = []
+    for raw in text[start:end].splitlines():
+        marker = 'py_line(&mut b, "'
+        if marker not in raw:
+            continue
+        body = raw.split(marker, 1)[1]
+        if not body.endswith('");'):
+            raise AssertionError(f"unparsed helper line: {raw}")
+        lines.append(body[:-3])
+    if not lines:
+        raise AssertionError("timeout_helper() emitted no Python lines")
+    return "\n".join(lines) + "\n"
+
+
+def _eperm_python_wrapper(bindir: pathlib.Path) -> None:
+    wrapper = bindir / "python3"
+    wrapper.write_text(
+        "#!"
+        + sys.executable
+        + "\n"
+        "import os, runpy, signal, sys\n"
+        "real = os.killpg\n"
+        "def fake(pid, sig):\n"
+        "    if sig == signal.SIGTERM:\n"
+        "        try:\n"
+        "            real(pid, sig)\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "        return\n"
+        "    raise PermissionError(1, 'Operation not permitted')\n"
+        "os.killpg = fake\n"
+        "script = sys.argv[1]\n"
+        "sys.argv = sys.argv[1:]\n"
+        "runpy.run_path(script, run_name='__main__')\n",
+        encoding="utf-8",
+    )
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IEXEC)
+
+
+def test_krait_timeout_helper_eperm_writes_mark(tmp: pathlib.Path) -> None:
+    helper = tmp / "timeout_helper.py"
+    helper.write_text(_timeout_helper_from_source(), encoding="utf-8")
+    mark = tmp / "timeout.mark"
+    driver = tmp / "eperm_driver.py"
+    driver.write_text(
+        "import os, runpy, signal, sys\n"
+        "real = os.killpg\n"
+        "def fake(pid, sig):\n"
+        "    if sig == signal.SIGTERM:\n"
+        "        try:\n"
+        "            real(pid, sig)\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "        return\n"
+        "    raise PermissionError(1, 'Operation not permitted')\n"
+        "os.killpg = fake\n"
+        f"sys.argv = [{str(helper)!r}, '80', {str(mark)!r}, 'sleep 5']\n"
+        f"runpy.run_path({str(helper)!r}, run_name='__main__')\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [sys.executable, str(driver)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=8,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(
+            "timeout helper must exit 0 after killpg EPERM\n"
+            + proc.stdout
+            + proc.stderr
+        )
+    if not mark.is_file() or mark.read_text(encoding="utf-8") != "timeout":
+        raise AssertionError("timeout helper must write mark after killpg EPERM")
+
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    _eperm_python_wrapper(bindir)
+    env = os.environ.copy()
+    env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
+    src = write_file(tmp / "hang.kr", UNIT_HANG)
+    timed = _run_test(src, "--json", "--timeout-ms", "80", env=env, timeout=8)
+    if timed.returncode != 1:
+        raise AssertionError(timed.stdout + timed.stderr)
+    report = _json_report(timed)
+    rows = report.get("tests") or []
+    if len(rows) != 1 or rows[0].get("status") != "timeout" or rows[0].get("exit_code") != -1:
+        raise AssertionError(report)
+
+
+def test_krait_timeout_helper_path_is_unique(tmp: pathlib.Path) -> None:
+    source = (ROOT / "selfhost" / "test_os.kr").read_text(encoding="utf-8")
+    if 'join2(dirname(mark), "krait-timeout.py")' in source:
+        raise AssertionError("run_timed_cmd must not write a shared krait-timeout.py helper")
+    tree = tmp / "hangs"
+    tree.mkdir()
+    write_file(tree / "a.kr", UNIT_HANG)
+    write_file(tree / "b.kr", UNIT_HANG)
+
+    def one(name: str) -> subprocess.CompletedProcess[str]:
+        return _run_test(
+            str(tree / name),
+            "--json",
+            "--timeout-ms",
+            "80",
+            timeout=8,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(one, ("a.kr", "b.kr")))
+    for proc in results:
+        report = _json_report(proc)
+        rows = report.get("tests") or []
+        if len(rows) != 1 or rows[0].get("status") != "timeout":
+            raise AssertionError(report)
+    leftovers = list(tmp.rglob("krait-timeout.py")) + list(pathlib.Path("/tmp").glob("krait-timeout.py"))
+    if leftovers:
+        raise AssertionError(f"shared timeout helper remains: {leftovers}")
 
 
 def test_krait_timeout_reaps_grandchild(tmp: pathlib.Path) -> None:

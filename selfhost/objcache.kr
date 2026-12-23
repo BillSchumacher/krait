@@ -138,21 +138,72 @@ fn drop_file(path: str) {
     let _st: i32 = exec("rm", &args);
 }
 
-fn unique_capture(root: str) -> str {
+fn sh_cmd(cmd: str) -> i32 {
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-c");
+    push_arg(&mut args, cmd);
+    exec("/bin/sh", &args)
+}
+
+fn excl_create(path: str) -> i32 {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "set -C; : > ");
+    emit_str(&mut cmd, sh_quote(path));
+    sh_cmd(buf_str(&cmd))
+}
+
+fn trim_nl(s: str) -> str {
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < str_len(s) {
+        let ch: u8 = str_byte(s, i);
+        if ch == 10 || ch == 13 { return buf_str(&b); }
+        buf_push(&mut b, ch);
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn unique_sidecar(dir: str) -> str {
     let mut i: usize = 0;
     while i < 10000 {
         let mut b: Buf = buf_new();
-        emit_str(&mut b, root);
-        emit_str(&mut b, "/krait-jobs-");
+        emit_str(&mut b, dir);
+        emit_str(&mut b, "/.krait-mt-");
         emit_usize(&mut b, telemetry::now_ns());
         emit_str(&mut b, "-");
         emit_usize(&mut b, i);
-        emit_str(&mut b, ".txt");
         let path: str = buf_str(&b);
-        if file_ok(path) == 0 { return path; }
+        if excl_create(path) == 0 { return path; }
         i = i + 1;
     }
     ""
+}
+
+fn mktemp_cmd(template: str) -> str {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "if [ -x /usr/bin/mktemp ]; then mk=/usr/bin/mktemp; ");
+    emit_str(&mut cmd, "elif [ -x /bin/mktemp ]; then mk=/bin/mktemp; else exit 1; fi; ");
+    emit_str(&mut cmd, "$mk ");
+    emit_str(&mut cmd, sh_quote(template));
+    buf_str(&cmd)
+}
+
+// Exclusive POSIX temp. `template` must end in XXXXXX so macOS mktemp accepts it.
+fn mktemp_path(dir: str, template: str) -> str {
+    let side: str = unique_sidecar(dir);
+    if str_len(side) == 0 { return ""; }
+    let got: str = trim_nl(smt_cache::run_capture(mktemp_cmd(template), side));
+    drop_file(side);
+    if str_len(got) == 0 || file_ok(got) == 0 { return ""; }
+    got
+}
+
+fn unique_capture(root: str) -> str {
+    let mut tmpl: Buf = buf_new();
+    emit_str(&mut tmpl, root);
+    emit_str(&mut tmpl, "/krait-jobs.XXXXXX");
+    mktemp_path(root, buf_str(&tmpl))
 }
 
 fn job_limit(root: str) -> i32 {
@@ -180,22 +231,30 @@ fn copy_file(src: str, dst: str) -> i32 {
     exec("cp", &args)
 }
 
-fn stage_path(dst: str, unit: usize) -> str {
+fn stage_dir(dst: str) -> str {
+    let n: usize = str_len(dst);
+    let mut last: usize = n;
     let mut i: usize = 0;
-    while i < 10000 {
-        let mut b: Buf = buf_new();
-        emit_str(&mut b, dst);
-        emit_str(&mut b, ".stage.");
-        emit_usize(&mut b, telemetry::now_ns());
-        emit_str(&mut b, ".");
-        emit_usize(&mut b, unit);
-        emit_str(&mut b, ".");
-        emit_usize(&mut b, i);
-        let path: str = buf_str(&b);
-        if file_ok(path) == 0 { return path; }
+    while i < n {
+        if str_byte(dst, i) == 47 { last = i; }
         i = i + 1;
     }
-    ""
+    if last == n { return "."; }
+    if last == 0 { return "/"; }
+    let mut b: Buf = buf_new();
+    let mut k: usize = 0;
+    while k < last {
+        buf_push(&mut b, str_byte(dst, k));
+        k = k + 1;
+    }
+    buf_str(&b)
+}
+
+fn stage_path(dst: str, unit: usize) -> str {
+    let mut tmpl: Buf = buf_new();
+    emit_str(&mut tmpl, dst);
+    emit_str(&mut tmpl, ".stage.XXXXXX");
+    mktemp_path(stage_dir(dst), buf_str(&tmpl))
 }
 
 // Publish a compiled object through a sibling temp on the cache filesystem so
