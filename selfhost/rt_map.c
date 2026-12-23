@@ -1,5 +1,10 @@
 /* Mapped-file helpers and a SIGBUS recovery scope for map_try_u8.
  * License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
+ *
+ * ABI: one process-global mapping. krait_map_open returns the mapped address or 0.
+ * ABI: krait_map_try_u8 / krait_slice_u8 return the byte, or -1 on fault or range.
+ * ABI: krait_slice_next returns the next byte, -2 at end, or -1 on fault.
+ * ABI: mapped `str` values from krait_read_direct use malloc, not the bump heap.
  */
 #define _GNU_SOURCE
 #include <fcntl.h>
