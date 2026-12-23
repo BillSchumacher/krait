@@ -1,0 +1,116 @@
+// Opt-in compiler phase timings. The default build does not read the clock.
+// --telemetry prints one stderr line per phase. Clock samples run only then.
+mod cx;
+mod smt_cache;
+mod util;
+use cx::Cc;
+use util::emit_str;
+use util::emit_usize;
+
+fn scratch(c: &Cc) -> str {
+    let mut path: Buf = buf_new();
+    if str_len(c.cache_dir) == 0 { emit_str(&mut path, ".krait-cache"); }
+    else { emit_str(&mut path, c.cache_dir); }
+    emit_str(&mut path, "/clock.txt");
+    buf_str(&path)
+}
+
+fn digits_only(text: str) -> i32 {
+    let n: usize = str_len(text);
+    if n < 16 { return 0; }
+    let mut i: usize = 0;
+    let mut seen: i32 = 0;
+    while i < n {
+        let ch: u8 = str_byte(text, i);
+        if ch >= 48 && ch <= 57 { seen = 1; }
+        else if ch != 10 && ch != 13 { return 0; }
+        i = i + 1;
+    }
+    seen
+}
+
+fn parse_ns(text: str) -> usize {
+    let mut n: usize = 0;
+    let mut i: usize = 0;
+    while i < str_len(text) {
+        let ch: u8 = str_byte(text, i);
+        if ch >= 48 && ch <= 57 { n = n * 10 + ((ch - 48) as usize); }
+        i = i + 1;
+    }
+    n
+}
+
+fn python_clock() -> str {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "python3 -c ");
+    buf_push(&mut cmd, 34);
+    emit_str(&mut cmd, "import time; print(time.monotonic_ns())");
+    buf_push(&mut cmd, 34);
+    buf_str(&cmd)
+}
+
+fn now_ns(c: &Cc) -> usize {
+    let dir: str = if str_len(c.cache_dir) == 0 { ".krait-cache" } else { c.cache_dir };
+    if smt_cache::ensure_dir(dir) != 0 { return 0; }
+    let path: str = scratch(c);
+    let dated: str = smt_cache::run_capture("date +%s%N", path);
+    if digits_only(dated) == 1 { return parse_ns(dated); }
+    parse_ns(smt_cache::run_capture(python_clock(), path))
+}
+
+fn note(c: &mut Cc, line: str) {
+    eprint_str(line);
+    if str_len(c.tel_out) == 0 { return; }
+    let mut i: usize = 0;
+    while i < str_len(line) {
+        buf_push(&mut c.tel_log, str_byte(line, i));
+        i = i + 1;
+    }
+}
+
+fn begin(c: &mut Cc) {
+    if c.telemetry == 0 { return; }
+    let now: usize = now_ns(c);
+    c.tel_start = now;
+    c.tel_mark = now;
+}
+
+fn phase(c: &mut Cc, name: str) {
+    if c.telemetry == 0 { return; }
+    let now: usize = now_ns(c);
+    let mut ms: usize = 0;
+    if now >= c.tel_mark { ms = (now - c.tel_mark) / 1000000; }
+    c.tel_mark = now;
+    let mut line: Buf = buf_new();
+    emit_str(&mut line, "telemetry phase=");
+    emit_str(&mut line, name);
+    emit_str(&mut line, " ms=");
+    emit_usize(&mut line, ms);
+    util::emit_nl(&mut line);
+    note(c, buf_str(&line));
+}
+
+fn count(c: &mut Cc, hit: i32) {
+    if c.telemetry == 0 { return; }
+    if hit == 1 { c.tel_hits = c.tel_hits + 1; }
+    else { c.tel_misses = c.tel_misses + 1; }
+}
+
+fn finish(c: &mut Cc) {
+    if c.telemetry == 0 { return; }
+    let now: usize = now_ns(c);
+    let mut ms: usize = 0;
+    if now >= c.tel_start { ms = (now - c.tel_start) / 1000000; }
+    let mut line: Buf = buf_new();
+    emit_str(&mut line, "telemetry hits=");
+    emit_usize(&mut line, c.tel_hits);
+    emit_str(&mut line, " misses=");
+    emit_usize(&mut line, c.tel_misses);
+    emit_str(&mut line, " total_ms=");
+    emit_usize(&mut line, ms);
+    util::emit_nl(&mut line);
+    note(c, buf_str(&line));
+    if str_len(c.tel_out) != 0 {
+        let _wrote: i32 = write_file(c.tel_out, buf_str(&c.tel_log));
+    }
+}

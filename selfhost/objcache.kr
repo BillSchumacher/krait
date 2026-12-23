@@ -5,6 +5,7 @@
 mod cx;
 mod link;
 mod smt_cache;
+mod telemetry;
 mod util;
 use cx::Cc;
 use util::emit_str;
@@ -236,7 +237,7 @@ fn drop_units(cpath: str, total: usize) {
     }
 }
 
-fn build(c: &Cc, cpath: str, target: str, level: i32) -> Buf {
+fn build(c: &mut Cc, cpath: str, target: str, level: i32) -> Buf {
     let mut objs: Buf = buf_new();
     if smt_cache::ensure_dir(obj_dir(c)) != 0 { return objs; }
     let n: usize = buf_len(&c.fn_off) / 4;
@@ -261,9 +262,15 @@ fn build(c: &Cc, cpath: str, target: str, level: i32) -> Buf {
             return buf_new();
         }
         push_path(&mut dsts, dst);
-        if file_ok(dst) == 0 { util::push_u32(&mut pending, i); }
+        if file_ok(dst) == 0 {
+            util::push_u32(&mut pending, i);
+            telemetry::count(c, 0);
+        } else {
+            telemetry::count(c, 1);
+        }
         i = i + 1;
     }
+    telemetry::phase(c, "objects");
     if compile_pending(cpath, &pending, target, level, cache_root(c)) != 0 {
         drop_units(cpath, total);
         return buf_new();
@@ -296,5 +303,6 @@ fn build(c: &Cc, cpath: str, target: str, level: i32) -> Buf {
         drop_units(cpath, total);
         return buf_new();
     }
+    telemetry::phase(c, "clang");
     objs
 }

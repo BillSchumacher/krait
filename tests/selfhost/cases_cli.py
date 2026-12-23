@@ -209,6 +209,47 @@ def test_build_parallel_object_jobs(tmp: pathlib.Path) -> None:
         raise AssertionError(f"parallel build exited {ran.returncode}\n{ran.stderr}")
 
 
+def test_build_telemetry_reports_phases(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "timed.kr",
+        "fn add(a: i32, b: i32) -> i32 { a + b }\n"
+        "fn main() -> i32 {\n"
+        "    if add(1, 2) == 3 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    quiet = run_krait("build", src, "--unproved", "--debug", LINK_FLAG, *TARGET_ARGS, "-o", str(tmp / "quiet"))
+    assert_ok(quiet, "quiet build")
+    if "telemetry " in quiet.stderr:
+        raise AssertionError(quiet.stderr)
+
+    report = tmp / "telemetry.txt"
+    built = run_krait(
+        "build",
+        src,
+        "--unproved",
+        "--debug",
+        "--telemetry",
+        "--telemetry-out",
+        str(report),
+        "--cache-dir",
+        str(tmp / "cache"),
+        LINK_FLAG,
+        *TARGET_ARGS,
+        "-o",
+        str(tmp / "timed"),
+    )
+    assert_ok(built, "telemetry build")
+    for phase in ("phase=collect", "phase=emit", "phase=objects", "phase=clang", "phase=link", "total_ms="):
+        if phase not in built.stderr:
+            raise AssertionError(built.stderr)
+    text = report.read_text(encoding="utf-8")
+    if "phase=clang" not in text or "misses=" not in text:
+        raise AssertionError(text)
+    ran = subprocess.run([str(tmp / "timed")], capture_output=True, text=True, check=False)
+    if ran.returncode != 0:
+        raise AssertionError(f"telemetry build exited {ran.returncode}\n{ran.stderr}")
+
+
 def test_cli_opt_levels(tmp: pathlib.Path) -> None:
     src = write_file(
         tmp / "opt.kr",
@@ -405,6 +446,8 @@ def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
         raise AssertionError("CI bootstrap should be able to skip release packaging")
     if "KRAIT_JOBS" not in readme:
         raise AssertionError("README should name KRAIT_JOBS for parallel object compiles")
+    if "--telemetry" not in readme:
+        raise AssertionError("README should name --telemetry for compiler phase timings")
     if (ROOT / "VERSION").exists():
         raise AssertionError("compiler version should come from the git tag, not a VERSION file")
 
