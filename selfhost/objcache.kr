@@ -206,17 +206,37 @@ fn unique_capture(root: str) -> str {
     mktemp_path(root, buf_str(&tmpl))
 }
 
+fn one_jobs_line(raw: str) -> str {
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    let n: usize = str_len(raw);
+    while i < n {
+        let ch: u8 = str_byte(raw, i);
+        if ch == 10 || ch == 13 {
+            if i + 1 != n { return ""; }
+            return buf_str(&b);
+        }
+        buf_push(&mut b, ch);
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
 fn job_limit(root: str) -> i32 {
     if smt_cache::ensure_dir(root) != 0 { return 1; }
     let outp: str = unique_capture(root);
     if str_len(outp) == 0 { return 1; }
-    let got: str = smt_cache::run_capture("if printenv KRAIT_JOBS >/dev/null 2>&1; then printenv KRAIT_JOBS; else getconf _NPROCESSORS_ONLN 2>/dev/null || printf 2; fi", outp);
+    let raw: str = smt_cache::run_capture("if printenv KRAIT_JOBS >/dev/null 2>&1; then printenv KRAIT_JOBS; else getconf _NPROCESSORS_ONLN 2>/dev/null || printf 2; fi", outp);
     drop_file(outp);
+    let got: str = one_jobs_line(raw);
+    if str_len(got) == 0 { return 1; }
     let mut n: i32 = 0;
     let mut i: usize = 0;
     while i < str_len(got) {
         let ch: u8 = str_byte(got, i);
-        if ch >= 48 && ch <= 57 { n = n * 10 + ((ch - 48) as i32); }
+        if ch < 48 || ch > 57 { return 1; }
+        if n > 214748364 { return 1; }
+        n = n * 10 + ((ch - 48) as i32);
         i = i + 1;
     }
     if n < 1 { return 1; }

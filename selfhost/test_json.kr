@@ -86,13 +86,20 @@ fn json_field(row: str, key: str) -> str {
     ""
 }
 
+fn json_esc(ch: u8) -> u8 {
+    if ch == 110 { return 10; }
+    if ch == 114 { return 13; }
+    if ch == 116 { return 9; }
+    ch
+}
+
 fn json_str(row: str, start: usize) -> str {
     let mut b: Buf = buf_new();
     let mut i: usize = start;
     while i < str_len(row) {
         let ch: u8 = str_byte(row, i);
         if ch == 92 && i + 1 < str_len(row) {
-            buf_push(&mut b, str_byte(row, i + 1));
+            buf_push(&mut b, json_esc(str_byte(row, i + 1)));
             i = i + 2;
         } else if ch == 34 {
             return buf_str(&b);
@@ -102,6 +109,32 @@ fn json_str(row: str, start: usize) -> str {
         }
     }
     buf_str(&b)
+}
+
+// Return the raw JSON array for `key`, including brackets, or `[]`.
+fn json_array(row: str, key: str) -> str {
+    let mut pat: Buf = buf_new();
+    buf_push(&mut pat, 34);
+    emit_str(&mut pat, key);
+    buf_push(&mut pat, 34);
+    let needle: str = buf_str(&pat);
+    let mut i: usize = 0;
+    while i + str_len(needle) <= str_len(row) {
+        if test_par::slice_eq(row, i, needle) {
+            let mut p: usize = i + str_len(needle);
+            while p < str_len(row) && (str_byte(row, p) == 32 || str_byte(row, p) == 58) { p = p + 1; }
+            if p < str_len(row) && str_byte(row, p) == 91 {
+                let body: str = test_par::take_array(row, p);
+                let mut out: Buf = buf_new();
+                buf_push(&mut out, 91);
+                emit_str(&mut out, body);
+                buf_push(&mut out, 93);
+                return buf_str(&out);
+            }
+        }
+        i = i + 1;
+    }
+    "[]"
 }
 
 fn json_tok(row: str, start: usize) -> str {

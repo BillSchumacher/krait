@@ -387,10 +387,27 @@ fn unit_id(path: str, name: str) -> str {
     buf_str(&b)
 }
 
+fn one_line(raw: str) -> str {
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    let n: usize = str_len(raw);
+    while i < n {
+        let ch: u8 = str_byte(raw, i);
+        if ch == 10 || ch == 13 {
+            if i + 1 != n { return "bad"; }
+            return buf_str(&b);
+        }
+        buf_push(&mut b, ch);
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
 fn env_jobs(scratch: str) -> i32 {
     let outp: str = test_os::join2(scratch, "krait-jobs-env.txt");
-    let got: str = test_os::trim_nl(test_os::capture("if printenv KRAIT_JOBS >/dev/null 2>&1; then printenv KRAIT_JOBS; else printf '__unset__'; fi", outp));
+    let raw: str = test_os::capture("if printenv KRAIT_JOBS >/dev/null 2>&1; then printenv KRAIT_JOBS; else printf '__unset__'; fi", outp);
     let drop_env: i32 = test_os::rm_rf(outp);
+    let got: str = one_line(raw);
     if test_os::str_eq(got, "__unset__") { return 0 - 1; }
     if test_os::parse_jobs_ok(got) == 0 { return 0 - 2; }
     test_os::parse_usize(got) as i32
@@ -408,20 +425,26 @@ fn cpu_jobs(scratch: str) -> i32 {
 }
 
 fn resolve_jobs(job: &mut Job, scratch: str) -> i32 {
+    let envn: i32 = env_jobs(scratch);
+    if envn == 0 - 2 { return 2; }
     if job.cfg.prove == 1 {
         // #183: SMT sidecar + atomic smt_cache::store are not ready; keep --prove serial.
         job.jobs = 1;
         return 0;
     }
     if job.jobs_set == 1 { return 0; }
-    let envn: i32 = env_jobs(scratch);
-    if envn == 0 - 2 { return 2; }
     if envn > 0 { job.jobs = envn; return 0; }
     job.jobs = cpu_jobs(scratch);
     0
 }
 
-fn collect_units(job: &Job, acc: &Acc, root: str) -> str {
+fn is_mode0(path: str) -> i32 {
+    if test_os::is_file(path) == 0 { return 0; }
+    let d: Disc = test_disc::discover(read_file(path));
+    if d.mode == 0 { 1 } else { 0 }
+}
+
+fn collect_units(job: &Job, acc: &mut Acc, root: str) -> str {
     let listp: str = test_os::join2(acc.scratch, "list.txt");
     if test_os::list_kr(root, listp) != 0 { return "WALKFAIL"; }
     let text: str = read_file(listp);
@@ -432,6 +455,7 @@ fn collect_units(job: &Job, acc: &Acc, root: str) -> str {
     while i < n {
         let path: str = test_os::nth_line(text, i);
         if str_len(path) > 0 && test_os::path_skipped(path) == 0 {
+            if is_mode0(path) == 1 { acc.skipped = acc.skipped + 1; }
             let id: str = walk_id(root, path);
             if test_par::unit_matches(path, id, job.filters, job.nfilter) == 1 {
                 test_os::push_line(&mut out, path);
@@ -517,24 +541,42 @@ fn run_units_parallel(job: &Job, acc: &mut Acc, root: str, units: str) -> i32 {
     let pool_units: str = buf_str(&pool);
     let extra: str = test_par::extra_flags(&job.cfg, job.filters, job.nfilter, job.fail_fast, job.keep);
     if str_len(pool_units) > 0 {
-        if test_par::run_pool(acc.scratch, pool_units, job.jobs, job.fail_fast, extra) != 0 { return 1; }
+        let _pool: i32 = test_par::run_pool(acc.scratch, pool_units, job.jobs, job.fail_fast, extra);
     }
     merge_parallel(job, acc, root, units, pool_units)
 }
 
-fn pool_index(pool_units: str, path: str) -> i32 {
-    let n: usize = test_os::line_count(pool_units);
+fn replay_err(path: str) {
+    if file_ok(path) == 0 { return; }
+    let text: str = read_file(path);
+    if str_len(text) > 0 { eprint_str(text); }
+}
+
+fn rows_consistent(rows: str, rc: i32) -> i32 {
+    let n: usize = test_json::row_count(rows);
+    if n == 0 { return 0; }
+    let mut bad: i32 = 0;
     let mut i: usize = 0;
     while i < n {
-        if test_os::str_eq(test_os::nth_line(pool_units, i), path) { return i as i32; }
+        let st: str = test_json::json_field(test_json::nth_row(rows, i), "status");
+        if test_os::str_eq(st, "passed") == false { bad = 1; }
         i = i + 1;
     }
-    0 - 1
+    if rc == 0 && bad == 0 { return 1; }
+    if rc == 1 && bad == 1 { return 1; }
+    0
+}
+
+fn worker_error(job: &Job, acc: &mut Acc, id: str, msg: str) {
+    let mut out: Outcome = test_case::blank_out();
+    out.message = msg;
+    record(job, acc, id, "error", out, 0);
 }
 
 fn merge_parallel(job: &Job, acc: &mut Acc, root: str, units: str, pool_units: str) -> i32 {
     let n: usize = test_os::line_count(units);
     let mut i: usize = 0;
+    let mut pi: usize = 0;
     while i < n {
         let path: str = test_os::nth_line(units, i);
         if str_len(path) > 0 {
@@ -547,27 +589,34 @@ fn merge_parallel(job: &Job, acc: &mut Acc, root: str, units: str, pool_units: s
                     acc.filtered = acc.filtered + count_filtered(job, path, id);
                 }
             } else {
-                let pi: i32 = pool_index(pool_units, path);
-                if pi >= 0 { ingest_worker(job, acc, path, id, pi as usize); }
+                ingest_worker(job, acc, path, id, pi);
+                pi = pi + 1;
             }
         }
         i = i + 1;
     }
+    if pi != test_os::line_count(pool_units) { return 1; }
     0
 }
 
 fn ingest_worker(job: &Job, acc: &mut Acc, path: str, id: str, pi: usize) {
-    acc.filtered = acc.filtered + count_filtered(job, path, id);
+    let want: usize = count_filtered(job, path, id);
+    acc.filtered = acc.filtered + want;
     if file_ok(test_par::worker_skip(acc.scratch, pi)) == 1 { return; }
+    replay_err(test_par::worker_err(acc.scratch, pi));
     let jsonp: str = test_par::worker_json(acc.scratch, pi);
-    if file_ok(jsonp) == 0 {
-        let mut out: Outcome = test_case::blank_out();
-        out.message = "worker produced no report";
-        record(job, acc, id, "error", out, 0);
+    let donep: str = test_par::worker_done(acc.scratch, pi);
+    if file_ok(jsonp) == 0 || file_ok(donep) == 0 {
+        worker_error(job, acc, id, "worker produced no report");
         return;
     }
+    let rc: i32 = test_os::parse_usize(test_os::trim_nl(read_file(donep))) as i32;
     let report: str = read_file(jsonp);
     let rows: str = test_par::extract_tests(report);
+    if str_len(report) == 0 || test_json::row_count(rows) != want || rows_consistent(rows, rc) == 0 {
+        worker_error(job, acc, id, "worker report incomplete");
+        return;
+    }
     ingest_rows(job, acc, rows);
 }
 
@@ -582,7 +631,7 @@ fn ingest_rows(job: &Job, acc: &mut Acc, rows: str) {
             out.message = test_json::json_field(row, "message");
             out.duration_us = test_os::parse_usize(test_json::json_field(row, "duration_us"));
             out.exit_code = test_json::parse_exit(test_json::json_field(row, "exit_code"));
-            out.diags = "[]";
+            out.diags = test_json::json_array(row, "diagnostics");
             record(job, acc, test_json::json_field(row, "id"), test_json::json_field(row, "kind"), out, 0);
         }
         i = i + 1;
@@ -678,11 +727,16 @@ fn run() -> i32 {
     };
     let mut rc: i32 = 0;
     if single == 1 {
-        acc.matched = 1;
-        if job.shard.ok == 1 && test_shard::on_shard(0, &job.shard) == 0 {
+        if job.nfilter > 0 && test_par::unit_matches(path, path, job.filters, job.nfilter) == 0 {
+            acc.matched = 0;
             rc = 0;
         } else {
-            rc = run_one_file(&job, &mut acc, path, path, 1);
+            acc.matched = 1;
+            if job.shard.ok == 1 && test_shard::on_shard(0, &job.shard) == 0 {
+                rc = 0;
+            } else {
+                rc = run_one_file(&job, &mut acc, path, path, 1);
+            }
         }
     } else {
         rc = walk_dir(&job, &mut acc, path);

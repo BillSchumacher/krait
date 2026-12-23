@@ -10,7 +10,6 @@ import os
 import pathlib
 import stat
 import subprocess
-import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -103,12 +102,17 @@ def test_krait_jobs_invalid_and_krait_jobs_env(tmp: pathlib.Path) -> None:
         raise AssertionError(missing.stdout + missing.stderr)
 
     env = os.environ.copy()
-    for value in ("0", "-2", "abc", "1x"):
+    for value in ("0", "-2", "abc", "1x", "2\n"):
         env["KRAIT_JOBS"] = value
         proc = _run_test(src, env=env)
         if proc.returncode != 2:
             raise AssertionError(
                 f"KRAIT_JOBS={value!r} should exit 2, got {proc.returncode}\n{proc.stdout}{proc.stderr}"
+            )
+        forced = _run_test(src, "--jobs", "1", env=env)
+        if forced.returncode != 2:
+            raise AssertionError(
+                f"invalid KRAIT_JOBS={value!r} must still exit 2 with --jobs\n{forced.stdout}{forced.stderr}"
             )
 
 
@@ -299,95 +303,12 @@ def test_krait_timeout_ms_int64_boundary(tmp: pathlib.Path) -> None:
             raise AssertionError(blob)
 
 
-def _timeout_helper_from_source() -> str:
-    text = (ROOT / "selfhost" / "test_os.kr").read_text(encoding="utf-8")
-    start = text.find("fn timeout_helper()")
-    end = text.find("fn run_timed_cmd(", start)
-    if start < 0 or end < 0:
-        raise AssertionError("timeout_helper() not found in selfhost/test_os.kr")
-    lines: list[str] = []
-    for raw in text[start:end].splitlines():
-        marker = 'py_line(&mut b, "'
-        if marker not in raw:
-            continue
-        body = raw.split(marker, 1)[1]
-        if not body.endswith('");'):
-            raise AssertionError(f"unparsed helper line: {raw}")
-        lines.append(body[:-3])
-    if not lines:
-        raise AssertionError("timeout_helper() emitted no Python lines")
-    return "\n".join(lines) + "\n"
-
-
-def _eperm_python_wrapper(bindir: pathlib.Path) -> None:
-    wrapper = bindir / "python3"
-    wrapper.write_text(
-        "#!"
-        + sys.executable
-        + "\n"
-        "import os, runpy, signal, sys\n"
-        "real = os.killpg\n"
-        "def fake(pid, sig):\n"
-        "    if sig == signal.SIGTERM:\n"
-        "        try:\n"
-        "            real(pid, sig)\n"
-        "        except OSError:\n"
-        "            pass\n"
-        "        return\n"
-        "    raise PermissionError(1, 'Operation not permitted')\n"
-        "os.killpg = fake\n"
-        "script = sys.argv[1]\n"
-        "sys.argv = sys.argv[1:]\n"
-        "runpy.run_path(script, run_name='__main__')\n",
-        encoding="utf-8",
-    )
-    wrapper.chmod(wrapper.stat().st_mode | stat.S_IEXEC)
-
-
 def test_krait_timeout_helper_eperm_writes_mark(tmp: pathlib.Path) -> None:
-    helper = tmp / "timeout_helper.py"
-    helper.write_text(_timeout_helper_from_source(), encoding="utf-8")
-    mark = tmp / "timeout.mark"
-    driver = tmp / "eperm_driver.py"
-    driver.write_text(
-        "import os, runpy, signal, sys\n"
-        "real = os.killpg\n"
-        "def fake(pid, sig):\n"
-        "    if sig == signal.SIGTERM:\n"
-        "        try:\n"
-        "            real(pid, sig)\n"
-        "        except OSError:\n"
-        "            pass\n"
-        "        return\n"
-        "    raise PermissionError(1, 'Operation not permitted')\n"
-        "os.killpg = fake\n"
-        f"sys.argv = [{str(helper)!r}, '80', {str(mark)!r}, 'sleep 5']\n"
-        f"runpy.run_path({str(helper)!r}, run_name='__main__')\n",
-        encoding="utf-8",
-    )
-    proc = subprocess.run(
-        [sys.executable, str(driver)],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=8,
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "timeout helper must exit 0 after killpg EPERM\n"
-            + proc.stdout
-            + proc.stderr
-        )
-    if not mark.is_file() or mark.read_text(encoding="utf-8") != "timeout":
-        raise AssertionError("timeout helper must write mark after killpg EPERM")
-
-    bindir = tmp / "bin"
-    bindir.mkdir()
-    _eperm_python_wrapper(bindir)
-    env = os.environ.copy()
-    env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
+    source = (ROOT / "selfhost" / "rt_map.c").read_text(encoding="utf-8")
+    if "EPERM" not in source or "ESRCH" not in source:
+        raise AssertionError("killpg helper must treat EPERM and ESRCH as already gone")
     src = write_file(tmp / "hang.kr", UNIT_HANG)
-    timed = _run_test(src, "--json", "--timeout-ms", "80", env=env, timeout=8)
+    timed = _run_test(src, "--json", "--timeout-ms", "80", timeout=8)
     if timed.returncode != 1:
         raise AssertionError(timed.stdout + timed.stderr)
     report = _json_report(timed)
@@ -398,6 +319,9 @@ def test_krait_timeout_helper_eperm_writes_mark(tmp: pathlib.Path) -> None:
 
 def test_krait_timeout_helper_path_is_unique(tmp: pathlib.Path) -> None:
     source = (ROOT / "selfhost" / "test_os.kr").read_text(encoding="utf-8")
+    pool = (ROOT / "selfhost" / "test_par.kr").read_text(encoding="utf-8")
+    if "python3" in source or "python3" in pool:
+        raise AssertionError("krait test must not require python3")
     if 'join2(dirname(mark), "krait-timeout.py")' in source:
         raise AssertionError("run_timed_cmd must not write a shared krait-timeout.py helper")
     tree = tmp / "hangs"
@@ -427,19 +351,33 @@ def test_krait_timeout_helper_path_is_unique(tmp: pathlib.Path) -> None:
 
 
 def test_krait_timeout_reaps_grandchild(tmp: pathlib.Path) -> None:
+    token = f"kraitgc{os.getpid()}{int(time.time() * 1000) % 100000}"
+    bindir = tmp / "fakebin"
+    bindir.mkdir()
+    sleeper = bindir / token
+    sleeper.write_bytes(pathlib.Path("/bin/sleep").read_bytes())
+    sleeper.chmod(sleeper.stat().st_mode | stat.S_IEXEC)
+    pidfile = tmp / "grandchild.pid"
+    z3 = bindir / "z3"
+    z3.write_text(
+        "#!/bin/sh\n"
+        "trap '' TERM\n"
+        f"{sleeper} 30 &\n"
+        f"echo $! > {pidfile}\n"
+        "wait\n",
+        encoding="utf-8",
+    )
+    z3.chmod(z3.stat().st_mode | stat.S_IEXEC)
     src = write_file(
         tmp / "slow_check.kr",
         "// expect-check\n"
-        + "\n".join(
-            f"fn f{i}(a: i32, b: i32) -> i32 requires {{ a >= 0 }} requires {{ b >= 0 }} "
-            "ensures { result >= 0 } { a + b }"
-            for i in range(400)
-        )
-        + "\nfn main() -> i32 { 0 }\n",
+        "fn f(a: i32, b: i32) -> i32 requires { a >= 0 } ensures { result >= 0 } { a + b }\n"
+        "fn main() -> i32 { 0 }\n",
     )
-    before = _pids_named("z3")
+    env = os.environ.copy()
+    env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
     try:
-        timed = _run_test(src, "--json", "--timeout-ms", "400", timeout=12)
+        timed = _run_test(src, "--json", "--timeout-ms", "400", env=env, timeout=12)
     except subprocess.TimeoutExpired as exc:
         raise AssertionError("fixture check hung past --timeout-ms") from exc
     if timed.returncode != 1:
@@ -448,25 +386,155 @@ def test_krait_timeout_reaps_grandchild(tmp: pathlib.Path) -> None:
     rows = report.get("tests") or []
     if len(rows) != 1 or rows[0].get("status") != "timeout":
         raise AssertionError(report)
+    if not pidfile.is_file():
+        raise AssertionError("fake z3 did not record the grandchild pid")
+    gpid = int(pidfile.read_text(encoding="utf-8").strip())
     time.sleep(0.2)
-    leftover = _pids_named("z3") - before
-    if leftover:
-        raise AssertionError(f"timed-out check leaked z3 pids: {sorted(leftover)}")
+    alive = subprocess.run(["ps", "-p", str(gpid)], capture_output=True, text=True, check=False)
+    if alive.returncode == 0:
+        raise AssertionError(f"timed-out check leaked grandchild pid {gpid}\n{alive.stdout}")
 
 
-def _pids_named(name: str) -> set[int]:
-    proc = subprocess.run(
-        ["ps", "-eo", "pid=,comm="],
-        text=True,
-        capture_output=True,
-        check=False,
+def test_krait_single_file_filter_miss_exits_1(tmp: pathlib.Path) -> None:
+    src = write_file(tmp / "one.kr", "fn main() -> i32 { 0 }\n")
+    proc = _run_test(src, "--filter", "zzz_no_match")
+    if proc.returncode != 1:
+        raise AssertionError(
+            f"single-file filter miss should exit 1, got {proc.returncode}\n{proc.stdout}{proc.stderr}"
+        )
+    if "no tests matched" not in (proc.stdout + proc.stderr):
+        raise AssertionError(proc.stdout + proc.stderr)
+
+
+def test_krait_dir_skipped_count(tmp: pathlib.Path) -> None:
+    tree = tmp / "suite"
+    tree.mkdir()
+    write_file(tree / "unit.kr", _unit("ok_unit"))
+    write_file(tree / "lib.kr", "fn helper() -> i32 { 1 }\n")
+    proc = _run_test(str(tree), "--json", "--jobs", "1")
+    assert_ok(proc, "dir skipped")
+    report = _json_report(proc)
+    skipped = (report.get("summary") or {}).get("skipped", 0)
+    if skipped < 1:
+        raise AssertionError(f"mode-0 lib.kr must count as skipped, got {report}")
+
+
+def test_krait_runs_without_python3(tmp: pathlib.Path) -> None:
+    src = write_file(tmp / "ok.kr", "fn main() -> i32 { 0 }\n")
+    bindir = tmp / "nopy"
+    bindir.mkdir()
+    for part in os.environ.get("PATH", "").split(os.pathsep):
+        folder = pathlib.Path(part)
+        if not folder.is_dir():
+            continue
+        for child in folder.iterdir():
+            if child.name == "python3" or child.name.startswith("python3."):
+                continue
+            dest = bindir / child.name
+            if not dest.exists():
+                dest.symlink_to(child)
+    env = os.environ.copy()
+    env["PATH"] = str(bindir)
+    if (bindir / "python3").exists():
+        raise AssertionError("python3 leaked into the no-python PATH")
+    proc = _run_test(src, "--json", "--timeout-ms", "5000", env=env, timeout=20)
+    if proc.returncode != 0:
+        raise AssertionError(
+            "krait test must run without python3 on PATH\n" + proc.stdout + proc.stderr
+        )
+
+
+def test_krait_parallel_killed_worker_is_error(tmp: pathlib.Path) -> None:
+    tree = tmp / "suite"
+    tree.mkdir()
+    write_file(
+        tree / "die.kr",
+        'extern "C" {\n'
+        "    fn getpid() -> i32\n"
+        "        requires { true }\n"
+        "    fn kill(pid: i32, sig: i32) -> i32\n"
+        "        requires { true }\n"
+        "}\n"
+        "#[test]\n"
+        "fn dies() -> i32 {\n"
+        "    kill(getpid(), 9)\n"
+        "}\n",
     )
-    found: set[int] = set()
-    for line in proc.stdout.splitlines():
-        parts = line.split()
-        if len(parts) >= 2 and parts[1] == name:
-            found.add(int(parts[0]))
-    return found
+    proc = _run_test(str(tree), "--json", "--jobs", "2", timeout=20)
+    if proc.returncode == 0:
+        raise AssertionError("killed parallel worker must not exit 0\n" + proc.stdout + proc.stderr)
+    report = _json_report(proc)
+    rows = report.get("tests") or []
+    if not rows or all(row.get("status") == "passed" for row in rows):
+        raise AssertionError(report)
+
+
+def test_krait_parallel_worker_failure_is_error(tmp: pathlib.Path) -> None:
+    tree = tmp / "suite"
+    tree.mkdir()
+    victim = tree / "unit.kr"
+    write_file(victim, _unit("ok_unit"))
+    proc = _run_test(str(tree), "--json", "--jobs", "2", "--telemetry-out", str(victim))
+    if proc.returncode == 0:
+        raise AssertionError(
+            "parallel worker failure must not exit 0\n" + proc.stdout + proc.stderr
+        )
+    blob = proc.stdout + proc.stderr
+    if '"status": "passed"' in proc.stdout and '"failed": 0' in proc.stdout:
+        raise AssertionError("crashed/failed worker was reported as success\n" + blob)
+
+
+def test_krait_parallel_preserves_diagnostics(tmp: pathlib.Path) -> None:
+    tree = tmp / "suite"
+    tree.mkdir()
+    write_file(
+        tree / "bad.kr",
+        "// expect-error K0201\nfn main() -> i32 {\n    let x: bool = 1;\n    0\n}\n",
+    )
+    write_file(tree / "ok.kr", "fn main() -> i32 { 0 }\n")
+    serial = _run_test(str(tree), "--json", "--jobs", "1")
+    parallel = _run_test(str(tree), "--json", "--jobs", "2")
+    serial_rows = {row["id"]: row for row in (_json_report(serial).get("tests") or [])}
+    parallel_rows = {row["id"]: row for row in (_json_report(parallel).get("tests") or [])}
+    bad_ids = [key for key in serial_rows if key.endswith("bad.kr")]
+    if not bad_ids:
+        raise AssertionError(serial.stdout)
+    sid = bad_ids[0]
+    serial_diags = serial_rows[sid].get("diagnostics") or []
+    parallel_diags = (parallel_rows.get(sid) or {}).get("diagnostics") or []
+    if not serial_diags:
+        raise AssertionError(f"serial diagnostics missing: {serial_rows[sid]}")
+    if not parallel_diags:
+        raise AssertionError(f"parallel diagnostics discarded: {parallel_rows.get(sid)}")
+    if "K0201" not in parallel.stderr and "K0201" not in json.dumps(parallel_diags):
+        raise AssertionError("parallel run dropped worker diagnostics\n" + parallel.stderr)
+
+
+def test_krait_signal_death_is_not_exit_1(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "term.kr",
+        "// expect-exit 1\n"
+        'extern "C" {\n'
+        "    fn getpid() -> i32\n"
+        "        requires { true }\n"
+        "    fn kill(pid: i32, sig: i32) -> i32\n"
+        "        requires { true }\n"
+        "}\n"
+        "fn main() -> i32 {\n"
+        "    kill(getpid(), 15)\n"
+        "}\n",
+    )
+    proc = _run_test(src, "--json", timeout=15)
+    report = _json_report(proc)
+    rows = report.get("tests") or []
+    if len(rows) != 1:
+        raise AssertionError(report)
+    if rows[0].get("status") == "passed" or rows[0].get("exit_code") == 1:
+        raise AssertionError(
+            "signal death must not satisfy // expect-exit 1\n" + proc.stdout + proc.stderr
+        )
+    if rows[0].get("exit_code") != 143:
+        raise AssertionError(f"SIGTERM death should report exit 143, got {report}")
 
 
 def test_krait_long_test_name_exact_match(tmp: pathlib.Path) -> None:

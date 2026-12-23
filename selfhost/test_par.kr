@@ -10,45 +10,150 @@ use util::emit_byte;
 use util::emit_str;
 use util::emit_usize;
 
-fn py_line(b: &mut Buf, s: str) {
+fn sh_line(b: &mut Buf, s: str) {
     emit_str(b, s);
     buf_push(b, 10);
 }
 
+fn sh_dq(b: &mut Buf, inner: str) {
+    buf_push(b, 34);
+    emit_str(b, inner);
+    buf_push(b, 34);
+}
+
+fn sh_nl(b: &mut Buf) {
+    buf_push(b, 10);
+}
+
+// POSIX worker pool: background `krait test` children and poll `.done`.
+fn pool_head(b: &mut Buf) {
+    sh_line(b, "#!/bin/sh");
+    sh_line(b, "jobs=$1; fail_fast=$2; units=$3; out=$4; krait=$5; shift 5");
+    sh_line(b, "i=0; stop=0");
+    sh_line(b, "running_count() {");
+    sh_line(b, "  n=0; j=0");
+    sh_line(b, "  while [ $j -lt $i ]; do");
+    emit_str(b, "    if [ -f ");
+    sh_dq(b, "$out/w-$j.pid");
+    emit_str(b, " ] && [ ! -f ");
+    sh_dq(b, "$out/w-$j.done");
+    sh_line(b, " ]; then");
+    emit_str(b, "      pid=$(cat ");
+    sh_dq(b, "$out/w-$j.pid");
+    sh_line(b, ")");
+    emit_str(b, "      if kill -0 ");
+    sh_dq(b, "$pid");
+    sh_line(b, " 2>/dev/null; then n=$((n+1)); else");
+    emit_str(b, "        wait ");
+    sh_dq(b, "$pid");
+    sh_line(b, " 2>/dev/null; rc=$?");
+    emit_str(b, "        echo $rc > ");
+    sh_dq(b, "$out/w-$j.done");
+    sh_nl(b);
+    sh_line(b, "      fi");
+    sh_line(b, "    fi");
+    sh_line(b, "    j=$((j+1))");
+    sh_line(b, "  done");
+    sh_line(b, "  echo $n");
+    sh_line(b, "}");
+    sh_line(b, "note_fail() {");
+    emit_str(b, "  if [ ");
+    sh_dq(b, "$fail_fast");
+    sh_line(b, " -eq 1 ]; then stop=1; fi");
+    sh_line(b, "}");
+}
+
+fn pool_loop(b: &mut Buf) {
+    emit_str(b, "while IFS= read -r unit || [ -n ");
+    sh_dq(b, "$unit");
+    sh_line(b, " ]; do");
+    emit_str(b, "  [ -z ");
+    sh_dq(b, "$unit");
+    sh_line(b, " ] && continue");
+    emit_str(b, "  while [ ");
+    sh_dq(b, "$(running_count)");
+    emit_str(b, " -ge ");
+    sh_dq(b, "$jobs");
+    sh_line(b, " ]; do sleep 0.02; done");
+    sh_line(b, "  j=0");
+    sh_line(b, "  while [ $j -lt $i ]; do");
+    emit_str(b, "    if [ -f ");
+    sh_dq(b, "$out/w-$j.done");
+    sh_line(b, " ]; then");
+    emit_str(b, "      rc=$(cat ");
+    sh_dq(b, "$out/w-$j.done");
+    sh_line(b, ")");
+    emit_str(b, "      if [ ");
+    sh_dq(b, "$rc");
+    sh_line(b, " -ne 0 ]; then note_fail; fi");
+    sh_line(b, "    fi");
+    sh_line(b, "    j=$((j+1))");
+    sh_line(b, "  done");
+    emit_str(b, "  if [ ");
+    sh_dq(b, "$stop");
+    sh_line(b, " -eq 1 ]; then");
+    emit_str(b, "    echo skip > ");
+    sh_dq(b, "$out/w-$i.skip");
+    sh_nl(b);
+    sh_line(b, "  else");
+    sh_line(b, "    (");
+    emit_str(b, "      KRAIT_JOBS=1 ");
+    sh_dq(b, "$krait");
+    emit_str(b, " test ");
+    sh_dq(b, "$unit");
+    emit_str(b, " --jobs 1 --json ");
+    sh_dq(b, "$@");
+    emit_str(b, " > ");
+    sh_dq(b, "$out/w-$i.json");
+    emit_str(b, " 2> ");
+    sh_dq(b, "$out/w-$i.err");
+    sh_nl(b);
+    sh_line(b, "      rc=$?");
+    emit_str(b, "      echo $rc > ");
+    sh_dq(b, "$out/w-$i.done");
+    sh_nl(b);
+    sh_line(b, "      exit $rc");
+    sh_line(b, "    ) &");
+    emit_str(b, "    echo $! > ");
+    sh_dq(b, "$out/w-$i.pid");
+    sh_nl(b);
+    sh_line(b, "  fi");
+    sh_line(b, "  i=$((i+1))");
+    emit_str(b, "done < ");
+    sh_dq(b, "$units");
+    sh_nl(b);
+}
+
+fn pool_tail(b: &mut Buf) {
+    sh_line(b, "wait");
+    sh_line(b, "j=0");
+    sh_line(b, "while [ $j -lt $i ]; do");
+    emit_str(b, "  if [ -f ");
+    sh_dq(b, "$out/w-$j.pid");
+    emit_str(b, " ] && [ ! -f ");
+    sh_dq(b, "$out/w-$j.done");
+    sh_line(b, " ]; then");
+    emit_str(b, "    wait ");
+    buf_push(b, 34);
+    emit_str(b, "$(cat ");
+    buf_push(b, 34);
+    emit_str(b, "$out/w-$j.pid");
+    buf_push(b, 34);
+    emit_str(b, ")");
+    buf_push(b, 34);
+    emit_str(b, " 2>/dev/null; echo $? > ");
+    sh_dq(b, "$out/w-$j.done");
+    sh_nl(b);
+    sh_line(b, "  fi");
+    sh_line(b, "  j=$((j+1))");
+    sh_line(b, "done");
+}
+
 fn pool_helper() -> str {
     let mut b: Buf = buf_new();
-    py_line(&mut b, "import json,os,subprocess,sys,time");
-    py_line(&mut b, "jobs=int(sys.argv[1]); fail_fast=int(sys.argv[2]); units_path=sys.argv[3]");
-    py_line(&mut b, "out_dir=sys.argv[4]; krait=sys.argv[5]; extra=sys.argv[6:]");
-    py_line(&mut b, "units=[ln for ln in open(units_path).read().splitlines() if ln]");
-    py_line(&mut b, "n=len(units); nxt=0; running={}; stop=False");
-    py_line(&mut b, "def launch(i):");
-    py_line(&mut b, " env=os.environ.copy(); env['KRAIT_JOBS']='1'");
-    py_line(&mut b, " outp=os.path.join(out_dir,'w-%d.json'%i); errp=os.path.join(out_dir,'w-%d.err'%i)");
-    py_line(&mut b, " cmd=[krait,'test',units[i],'--jobs','1','--json']+extra");
-    py_line(&mut b, " so=open(outp,'w'); se=open(errp,'w')");
-    py_line(&mut b, " running[i]=(subprocess.Popen(cmd,env=env,stdout=so,stderr=se),so,se)");
-    py_line(&mut b, "while nxt<n or running:");
-    py_line(&mut b, " while (not stop) and nxt<n and len(running)<jobs:");
-    py_line(&mut b, "  launch(nxt); nxt+=1");
-    py_line(&mut b, " if not running: break");
-    py_line(&mut b, " finished=[]");
-    py_line(&mut b, " for i,(proc,so,se) in list(running.items()):");
-    py_line(&mut b, "  rc=proc.poll()");
-    py_line(&mut b, "  if rc is None: continue");
-    py_line(&mut b, "  so.close(); se.close(); finished.append(i)");
-    py_line(&mut b, "  bad= rc not in (0,)");
-    py_line(&mut b, "  try:");
-    py_line(&mut b, "   rows=(json.load(open(os.path.join(out_dir,'w-%d.json'%i))).get('tests') or [])");
-    py_line(&mut b, "   if any(r.get('status')!='passed' for r in rows): bad=True");
-    py_line(&mut b, "  except Exception:");
-    py_line(&mut b, "   bad=True");
-    py_line(&mut b, "  if fail_fast and bad: stop=True");
-    py_line(&mut b, "  open(os.path.join(out_dir,'w-%d.done'%i),'w').write(str(rc))");
-    py_line(&mut b, " for i in finished: del running[i]");
-    py_line(&mut b, " if not finished: time.sleep(0.01)");
-    py_line(&mut b, "for i in range(nxt,n):");
-    py_line(&mut b, " open(os.path.join(out_dir,'w-%d.skip'%i),'w').write('skip')");
+    pool_head(&mut b);
+    pool_loop(&mut b);
+    pool_tail(&mut b);
     buf_str(&b)
 }
 
@@ -152,6 +257,24 @@ fn worker_skip(dir: str, i: usize) -> str {
     buf_str(&b)
 }
 
+fn worker_done(dir: str, i: usize) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, dir);
+    emit_str(&mut b, "/w-");
+    emit_usize(&mut b, i);
+    emit_str(&mut b, ".done");
+    buf_str(&b)
+}
+
+fn worker_err(dir: str, i: usize) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, dir);
+    emit_str(&mut b, "/w-");
+    emit_usize(&mut b, i);
+    emit_str(&mut b, ".err");
+    buf_str(&b)
+}
+
 fn quoted_key(name: str) -> str {
     let mut b: Buf = buf_new();
     buf_push(&mut b, 34);
@@ -216,12 +339,15 @@ fn take_array(s: str, start: usize) -> str {
 }
 
 fn run_pool(scratch: str, units: str, jobs: i32, fail_fast: i32, extra: str) -> i32 {
-    let helper: str = test_os::join2(scratch, "krait-pool.py");
+    let helper: str = test_os::join2(scratch, "krait-pool.sh");
     if write_file(helper, pool_helper()) != 0 { return 1; }
     let listp: str = test_os::join2(scratch, "units.txt");
-    if write_file(listp, units) != 0 { return 1; }
+    if write_file(listp, units) != 0 {
+        let drop_bad: i32 = test_os::rm_rf(helper);
+        return 1;
+    }
     let mut cmd: Buf = buf_new();
-    emit_str(&mut cmd, "python3 ");
+    emit_str(&mut cmd, "/bin/sh ");
     emit_str(&mut cmd, test_os::sh_quote(helper));
     emit_byte(&mut cmd, 32);
     emit_usize(&mut cmd, jobs as usize);
