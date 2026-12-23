@@ -348,6 +348,137 @@ def test_object_cache_reuses_unchanged_functions(tmp: pathlib.Path) -> None:
         raise AssertionError(f"one function edit kept {kept}")
 
 
+def _unit_temp(out: pathlib.Path, index: int, ext: str) -> pathlib.Path:
+    return pathlib.Path(f"{out}.c.u{index}{ext}")
+
+
+def _plant_stale_unit_temps(out: pathlib.Path, units: int, sentinel: bytes) -> None:
+    """Leave .o/.ok temps a crashed compile could keep beside the C output."""
+    for i in range(units):
+        _unit_temp(out, i, ".o").write_bytes(sentinel)
+        _unit_temp(out, i, ".ok").write_text("stale\n", encoding="utf-8")
+
+
+def _failing_clang_dir(tmp: pathlib.Path) -> pathlib.Path:
+    """Install a clang that writes a partial .o and exits 1 without a .ok stamp."""
+    bindir = tmp / "failing-clang"
+    bindir.mkdir()
+    script = bindir / "clang"
+    script.write_text(
+        "#!/bin/sh\n"
+        "out=\n"
+        "prev=\n"
+        "for arg in \"$@\"; do\n"
+        "  if [ \"$prev\" = \"-o\" ]; then out=$arg; fi\n"
+        "  prev=$arg\n"
+        "done\n"
+        "if [ -n \"$out\" ]; then printf PARTIAL-OBJECT > \"$out\"; fi\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    return bindir
+
+
+def test_failed_compile_does_not_promote_stale_objects(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "stale.kr",
+        "fn add(a: i32, b: i32) -> i32 { a + b }\n"
+        "fn main() -> i32 {\n"
+        "    if add(1, 2) == 3 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    probe_cache = tmp / "probe-cache"
+    probe_out = tmp / "probe-bin"
+    probed = run_krait(
+        "build",
+        src,
+        "--unproved",
+        "--debug",
+        LINK_FLAG,
+        *TARGET_ARGS,
+        "--cache-dir",
+        str(probe_cache),
+        "-o",
+        str(probe_out),
+    )
+    assert_ok(probed, "probe object count")
+    units = len(list((probe_cache / "obj").glob("*.o")))
+    if units < 2:
+        raise AssertionError(f"expected per-function objects, got {units}")
+
+    cache = tmp / "stale-cache"
+    out = tmp / "stale-bin"
+    sentinel = b"STALE-OBJECT-POISON"
+    _plant_stale_unit_temps(out, units, sentinel)
+    env = os.environ.copy()
+    env["PATH"] = f"{_failing_clang_dir(tmp)}:{env.get('PATH', '')}"
+    built = subprocess.run(
+        [
+            KRAIT,
+            "build",
+            src,
+            "--unproved",
+            "--debug",
+            LINK_FLAG,
+            *TARGET_ARGS,
+            "--cache-dir",
+            str(cache),
+            "-o",
+            str(out),
+        ],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if built.returncode == 0:
+        raise AssertionError("failing clang should fail the object compile")
+    leftovers = [
+        path
+        for i in range(units)
+        for path in (_unit_temp(out, i, ".o"), _unit_temp(out, i, ".ok"))
+        if path.exists()
+    ]
+    if leftovers:
+        raise AssertionError(f"failed compile left temp objects: {leftovers}")
+    obj_dir = cache / "obj"
+    cached = list(obj_dir.glob("*.o")) if obj_dir.is_dir() else []
+    poisoned = [
+        path.name
+        for path in cached
+        if path.read_bytes() in (sentinel, b"PARTIAL-OBJECT")
+    ]
+    if poisoned:
+        raise AssertionError(f"stale objects were promoted into cache: {poisoned}")
+
+
+def test_compile_script_quotes_target_flag(tmp: pathlib.Path) -> None:
+    src = write_file(tmp / "quote.kr", "fn main() -> i32 { 0 }\n")
+    marker = tmp / "target-injected"
+    out = tmp / "quote-bin"
+    # Unquoted interpolation lets /bin/sh expand the command substitution.
+    evil = f"x$(touch {marker})"
+    built = run_krait(
+        "build",
+        src,
+        "--unproved",
+        "--debug",
+        LINK_FLAG,
+        "--target",
+        evil,
+        "--cache-dir",
+        str(tmp / "quote-cache"),
+        "-o",
+        str(out),
+    )
+    if marker.exists():
+        raise AssertionError("unquoted --target executed a shell command")
+    if built.returncode == 0:
+        raise AssertionError("quoted invalid --target should still fail clang")
+
+
 def test_edit_latency_benchmark_reports_measurement(tmp: pathlib.Path) -> None:
     _ = tmp
     env = os.environ.copy()
@@ -405,6 +536,8 @@ def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
         raise AssertionError("CI bootstrap should be able to skip release packaging")
     if "KRAIT_JOBS" not in readme:
         raise AssertionError("README should name KRAIT_JOBS for parallel object compiles")
+    if "--telemetry" not in readme:
+        raise AssertionError("README should name --telemetry for compiler phase timings")
     if (ROOT / "VERSION").exists():
         raise AssertionError("compiler version should come from the git tag, not a VERSION file")
 

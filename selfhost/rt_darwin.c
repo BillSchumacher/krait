@@ -56,15 +56,21 @@ int krait_sys_open(unsigned long path, unsigned long linux_flags, unsigned long 
     } else {
         flags |= O_RDONLY;
     }
-    /* Linux O_CREAT = 0x40, O_TRUNC = 0x200, O_APPEND = 0x400 */
+    /* Linux O_CREAT = 0x40, O_EXCL = 0x80, O_TRUNC = 0x200, O_APPEND = 0x400, O_NOFOLLOW = 0x20000 */
     if (linux_flags & 0x40UL) {
         flags |= O_CREAT;
+    }
+    if (linux_flags & 0x80UL) {
+        flags |= O_EXCL;
     }
     if (linux_flags & 0x200UL) {
         flags |= O_TRUNC;
     }
     if (linux_flags & 0x400UL) {
         flags |= O_APPEND;
+    }
+    if (linux_flags & 0x20000UL) {
+        flags |= O_NOFOLLOW;
     }
     return open((const char *)(uintptr_t)path, flags, (mode_t)mode);
 }
