@@ -202,7 +202,14 @@ def test_telemetry_out_path_spellings(tmp: pathlib.Path) -> None:
             raise AssertionError(f"{label} overwrote the -o binary")
 
 
-def _clock_paths_during_check(src: str) -> set[str]:
+def test_telemetry_clock_ignores_tmp_symlink(tmp: pathlib.Path) -> None:
+    src = _telemetry_src(tmp)
+    victim = tmp / "victim.txt"
+    victim.write_text("keep-me\n", encoding="utf-8")
+    planted = pathlib.Path("/tmp") / f"krait-clock-planted-{tmp.name}"
+    if planted.exists() or planted.is_symlink():
+        planted.unlink()
+    planted.symlink_to(victim)
     before = set(pathlib.Path("/tmp").glob("krait-clock-*"))
     proc = subprocess.Popen(
         [KRAIT, "check", src, "--telemetry"],
@@ -213,51 +220,27 @@ def _clock_paths_during_check(src: str) -> set[str]:
     )
     seen: set[str] = set()
     while proc.poll() is None:
-        seen.update(str(path) for path in pathlib.Path("/tmp").glob("krait-clock-*") if path not in before)
+        seen.update(
+            str(path) for path in pathlib.Path("/tmp").glob("krait-clock-*")
+            if path not in before
+        )
     stdout, stderr = proc.communicate()
-    if proc.returncode != 0:
-        raise AssertionError(f"telemetry check failed\n{stdout}\n{stderr}")
-    return seen
-
-
-def test_telemetry_clock_ignores_tmp_symlink(tmp: pathlib.Path) -> None:
-    src = _telemetry_src(tmp)
-    victim = tmp / "victim.txt"
-    victim.write_text("keep-me\n", encoding="utf-8")
-    before = set(pathlib.Path("/tmp").glob("krait-clock-*"))
-    proc = subprocess.Popen(
-        [KRAIT, "check", src, "--telemetry"],
-        cwd=ROOT,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    replaced = 0
-    while proc.poll() is None:
-        for path in pathlib.Path("/tmp").glob("krait-clock-*"):
-            if path in before or path.is_symlink():
-                continue
-            try:
-                path.unlink()
-                path.symlink_to(victim)
-                replaced += 1
-            except OSError:
-                continue
-    stdout, stderr = proc.communicate()
-    if proc.returncode != 0:
-        raise AssertionError(f"telemetry with clock symlink race failed\n{stdout}\n{stderr}")
-    if victim.read_text(encoding="utf-8") != "keep-me\n":
-        raise AssertionError("telemetry overwrote a symlink target in /tmp")
-    leftover = [
-        path for path in pathlib.Path("/tmp").glob("krait-clock-*")
-        if path not in before and path.is_symlink()
-    ]
-    for path in leftover:
-        path.unlink()
-    if replaced == 0:
-        seen = _clock_paths_during_check(src)
-        if not seen:
-            raise AssertionError("telemetry clock sample left no scratch path to race")
+    try:
+        if proc.returncode != 0:
+            raise AssertionError(f"telemetry clock check failed\n{stdout}\n{stderr}")
+        if "phase=collect" not in stderr or "total_ms=" not in stderr:
+            raise AssertionError(f"telemetry clock check missing timings\n{stderr}")
+        if victim.read_text(encoding="utf-8") != "keep-me\n":
+            raise AssertionError("telemetry overwrote a symlink target in /tmp")
+        if seen:
+            raise AssertionError(f"telemetry created clock scratch files: {sorted(seen)}")
+    finally:
+        if planted.is_symlink() or planted.exists():
+            planted.unlink()
+    source = (ROOT / "selfhost" / "telemetry.kr").read_text(encoding="utf-8")
+    for banned in ("131072", "131265", "131585", "krait-clock", "sys_open"):
+        if banned in source:
+            raise AssertionError(f"telemetry clock still depends on {banned}")
 
 
 def _env_without_python3(tmp: pathlib.Path) -> dict[str, str]:

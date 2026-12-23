@@ -2,17 +2,15 @@
 // --telemetry prints one stderr line per phase. Clock samples run only then.
 // --telemetry-out PATH writes the same report and turns telemetry on.
 mod cx;
-mod smt_cache;
 mod tel_path;
 mod util;
 use cx::Cc;
 use util::emit_str;
 use util::emit_usize;
 
-fn cpath(path: str) -> usize {
-    let p: usize = as_addr(path);
-    if p == 0 { return 0; }
-    p + 8
+extern "C" {
+    fn krait_clock_ns() -> usize
+        requires { true }
 }
 
 fn eprint_line(s: str) {
@@ -22,156 +20,8 @@ fn eprint_line(s: str) {
     eprint_str(buf_str(&b));
 }
 
-fn emit_hex(out: &mut Buf, b: u8) {
-    let hi: u8 = b / 16;
-    let lo: u8 = b % 16;
-    if hi < 10 { buf_push(out, 48 + hi); }
-    else { buf_push(out, 87 + hi); }
-    if lo < 10 { buf_push(out, 48 + lo); }
-    else { buf_push(out, 87 + lo); }
-}
-
-fn random_hex() -> str {
-    let fd: i32 = sys_open(cpath("/dev/urandom"), 0, 0);
-    if fd < 0 { return ""; }
-    let mem: usize = sys_mmap(16);
-    if mem == 0 {
-        sys_close(fd as usize);
-        return "";
-    }
-    let n: i32 = sys_read(fd as usize, mem, 8);
-    sys_close(fd as usize);
-    if n < 8 { return ""; }
-    let mut out: Buf = buf_new();
-    let mut i: usize = 0;
-    while i < 8 {
-        emit_hex(&mut out, mem_load_u8(mem + i));
-        i = i + 1;
-    }
-    buf_str(&out)
-}
-
-fn scratch() -> str {
-    let hex: str = random_hex();
-    if str_len(hex) == 0 { return ""; }
-    let mut path: Buf = buf_new();
-    emit_str(&mut path, "/tmp/krait-clock-");
-    emit_str(&mut path, hex);
-    buf_str(&path)
-}
-
-fn drop_clock(path: str) {
-    let mut args: Buf = buf_new();
-    smt_cache::push_arg(&mut args, "-f");
-    smt_cache::push_arg(&mut args, path);
-    let _st: i32 = exec("rm", &args);
-}
-
-fn read_fd(fd: i32) -> str {
-    let mut out: Buf = buf_new();
-    let mem: usize = sys_mmap(256);
-    if mem == 0 { return ""; }
-    let mut n: i32 = sys_read(fd as usize, mem, 256);
-    while n > 0 {
-        let mut i: usize = 0;
-        while i < (n as usize) {
-            buf_push(&mut out, mem_load_u8(mem + i));
-            i = i + 1;
-        }
-        n = sys_read(fd as usize, mem, 256);
-    }
-    buf_str(&out)
-}
-
-fn write_clock(fd: i32, cmd: str) -> i32 {
-    let mut full: Buf = buf_new();
-    emit_str(&mut full, cmd);
-    emit_str(&mut full, " >&");
-    emit_usize(&mut full, fd as usize);
-    let mut args: Buf = buf_new();
-    smt_cache::push_arg(&mut args, "-c");
-    smt_cache::push_arg(&mut args, buf_str(&full));
-    exec("/bin/sh", &args)
-}
-
-fn digits_only(text: str) -> i32 {
-    let n: usize = str_len(text);
-    if n < 16 { return 0; }
-    let mut i: usize = 0;
-    let mut seen: i32 = 0;
-    while i < n {
-        let ch: u8 = str_byte(text, i);
-        if ch >= 48 && ch <= 57 { seen = 1; }
-        else if ch != 10 && ch != 13 { return 0; }
-        i = i + 1;
-    }
-    seen
-}
-
-fn parse_ns(text: str) -> usize {
-    let mut n: usize = 0;
-    let mut i: usize = 0;
-    while i < str_len(text) {
-        let ch: u8 = str_byte(text, i);
-        if ch >= 48 && ch <= 57 { n = n * 10 + ((ch - 48) as usize); }
-        i = i + 1;
-    }
-    n
-}
-
-fn python_clock() -> str {
-    let mut cmd: Buf = buf_new();
-    emit_str(&mut cmd, "python3 -c ");
-    buf_push(&mut cmd, 34);
-    emit_str(&mut cmd, "import time; print(time.monotonic_ns())");
-    buf_push(&mut cmd, 34);
-    buf_str(&cmd)
-}
-
-fn sample_clock(path: str) -> str {
-    let fd: i32 = sys_open(cpath(path), 131265, 384);
-    if fd < 0 { return ""; }
-    let _dated: i32 = write_clock(fd, "date +%s%N");
-    sys_close(fd as usize);
-    let rfd: i32 = sys_open(cpath(path), 131072, 0);
-    if rfd < 0 {
-        drop_clock(path);
-        return "";
-    }
-    let text: str = read_fd(rfd);
-    sys_close(rfd as usize);
-    if digits_only(text) == 1 {
-        drop_clock(path);
-        return text;
-    }
-    let wfd: i32 = sys_open(cpath(path), 131585, 384);
-    if wfd < 0 {
-        drop_clock(path);
-        return "";
-    }
-    let _py: i32 = write_clock(wfd, python_clock());
-    sys_close(wfd as usize);
-    let pfd: i32 = sys_open(cpath(path), 131072, 0);
-    if pfd < 0 {
-        drop_clock(path);
-        return "";
-    }
-    let again: str = read_fd(pfd);
-    sys_close(pfd as usize);
-    drop_clock(path);
-    again
-}
-
 fn now_ns() -> usize {
-    let mut tries: i32 = 0;
-    while tries < 8 {
-        let path: str = scratch();
-        if str_len(path) == 0 { return 0; }
-        let text: str = sample_clock(path);
-        if str_len(text) > 0 { return parse_ns(text); }
-        tries = tries + 1;
-    }
-    0
+    krait_clock_ns()
 }
 
 fn note(c: &mut Cc, line: str) {

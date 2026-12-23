@@ -10,7 +10,18 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
+
+/* telemetry.kr declares this extern inside module telemetry, so the
+ * compiler emits the call as telemetry__krait_clock_ns. */
+unsigned long telemetry__krait_clock_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0;
+    }
+    return (unsigned long)ts.tv_sec * 1000000000ul + (unsigned long)ts.tv_nsec;
+}
 
 static unsigned long krait_map_addr;
 static unsigned long krait_map_n;
