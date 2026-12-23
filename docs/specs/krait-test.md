@@ -12,8 +12,8 @@ This spec upgrades `krait test` so that:
 
 1. `#[test]` marks unit tests inside `.kr` files.
 2. `krait test [path]` walks directories and `krait.toml` packages.
-3. `--filter`, isolated temp build dirs, and parallel runs are first-class.
-4. Human summaries and `--json` reports serve coding agents and CI.
+3. `--filter`, isolated temp build dirs, parallel runs, and `--fail-fast` are first-class.
+4. Each case gets individual pass/fail plus monotonic wall-clock timing; human summaries and `--json` serve coding agents and CI.
 5. Comment directives declare compile-fail and proof-fail fixtures as real `.kr` files.
 6. Python cases migrate incrementally; a thin outer harness keeps bootstrap parity and cross-target CLI checks.
 
@@ -59,16 +59,16 @@ For each `.kr` file under consideration, choose exactly one mode:
 
 | Priority | Condition | Mode | Action |
 |---|---|---|---|
-| 1 | Any `// expect-*` directive (§7) | `fixture` | Run as a declarative fixture; do not execute `#[test]` or `main` |
-| 2 | One or more `#[test]` functions | `unit` | Compile once; run each selected `#[test]` as its own case via argv dispatch (§3.3); do not call `main` |
-| 3 | Else, and `main` exists | `main` | Legacy: compile and run `main` (back-compat) |
+| 1 | Any `// expect-*` directive (§7); `// unproved` alone does not count | `fixture` | Apply §7.2. Never run `#[test]`. `expect-exit` runs `main`; other expects only check/prove (they do not run `main`) |
+| 2 | One or more `#[test]` functions | `unit` | Compile once; run each selected `#[test]` as its own timed case (§3.3); do not call `main` |
+| 3 | Else, and `main` exists | `main` | Legacy: compile and run `main` (back-compat), one timed case for the file |
 | 4 | Else | skip | Not a test file (library/`mod` source). Silent skip unless `--json` lists it under `skipped` when `--list` is set |
 
-A file that mixes `// expect-*` with `#[test]` is an error: diagnostic `K0601` (`kind: "test"`, message names the conflict).
+A file that mixes any `// expect-*` with `#[test]` is an error: diagnostic `K0601` (`kind: "test"`, message names the conflict). That ban is absolute—there is no `#[test]` fallback for fixtures.
 
-### 3.3 Generated unit harness (per-test execution)
+### 3.3 Generated unit harness (per-test execution and timing)
 
-Each selected `#[test]` is its own case in the §8 report (`id`, `status`, `exit_code`, `duration_ms`). The runner must attribute failures and timings to that function; it must not stop the suite early in a way that skips remaining selected tests in the same file.
+**Requirement:** per-test pass/fail **and** per-test timing are mandatory. §3.3 and §8.2 must agree: every selected `#[test]` produces exactly one `tests[]` row with its own `id`, `status`, `exit_code`, `duration_ms`, and `duration_us`.
 
 **v1 contract:** compile the file **once** into one binary whose private entry dispatches on `argv`:
 
@@ -82,11 +82,13 @@ fn __krait_test_main() -> i32 {
 
 For each selected test id `<path>::<fn>` (discovery order = source order; filter §5 may drop some):
 
-1. Invoke the binary once with `argv = [bin, "<fn>"]` under that case's timer.
-2. Record one `tests[]` row: `kind: "unit"`, `exit_code` from the process, `status: "passed"` iff `exit_code == 0`, else `"failed"`.
-3. Continue to the next selected `#[test]` even when the previous case failed.
+1. Start a **monotonic** wall-clock timer (host `clock_gettime(CLOCK_MONOTONIC)` or equivalent; not subject to NTP steps).
+2. Invoke the binary once with `argv = [bin, "<fn>"]`.
+3. Stop the timer. Set `duration_us` to the elapsed microseconds (integer, rounded up from the native resolution). Set `duration_ms = duration_us / 1000` (integer division).
+4. Record one `tests[]` row: `kind: "unit"`, `exit_code` from the process, `status: "passed"` iff `exit_code == 0`, else `"failed"` (or `"error"` on runner/IO failure). Include `duration_us` and `duration_ms`.
+5. **Continue** to the next selected `#[test]` even when the previous case failed, **unless** `--fail-fast` is set (§4.2). With `--fail-fast`, do not start further cases after the first non-`passed` result (already-running parallel cases may still finish).
 
-If the filtered subset is empty, the file contributes no cases. Shared helpers in the file are linked into the same binary; only the dispatched `#[test]` runs per invocation. Implementations may later add a single-process multi-test mode that emits structured per-test records on stdout, but that is not required for v1 as long as §8 attribution holds.
+If the filtered subset is empty, the file contributes no cases. Shared helpers link into the same binary; only the dispatched `#[test]` runs per invocation. The compile/link for a file shares one build dir (§6); timing covers the **run** of that case, not the shared compile (compile failures are a separate `status: "error"` row for the file before any unit cases run).
 
 ## 4. CLI
 
@@ -112,6 +114,7 @@ Hidden directories (name starts with `.`), `target/`, `dist/`, `.krait-cache/`, 
 | `--filter <substr>` | Keep a case when `<substr>` appears in its test id. Repeatable: keep if **any** substr matches (same as `tests/selfhost/run.py`) |
 | `--list` | Print matching test ids (one per line) and exit `0` without running |
 | `--jobs <N>` | Max concurrent test cases. Default: `KRAIT_JOBS` if set, else CPU count capped at `8`. `1` means serial |
+| `--fail-fast` | After the first non-`passed` case, do not start further cases. Default is to run every selected case and report all failures (§3.3) |
 | `--json` | Write the §8 report to stdout; human lines go to stderr (or are omitted when stdout is not a TTY—implementations may always split this way) |
 | `--keep-artifacts` | Retain temp build dirs (default: delete always) |
 | existing build flags | Passed through to compile/link of each case: `--static`, `--dynamic`, `--target`, `--unproved`, `--debug`, `--release`, `--runtime`, `--cache-dir`, `--solver` |
@@ -148,17 +151,17 @@ v1 may ignore unknown `[test]` keys. Missing `[test]` means walk the package roo
 
 ## 6. Build-dir isolation and cleanup
 
-Every case gets a private directory:
+Each **compile unit** (one `.kr` file in `unit`/`main`/`expect-exit` modes, or one check invocation for other fixtures) gets a private directory:
 
 ```text
 $TMPDIR/krait-test-<sanitized-id>-<pid>-<seq>/
 ```
 
-Inside it: emitted `.c`, `.rt.c`, object cache scratch, and the linked binary. The runner never writes `a.out` into the process cwd.
+Inside it: emitted `.c`, `.rt.c`, object cache scratch, and the linked binary. The runner never writes `a.out` into the process cwd. Multiple `#[test]` cases from the same file **reuse** that directory and binary (§3.3); they do not each recompile into a separate tree.
 
-On case completion (pass or fail), delete the directory unless `--keep-artifacts`. Crash-safe best effort: remove on process exit via atexit/signal where the host allows it.
+On compile-unit completion (after its last case, pass or fail), delete the directory unless `--keep-artifacts`. Crash-safe best effort: remove on process exit via atexit/signal where the host allows it.
 
-Parallel cases must not share a build dir. Object cache under `.krait-cache/obj` (or `--cache-dir`) may be shared; that cache is not a temp artifact.
+Parallel compile units must not share a build dir. Object cache under `.krait-cache/obj` (or `--cache-dir`) may be shared; that cache is not a temp artifact.
 
 When `--jobs > 1`, set each child compile's inner `KRAIT_JOBS=1` (same rationale as `tests/selfhost/run.py`) so outer parallelism does not multiply into a clang stampede.
 
@@ -169,8 +172,8 @@ Small `.kr` files carry expectations in `//` line comments. Directives are case-
 ### 7.1 Grammar
 
 ```text
-directive     := '//' ws* expect-token rest? ws*
-expect-token  := 'expect-error' | 'expect-prove-fail' | 'expect-exit'
+directive     := '//' ws* directive-token rest? ws*
+directive-token := 'expect-error' | 'expect-prove-fail' | 'expect-exit'
               | 'expect-check' | 'unproved'
 rest          := ws+ payload
 payload       := code (ws* ':' ws* needle)?     ; for expect-error / expect-prove-fail
@@ -182,7 +185,7 @@ integer       := '0' | [1-9] digit*
 ws            := space | tab
 ```
 
-Unrecognized `// expect-...` tokens are hard errors (`K0602`) so typos fail loudly. Bare `// unproved` is a recognized modifier (§7.2), not an `expect-...` token, and does not alone select fixture mode—at least one `expect-*` directive is still required (§3.2).
+Unrecognized `// expect-...` tokens are hard errors (`K0602`) so typos fail loudly. `// unproved` is a recognized modifier (§7.2) and does **not** alone select fixture mode—at least one `expect-*` directive is still required (§3.2).
 
 ### 7.2 Semantics
 
@@ -192,10 +195,10 @@ Unrecognized `// expect-...` tokens are hard errors (`K0602`) so typos fail loud
 | `// expect-error K0xxx` | `krait check [--unproved]` with `--json` internally | Exit `1` and at least one diagnostic `code == K0xxx`; if `needle` present, it appears in `message` or `obligation` |
 | `// expect-prove-fail` | `krait check` proved (no `--unproved`) | Exit `1` with a proof-related code (`K0301`/`K0302`/`K0303`/`K0304`/`K0310`/`K0320`/…) |
 | `// expect-prove-fail K0xxx` | Same, restricted code | That code is present |
-| `// expect-exit N` | Compile, link, run `main` only (fixture mode; never a `#[test]`) | Process exit status equals `N`; missing `main` is `K0601` |
-| `// unproved` | Modifier: pass `--unproved` to check/build for this file | Combined with the expect-* above |
+| `// expect-exit N` | Compile, link, run **`main` only** (fixture mode). Requires `fn main() -> i32` or `fn main()`. Never falls back to `#[test]` (that would be `K0601` under §3.2) | Process exit status equals `N`. `fn main() -> i32` uses the returned value; unit `fn main()` exits `0` on normal return. Missing `main` is `K0601` |
+| `// unproved` | Modifier: pass `--unproved` to check/build for this file | Combined with the expect-* above; alone does not make a fixture |
 
-Multiple `expect-error` lines in one file are **all** required (AND). Mixing `expect-exit` with `expect-error` / `expect-prove-fail` is `K0601`.
+Multiple `expect-error` lines in one file are **all** required (AND). Mixing `expect-exit` with `expect-error` / `expect-prove-fail` / `expect-check` is `K0601`.
 
 ### 7.3 Examples
 
@@ -228,23 +231,23 @@ Fixture diagnostics reuse the existing `krait check --json` schema from `docs/SP
 
 ### 8.1 Human (default)
 
-Per case, one line:
+Per case, one line (duration from the same monotonic clock as §3.3 / §8.2):
 
 ```text
-ok   tests/kr/core/add.kr::adds_two (0.12s)
-FAIL tests/kr/bounds/oob.kr (0.08s)
+ok   tests/kr/core/add.kr::adds_two (120ms)
+FAIL tests/kr/bounds/oob.kr (80ms)
      expected K0301, got []
 ```
 
-Final summary:
+Final summary (wall time for the whole run):
 
 ```text
-12/13 passed in 1.44s
+12/13 passed in 1440ms
 ```
 
 ### 8.2 `--json` schema (`krait.test.v1`)
 
-Stdout is a single JSON object:
+Stdout is a single JSON object. Every executed case—including each `#[test]`—appears as its own `tests[]` element with per-case timing (§3.3):
 
 ```json
 {
@@ -255,7 +258,8 @@ Stdout is a single JSON object:
     "failed": 1,
     "skipped": 0,
     "filtered": 13,
-    "duration_ms": 1440
+    "duration_ms": 1440,
+    "duration_us": 1440123
   },
   "tests": [
     {
@@ -263,6 +267,7 @@ Stdout is a single JSON object:
       "kind": "unit",
       "status": "passed",
       "duration_ms": 120,
+      "duration_us": 120450,
       "exit_code": 0,
       "message": "",
       "diagnostics": []
@@ -272,6 +277,7 @@ Stdout is a single JSON object:
       "kind": "expect-error",
       "status": "failed",
       "duration_ms": 80,
+      "duration_us": 80110,
       "exit_code": 1,
       "message": "expected K0301, got []",
       "diagnostics": []
@@ -284,7 +290,10 @@ Field rules:
 
 - `kind`: `main` | `unit` | `expect-check` | `expect-error` | `expect-prove-fail` | `expect-exit`
 - `status`: `passed` | `failed` | `error` (`error` = runner/IO failure, not an assertion miss)
+- `duration_us`: required integer microseconds from a monotonic clock for that case (or for `summary`, the whole run)
+- `duration_ms`: required integer `duration_us / 1000` (same clock; kept for agents that prefer ms)
 - `diagnostics`: copy of the `krait check --json` array when the case invoked check; otherwise `[]`
+- Under `--fail-fast`, cases never started are omitted from `tests[]` (they are not `skipped`); `summary.filtered` still counts the filter match set
 - Stable key order is preferred but not required; agents must parse as JSON, not line-oriented text
 - Schema name is versioned; breaking changes bump `krait.test.vN`
 
@@ -358,8 +367,11 @@ Implement against these cases first. Each row is a failing test before productio
 |---|---|---|
 | `tdd_legacy_main` | `examples/add.kr` via `krait test` | exit `0`, stdout/stderr contains `test ok: examples/add.kr` |
 | `tdd_legacy_fail` | file with `fn main() -> i32 { 1 }` | exit `1`, message `test failed: exit status: 1` |
-| `tdd_unit_discover` | file with two `#[test]` fns, no `main` | both run; ids include `::name` |
+| `tdd_unit_discover` | file with two `#[test]` fns, no `main` | both run; ids include `::name`; two `tests[]` rows |
 | `tdd_unit_filter` | three tests, `--filter one_name` | only one executed (`summary.filtered` / ran count) |
+| `tdd_unit_continue_after_fail` | two `#[test]`s, first returns `1` | both rows present; first `failed`, second still ran |
+| `tdd_fail_fast` | same file, `--fail-fast` | first fails; second never started |
+| `tdd_per_test_timing` | two `#[test]`s, `--json` | each row has `duration_us` ≥ 0 and `duration_ms == duration_us / 1000` |
 | `tdd_skip_lib` | file with helpers only, no `main`/`#[test]`/expect | silent skip in directory walk |
 | `tdd_conflict_attr` | `// expect-error` + `#[test]` in one file | `K0601`, case `failed` |
 
@@ -376,8 +388,9 @@ Implement against these cases first. Each row is a failing test before productio
 
 | Id | Setup | Expect |
 |---|---|---|
-| `tdd_json_schema` | `krait test <dir> --json` | `schema == "krait.test.v1"`; `summary.passed + summary.failed == summary.filtered` |
+| `tdd_json_schema` | `krait test <dir> --json` | `schema == "krait.test.v1"`; each `tests[]` row has `duration_us` and `duration_ms` |
 | `tdd_json_failure` | one deliberate fail | process exit `1`; failed entry has `status: "failed"` and nonempty `message` |
+| `tdd_json_summary_counts` | mixed pass/fail without `--fail-fast` | `summary.passed + summary.failed` (+ `error` rows if any) equals `tests.length` |
 
 ### 12.4 Fixtures
 
@@ -386,7 +399,8 @@ Implement against these cases first. Each row is a failing test before productio
 | `tdd_expect_error_type` | mirror `examples/type_error.kr` + `// expect-error K0201` | pass |
 | `tdd_expect_error_wrong_code` | same file but `// expect-error K0301` | fail (wrong code) |
 | `tdd_expect_prove_fail_bounds` | mirror `examples/failing_bounds.kr` + `// expect-prove-fail K0301` | pass |
-| `tdd_expect_exit` | `// expect-exit 1` with `main` returning `1` | pass |
+| `tdd_expect_exit` | `// expect-exit 1` with `fn main() -> i32 { 1 }` | pass |
+| `tdd_expect_exit_needs_main` | `// expect-exit 0` with only a `#[test]` (no `main`) | `K0601` / mode conflict fail |
 | `tdd_expect_check_ok` | `// expect-check` on `examples/add.kr` body | pass |
 | `tdd_unproved_modifier` | proved-fail program + `// unproved` + `// expect-check` | pass under `--unproved` semantics |
 
@@ -413,7 +427,7 @@ Ship these real files in the implementation PR (not only TDD probes):
 
 | Code | Meaning |
 |---|---|
-| `K0601` | Conflicting test mode in one file (`expect-*` vs `#[test]`, or incompatible expects) |
+| `K0601` | Conflicting test mode: `expect-*` with `#[test]`; incompatible expects together; or `expect-exit` without `main` |
 | `K0602` | Unknown `// expect-...` directive token |
 | `K0603` | `#[test]` function has parameters or a non-`i32` return type |
 
@@ -433,12 +447,13 @@ Strict TDD: land the §12 matrix as failing Python or `.kr` probes first, then t
 
 ## 15. Acceptance checklist (#162)
 
-- [x] CLI flags, exit codes, and path rules documented
+- [x] CLI flags (including `--fail-fast`), exit codes, and path rules documented
 - [x] `#[test]` discovery and legacy `main` back-compat documented
-- [x] Temp isolation / no stray `a.out` documented
+- [x] Per-test execution, pass/fail, and monotonic timing (`duration_us` / `duration_ms`) aligned with §8.2
+- [x] Temp isolation / no stray `a.out` documented (shared build dir per compile unit)
 - [x] Parallelism and `KRAIT_JOBS` interaction documented
 - [x] `--json` schema `krait.test.v1` documented
-- [x] Fixture directive grammar and semantics documented
+- [x] Fixture directive grammar and semantics documented (`expect-exit` is `main`-only)
 - [x] Boundary vs outer harness documented
 - [x] Migration plan from `cases_*.py` documented
 - [x] TDD matrix and bootstrap staging for #163 documented
