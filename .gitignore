@@ -13,5 +13,6 @@ __pycache__/
 *.smt2
 *.smt2.out
 *.smt2.sha
+/site/
 .DS_Store
 Cargo.lock.bak
