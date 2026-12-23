@@ -196,7 +196,7 @@ fn id_match(id: str, filters: str, nfilter: usize) -> i32 {
 }
 
 fn make_dir(id: str, acc: &mut Acc) -> str {
-    let root: str = test_os::tmp_root();
+    let root: str = test_os::dirname(acc.scratch);
     if str_len(root) == 0 { return ""; }
     let mut b: Buf = buf_new();
     emit_str(&mut b, root);
@@ -405,7 +405,12 @@ fn one_line(raw: str) -> str {
 
 fn env_jobs(scratch: str) -> i32 {
     let outp: str = test_os::join2(scratch, "krait-jobs-env.txt");
-    let raw: str = test_os::capture("if printenv KRAIT_JOBS >/dev/null 2>&1; then printenv KRAIT_JOBS; else printf '__unset__'; fi", outp);
+    let cmd: str = "if printenv KRAIT_JOBS >/dev/null 2>&1; then printenv KRAIT_JOBS; else printf '__unset__'; fi";
+    if test_os::capture_ok(cmd, outp) == 0 {
+        let drop_fail: i32 = test_os::rm_rf(outp);
+        return 0 - 3;
+    }
+    let raw: str = read_file(outp);
     let drop_env: i32 = test_os::rm_rf(outp);
     let got: str = one_line(raw);
     if test_os::str_eq(got, "__unset__") { return 0 - 1; }
@@ -426,6 +431,7 @@ fn cpu_jobs(scratch: str) -> i32 {
 
 fn resolve_jobs(job: &mut Job, scratch: str) -> i32 {
     let envn: i32 = env_jobs(scratch);
+    if envn == 0 - 3 { return 1; }
     if envn == 0 - 2 { return 2; }
     if job.cfg.prove == 1 {
         // #183: SMT sidecar + atomic smt_cache::store are not ready; keep --prove serial.
@@ -729,10 +735,13 @@ fn run() -> i32 {
         return 1;
     }
     job.cfg.scratch = scratch;
-    if resolve_jobs(&mut job, scratch) != 0 {
-        test_rep::eprint_line("invalid KRAIT_JOBS");
+    let jobs_rc: i32 = resolve_jobs(&mut job, scratch);
+    if jobs_rc != 0 {
+        if jobs_rc == 2 { test_rep::eprint_line("invalid KRAIT_JOBS"); }
+        else { test_rep::eprint_line("KRAIT_JOBS capture failed"); }
         let drop_bad: i32 = test_os::rm_rf(scratch);
-        return 2;
+        if jobs_rc == 2 { return 2; }
+        return 1;
     }
     let t0: usize = test_os::now_us();
     let mut acc: Acc = Acc {

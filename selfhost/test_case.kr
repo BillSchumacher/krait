@@ -129,19 +129,7 @@ fn check_launch(path: str, cfg: &Cfg, file_unproved: i32, proved: i32, do_prove:
 }
 
 fn case_scratch(root: str) -> str {
-    let mut i: usize = 0;
-    while i < 10000 {
-        let mut b: Buf = buf_new();
-        emit_str(&mut b, root);
-        emit_str(&mut b, "/case-");
-        util::emit_usize(&mut b, test_os::now_us());
-        emit_str(&mut b, "-");
-        util::emit_usize(&mut b, i);
-        let dir: str = buf_str(&b);
-        if test_os::mkdir_ex(dir) == 0 { return dir; }
-        i = i + 1;
-    }
-    ""
+    test_os::mktemp_dir(root, "case")
 }
 
 fn check_file(path: str, cfg: &Cfg, file_unproved: i32, proved: i32, do_prove: i32) -> Outcome {
@@ -173,7 +161,12 @@ fn check_file(path: str, cfg: &Cfg, file_unproved: i32, proved: i32, do_prove: i
         out.message = "";
         if str_len(out.diags) == 0 { out.diags = "[]"; }
     } else if status == 1 {
-        out.status = "failed";
+        if str_len(out.diags) == 0 || test_os::str_eq(test_os::trim_done(out.diags), "[]") {
+            out.status = "error";
+            if str_len(out.message) == 0 { out.message = "check produced no diagnostics"; }
+        } else {
+            out.status = "failed";
+        }
     } else {
         out.status = "error";
         if str_len(out.message) == 0 { out.message = "check invocation failed"; }

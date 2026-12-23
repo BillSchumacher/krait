@@ -25,11 +25,53 @@ fn sh_nl(b: &mut Buf) {
     buf_push(b, 10);
 }
 
+fn pool_traps(b: &mut Buf) {
+    sh_line(b, "cleanup_workers() {");
+    sh_line(b, "  cj=0");
+    sh_line(b, "  while [ $cj -lt $i ]; do");
+    emit_str(b, "    if [ -f ");
+    sh_dq(b, "$out/w-$cj.pid");
+    sh_line(b, " ]; then");
+    emit_str(b, "      cpid=$(cat ");
+    sh_dq(b, "$out/w-$cj.pid");
+    sh_line(b, " 2>/dev/null)");
+    emit_str(b, "      if [ -n ");
+    sh_dq(b, "$cpid");
+    emit_str(b, " ]; then kill ");
+    sh_dq(b, "$cpid");
+    sh_line(b, " 2>/dev/null; fi");
+    sh_line(b, "    fi");
+    sh_line(b, "    cj=$((cj+1))");
+    sh_line(b, "  done");
+    sh_line(b, "}");
+    sh_line(b, "trap 'cleanup_workers' EXIT");
+    sh_line(b, "trap 'cleanup_workers; exit 130' INT");
+    sh_line(b, "trap 'cleanup_workers; exit 143' TERM");
+}
+
+fn pool_publish(b: &mut Buf) {
+    sh_line(b, "publish() {");
+    sh_line(b, "  dest=$1; val=$2; tmp=$dest.tmp");
+    emit_str(b, "  echo ");
+    sh_dq(b, "$val");
+    emit_str(b, " > ");
+    sh_dq(b, "$tmp");
+    sh_line(b, " || return 1");
+    emit_str(b, "  mv -f ");
+    sh_dq(b, "$tmp");
+    emit_byte(b, 32);
+    sh_dq(b, "$dest");
+    sh_nl(b);
+    sh_line(b, "}");
+}
+
 // POSIX worker pool: background `krait test` children and poll `.done`.
 fn pool_head(b: &mut Buf) {
     sh_line(b, "#!/bin/sh");
     sh_line(b, "jobs=$1; fail_fast=$2; units=$3; out=$4; krait=$5; shift 5");
     sh_line(b, "i=0; stop=0");
+    pool_traps(b);
+    pool_publish(b);
     sh_line(b, "running_count() {");
     sh_line(b, "  n=0; j=0");
     sh_line(b, "  while [ $j -lt $i ]; do");
@@ -40,17 +82,12 @@ fn pool_head(b: &mut Buf) {
     sh_line(b, " ]; then");
     emit_str(b, "      pid=$(cat ");
     sh_dq(b, "$out/w-$j.pid");
-    sh_line(b, ")");
-    emit_str(b, "      if kill -0 ");
+    sh_line(b, " 2>/dev/null)");
+    emit_str(b, "      if [ -n ");
     sh_dq(b, "$pid");
-    sh_line(b, " 2>/dev/null; then n=$((n+1)); else");
-    emit_str(b, "        wait ");
+    emit_str(b, " ] && kill -0 ");
     sh_dq(b, "$pid");
-    sh_line(b, " 2>/dev/null; rc=$?");
-    emit_str(b, "        echo $rc > ");
-    sh_dq(b, "$out/w-$j.done");
-    sh_nl(b);
-    sh_line(b, "      fi");
+    sh_line(b, " 2>/dev/null; then n=$((n+1)); fi");
     sh_line(b, "    fi");
     sh_line(b, "    j=$((j+1))");
     sh_line(b, "  done");
@@ -109,14 +146,18 @@ fn pool_loop(b: &mut Buf) {
     sh_dq(b, "$out/w-$i.err");
     sh_nl(b);
     sh_line(b, "      rc=$?");
-    emit_str(b, "      echo $rc > ");
+    emit_str(b, "      publish ");
     sh_dq(b, "$out/w-$i.done");
-    sh_nl(b);
+    emit_str(b, " ");
+    sh_dq(b, "$rc");
+    sh_line(b, " || exit 1");
     sh_line(b, "      exit $rc");
     sh_line(b, "    ) &");
-    emit_str(b, "    echo $! > ");
+    emit_str(b, "    publish ");
     sh_dq(b, "$out/w-$i.pid");
-    sh_nl(b);
+    emit_str(b, " ");
+    sh_dq(b, "$!");
+    sh_line(b, " || exit 1");
     sh_line(b, "  fi");
     sh_line(b, "  i=$((i+1))");
     emit_str(b, "done < ");
@@ -130,20 +171,26 @@ fn pool_tail(b: &mut Buf) {
     sh_line(b, "while [ $j -lt $i ]; do");
     emit_str(b, "  if [ -f ");
     sh_dq(b, "$out/w-$j.pid");
-    emit_str(b, " ] && [ ! -f ");
+    sh_line(b, " ]; then");
+    emit_str(b, "    pid=$(cat ");
+    sh_dq(b, "$out/w-$j.pid");
+    sh_line(b, " 2>/dev/null)");
+    emit_str(b, "    if [ -n ");
+    sh_dq(b, "$pid");
+    sh_line(b, " ]; then");
+    emit_str(b, "      wait ");
+    sh_dq(b, "$pid");
+    sh_line(b, " 2>/dev/null; rc=$?");
+    emit_str(b, "      if [ ! -f ");
     sh_dq(b, "$out/w-$j.done");
     sh_line(b, " ]; then");
-    emit_str(b, "    wait ");
-    buf_push(b, 34);
-    emit_str(b, "$(cat ");
-    buf_push(b, 34);
-    emit_str(b, "$out/w-$j.pid");
-    buf_push(b, 34);
-    emit_str(b, ")");
-    buf_push(b, 34);
-    emit_str(b, " 2>/dev/null; echo $? > ");
+    emit_str(b, "        publish ");
     sh_dq(b, "$out/w-$j.done");
-    sh_nl(b);
+    emit_str(b, " ");
+    sh_dq(b, "$rc");
+    sh_line(b, " || exit 1");
+    sh_line(b, "      fi");
+    sh_line(b, "    fi");
     sh_line(b, "  fi");
     sh_line(b, "  j=$((j+1))");
     sh_line(b, "done");
