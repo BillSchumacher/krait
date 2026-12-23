@@ -184,18 +184,24 @@ def test_rss_exit_signal_and_missing(tmp: pathlib.Path) -> None:
         raise AssertionError(f"signal death expected {expect}, got {sig_rc}")
 
     missing = str(tmp / "no-such-rss-binary")
-    raised = False
-    try:
-        rss.run_measured([missing], timeout=10.0, check=True, launcher=launcher)
-    except rss.RssMeasureError:
-        raised = True
-    if not raised:
-        raise AssertionError("missing executable must fail loudly")
-    _wall, _rss_kb, miss_rc = rss.run_measured(
-        [missing], timeout=10.0, check=False, launcher=launcher
-    )
-    if miss_rc == 0:
-        raise AssertionError("missing executable must not exit 0")
+    for check in (True, False):
+        raised = False
+        detail = ""
+        try:
+            rss.run_measured(
+                [missing], timeout=10.0, check=check, launcher=launcher
+            )
+        except rss.RssMeasureError as exc:
+            raised = True
+            detail = str(exc)
+        if not raised:
+            raise AssertionError(
+                f"missing executable must fail loudly (check={check})"
+            )
+        if "exec_errno" not in detail or "126" not in detail:
+            raise AssertionError(
+                f"missing executable must surface exec_errno/126, got {detail!r}"
+            )
 
 
 def _run_launcher_json(
