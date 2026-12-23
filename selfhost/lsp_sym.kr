@@ -1,0 +1,283 @@
+// Reduced symbol lookup for hover, definition, references, and document symbols.
+mod util;
+use util::emit_byte;
+use util::emit_str;
+use util::emit_usize;
+
+fn is_ident(ch: u8) -> i32 {
+    if ch >= 48 && ch <= 57 { return 1; }
+    if ch >= 65 && ch <= 90 { return 1; }
+    if ch >= 97 && ch <= 122 { return 1; }
+    if ch == 95 { return 1; }
+    0
+}
+
+fn offset_at(src: str, line: usize, col: usize) -> usize {
+    let mut i: usize = 0;
+    let mut row: usize = 0;
+    while i < str_len(src) && row < line {
+        if str_byte(src, i) == 10 { row = row + 1; }
+        i = i + 1;
+    }
+    let mut n: usize = 0;
+    while i < str_len(src) && n < col && str_byte(src, i) != 10 {
+        i = i + 1;
+        n = n + 1;
+    }
+    i
+}
+
+fn ident_at(src: str, line: usize, col: usize) -> str {
+    let mut i: usize = offset_at(src, line, col);
+    if i >= str_len(src) || is_ident(str_byte(src, i)) == 0 {
+        if i == 0 { return ""; }
+        i = i - 1;
+    }
+    if i >= str_len(src) || is_ident(str_byte(src, i)) == 0 { return ""; }
+    let mut start: usize = i;
+    while start > 0 && is_ident(str_byte(src, start - 1)) == 1 { start = start - 1; }
+    let mut end: usize = i + 1;
+    while end < str_len(src) && is_ident(str_byte(src, end)) == 1 { end = end + 1; }
+    let mut b: Buf = buf_new();
+    let mut k: usize = start;
+    while k < end {
+        buf_push(&mut b, str_byte(src, k));
+        k = k + 1;
+    }
+    buf_str(&b)
+}
+
+fn name_eq_at(src: str, at: usize, name: str) -> i32 {
+    let n: usize = str_len(name);
+    if at + n > str_len(src) { return 0; }
+    if at > 0 && is_ident(str_byte(src, at - 1)) == 1 { return 0; }
+    if at + n < str_len(src) && is_ident(str_byte(src, at + n)) == 1 { return 0; }
+    let mut i: usize = 0;
+    while i < n {
+        if str_byte(src, at + i) != str_byte(name, i) { return 0; }
+        i = i + 1;
+    }
+    1
+}
+
+fn line_of(src: str, at: usize) -> usize {
+    let mut i: usize = 0;
+    let mut line: usize = 0;
+    while i < at && i < str_len(src) {
+        if str_byte(src, i) == 10 { line = line + 1; }
+        i = i + 1;
+    }
+    line
+}
+
+fn col_of(src: str, at: usize) -> usize {
+    let mut i: usize = at;
+    let mut col: usize = 0;
+    while i > 0 && str_byte(src, i - 1) != 10 {
+        i = i - 1;
+        col = col + 1;
+    }
+    col
+}
+
+fn skip_ws(src: str, i: usize) -> usize {
+    let mut p: usize = i;
+    while p < str_len(src) && (str_byte(src, p) == 32 || str_byte(src, p) == 9) { p = p + 1; }
+    p
+}
+
+fn fn_def(src: str, name: str) -> usize {
+    let mut i: usize = 0;
+    while i + 2 < str_len(src) {
+        if str_byte(src, i) == 102 && str_byte(src, i + 1) == 110 && (i == 0 || is_ident(str_byte(src, i - 1)) == 0) {
+            let at: usize = skip_ws(src, i + 2);
+            if name_eq_at(src, at, name) == 1 { return at; }
+        }
+        i = i + 1;
+    }
+    str_len(src)
+}
+
+fn line_text(src: str, at: usize) -> str {
+    let mut start: usize = at;
+    while start > 0 && str_byte(src, start - 1) != 10 { start = start - 1; }
+    let mut end: usize = at;
+    while end < str_len(src) && str_byte(src, end) != 10 { end = end + 1; }
+    let mut b: Buf = buf_new();
+    let mut i: usize = start;
+    while i < end {
+        buf_push(&mut b, str_byte(src, i));
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn emit_range(b: &mut Buf, src: str, at: usize, n: usize) {
+    emit_str(b, "{");
+    emit_byte(b, 34);
+    emit_str(b, "start");
+    emit_byte(b, 34);
+    emit_str(b, ":{");
+    emit_byte(b, 34);
+    emit_str(b, "line");
+    emit_byte(b, 34);
+    emit_str(b, ":");
+    emit_usize(b, line_of(src, at));
+    emit_str(b, ",");
+    emit_byte(b, 34);
+    emit_str(b, "character");
+    emit_byte(b, 34);
+    emit_str(b, ":");
+    emit_usize(b, col_of(src, at));
+    emit_str(b, "},");
+    emit_byte(b, 34);
+    emit_str(b, "end");
+    emit_byte(b, 34);
+    emit_str(b, ":{");
+    emit_byte(b, 34);
+    emit_str(b, "line");
+    emit_byte(b, 34);
+    emit_str(b, ":");
+    emit_usize(b, line_of(src, at + n));
+    emit_str(b, ",");
+    emit_byte(b, 34);
+    emit_str(b, "character");
+    emit_byte(b, 34);
+    emit_str(b, ":");
+    emit_usize(b, col_of(src, at + n));
+    emit_str(b, "}}");
+}
+
+fn location_json(uri: str, src: str, at: usize, n: usize) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "{");
+    emit_byte(&mut b, 34);
+    emit_str(&mut b, "uri");
+    emit_byte(&mut b, 34);
+    emit_str(&mut b, ":");
+    emit_byte(&mut b, 34);
+    emit_str(&mut b, uri);
+    emit_byte(&mut b, 34);
+    emit_str(&mut b, ",");
+    emit_byte(&mut b, 34);
+    emit_str(&mut b, "range");
+    emit_byte(&mut b, 34);
+    emit_str(&mut b, ":");
+    emit_range(&mut b, src, at, n);
+    emit_str(&mut b, "}");
+    buf_str(&b)
+}
+
+fn hover_json(src: str, name: str) -> str {
+    let at: usize = fn_def(src, name);
+    if at >= str_len(src) { return "null"; }
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "{");
+    emit_byte(&mut b, 34);
+    emit_str(&mut b, "contents");
+    emit_byte(&mut b, 34);
+    emit_str(&mut b, ":{");
+    emit_byte(&mut b, 34);
+    emit_str(&mut b, "kind");
+    emit_byte(&mut b, 34);
+    emit_str(&mut b, ":");
+    emit_byte(&mut b, 34);
+    emit_str(&mut b, "plaintext");
+    emit_byte(&mut b, 34);
+    emit_str(&mut b, ",");
+    emit_byte(&mut b, 34);
+    emit_str(&mut b, "value");
+    emit_byte(&mut b, 34);
+    emit_str(&mut b, ":");
+    emit_byte(&mut b, 34);
+    emit_str(&mut b, line_text(src, at));
+    emit_byte(&mut b, 34);
+    emit_str(&mut b, "}}");
+    buf_str(&b)
+}
+
+fn refs_json(uri: str, src: str, name: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "[");
+    let mut i: usize = 0;
+    let mut first: i32 = 1;
+    let n: usize = str_len(name);
+    while i + n <= str_len(src) {
+        if name_eq_at(src, i, name) == 1 {
+            if first == 0 { emit_str(&mut b, ","); }
+            emit_str(&mut b, location_json(uri, src, i, n));
+            first = 0;
+            i = i + n;
+        } else {
+            i = i + 1;
+        }
+    }
+    emit_str(&mut b, "]");
+    buf_str(&b)
+}
+
+fn symbols_json(uri: str, src: str, query: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "[");
+    let mut i: usize = 0;
+    let mut first: i32 = 1;
+    while i + 2 < str_len(src) {
+        if str_byte(src, i) == 102 && str_byte(src, i + 1) == 110 && (i == 0 || is_ident(str_byte(src, i - 1)) == 0) {
+            let at: usize = skip_ws(src, i + 2);
+            let mut end: usize = at;
+            while end < str_len(src) && is_ident(str_byte(src, end)) == 1 { end = end + 1; }
+            if end > at {
+                let mut nameb: Buf = buf_new();
+                let mut k: usize = at;
+                while k < end {
+                    buf_push(&mut nameb, str_byte(src, k));
+                    k = k + 1;
+                }
+                let name: str = buf_str(&nameb);
+                if str_len(query) == 0 || find_name(name, query) == 1 {
+                    if first == 0 { emit_str(&mut b, ","); }
+                    emit_str(&mut b, "{");
+                    emit_byte(&mut b, 34);
+                    emit_str(&mut b, "name");
+                    emit_byte(&mut b, 34);
+                    emit_str(&mut b, ":");
+                    emit_byte(&mut b, 34);
+                    emit_str(&mut b, name);
+                    emit_byte(&mut b, 34);
+                    emit_str(&mut b, ",");
+                    emit_byte(&mut b, 34);
+                    emit_str(&mut b, "kind");
+                    emit_byte(&mut b, 34);
+                    emit_str(&mut b, ":12,");
+                    emit_byte(&mut b, 34);
+                    emit_str(&mut b, "location");
+                    emit_byte(&mut b, 34);
+                    emit_str(&mut b, ":");
+                    emit_str(&mut b, location_json(uri, src, at, end - at));
+                    emit_str(&mut b, "}");
+                    first = 0;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    emit_str(&mut b, "]");
+    buf_str(&b)
+}
+
+fn find_name(name: str, query: str) -> i32 {
+    if str_len(query) == 0 { return 1; }
+    if str_len(query) > str_len(name) { return 0; }
+    let mut i: usize = 0;
+    while i + str_len(query) <= str_len(name) {
+        let mut k: usize = 0;
+        let mut ok: i32 = 1;
+        while k < str_len(query) {
+            if str_byte(name, i + k) != str_byte(query, k) { ok = 0; }
+            k = k + 1;
+        }
+        if ok == 1 { return 1; }
+        i = i + 1;
+    }
+    0
+}

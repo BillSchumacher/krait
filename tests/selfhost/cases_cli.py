@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import select
 import subprocess
 import sys
 import time
@@ -504,3 +505,153 @@ def test_pkg_resolves_registry_dependencies(tmp: pathlib.Path) -> None:
     conflict = _pkg(tmp)
     if conflict.returncode == 0 or "dependency version conflict" not in conflict.stderr:
         raise AssertionError(conflict.stderr)
+
+
+def _lsp_frame(payload: dict) -> bytes:
+    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    return b"Content-Length: " + str(len(body)).encode("ascii") + b"\r\n\r\n" + body
+
+
+def _lsp_read(proc: subprocess.Popen[bytes], timeout: float = 5.0) -> dict:
+    deadline = time.monotonic() + timeout
+    buf = getattr(proc, "_lsp_buf", b"")
+    while time.monotonic() < deadline:
+        if b"\r\n\r\n" in buf:
+            header, rest = buf.split(b"\r\n\r\n", 1)
+            length = int(header.split(b":", 1)[1])
+            if len(rest) >= length:
+                proc._lsp_buf = rest[length:]  # type: ignore[attr-defined]
+                return json.loads(rest[:length])
+        ready, _, _ = select.select([proc.stdout], [], [], 0.2)
+        if not ready:
+            continue
+        chunk = os.read(proc.stdout.fileno(), 4096)
+        if not chunk:
+            break
+        buf += chunk
+    raise AssertionError(f"lsp reply timed out: {buf!r}")
+
+
+def _lsp_send(proc: subprocess.Popen[bytes], payload: dict) -> None:
+    if proc.stdin is None:
+        raise AssertionError("lsp stdin missing")
+    proc.stdin.write(_lsp_frame(payload))
+    proc.stdin.flush()
+
+
+def _lsp_query(proc: subprocess.Popen[bytes], req_id: int, method: str, params: dict) -> dict:
+    _lsp_send(proc, {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+    return _lsp_read(proc)
+
+
+def _assert_grok_caps(caps: dict) -> None:
+    for key in (
+        "hoverProvider",
+        "definitionProvider",
+        "referencesProvider",
+        "documentSymbolProvider",
+        "workspaceSymbolProvider",
+        "implementationProvider",
+        "diagnosticProvider",
+    ):
+        if not caps.get(key):
+            raise AssertionError(caps)
+
+
+def _assert_live_symbols(proc: subprocess.Popen[bytes], uri: str, col: int) -> None:
+    pos = {"textDocument": {"uri": uri}, "position": {"line": 1, "character": col}}
+    hover = _lsp_query(proc, 2, "textDocument/hover", pos)
+    value = hover.get("result", {}).get("contents", {}).get("value", "")
+    if "fn add(a: i32, b: i32) -> i32" not in value:
+        raise AssertionError(hover)
+    defined = _lsp_query(proc, 3, "textDocument/definition", pos).get("result") or {}
+    if defined.get("range", {}).get("start", {}).get("line") != 0:
+        raise AssertionError(defined)
+    symbols = _lsp_query(proc, 4, "workspace/symbol", {"query": "add"}).get("result") or []
+    if not symbols or symbols[0].get("name") != "add":
+        raise AssertionError(symbols)
+    pulled = _lsp_query(proc, 5, "textDocument/diagnostic", {"textDocument": {"uri": uri}})
+    if pulled.get("result", {}).get("kind") != "full":
+        raise AssertionError(pulled)
+    note = _lsp_read(proc)
+    if note.get("method") != "textDocument/publishDiagnostics":
+        raise AssertionError(note)
+
+
+def test_lsp_live_grok_requests(tmp: pathlib.Path) -> None:
+    src = "fn add(a: i32, b: i32) -> i32 { a + b }\nfn main() -> i32 { add(1, 2) }\n"
+    path = pathlib.Path(write_file(tmp / "live.kr", src))
+    uri = path.resolve().as_uri()
+    col = src.splitlines()[1].index("add")
+    proc = subprocess.Popen(
+        [KRAIT, "lsp"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if proc.stdin is None or proc.stdout is None:
+        raise AssertionError("lsp pipes missing")
+    try:
+        init = _lsp_query(proc, 1, "initialize", {})
+        _assert_grok_caps(init.get("result", {}).get("capabilities", {}))
+        _lsp_send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": uri, "text": src}},
+            },
+        )
+        note = _lsp_read(proc)
+        if note.get("method") != "textDocument/publishDiagnostics":
+            raise AssertionError(note)
+        _assert_live_symbols(proc, uri, col)
+        if _lsp_query(proc, 6, "shutdown", {}).get("result") is not None:
+            raise AssertionError("shutdown")
+        _lsp_send(proc, {"jsonrpc": "2.0", "method": "exit"})
+        proc.stdin.close()
+        if proc.wait(timeout=5) != 0:
+            raise AssertionError(proc.stderr.read() if proc.stderr else "lsp exit")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def test_grok_plugin_and_project_lsp(tmp: pathlib.Path) -> None:
+    _ = tmp
+    lsp = json.loads((ROOT / ".grok" / "lsp.json").read_text(encoding="utf-8"))
+    server = lsp.get("krait") or {}
+    if server.get("command") != "krait" or server.get("args") != ["lsp"]:
+        raise AssertionError(server)
+    if server.get("extensionToLanguage", {}).get(".kr") != "krait":
+        raise AssertionError(server)
+    plugin_lsp = json.loads((ROOT / "plugins" / "krait" / ".lsp.json").read_text(encoding="utf-8"))
+    if plugin_lsp != lsp:
+        raise AssertionError(plugin_lsp)
+    for rel in (
+        "plugins/krait/plugin.json",
+        "plugins/krait/.grok-plugin/plugin.json",
+        "plugins/krait/.claude-plugin/plugin.json",
+        "plugins/krait/.cursor-plugin/plugin.json",
+    ):
+        manifest = json.loads((ROOT / rel).read_text(encoding="utf-8"))
+        if manifest.get("name") != "krait":
+            raise AssertionError(rel)
+    market = json.loads((ROOT / ".grok-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+    if market.get("plugins", [{}])[0].get("name") != "krait":
+        raise AssertionError(market)
+    cursor_market = json.loads((ROOT / ".cursor-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+    if cursor_market.get("plugins", [{}])[0].get("source") != "plugins/krait":
+        raise AssertionError(cursor_market)
+    skill = (ROOT / "plugins" / "krait" / "skills" / "krait-diagnostics" / "SKILL.md").read_text(encoding="utf-8")
+    for phrase in ("krait check", "suggested_fixes", "GROK_LSP_TOOLS", "krait lsp"):
+        if phrase not in skill:
+            raise AssertionError(phrase)
+    for rel in (
+        ".grok/skills/krait-diagnostics/SKILL.md",
+        ".cursor/skills/krait-diagnostics/SKILL.md",
+        ".agents/skills/krait-diagnostics/SKILL.md",
+    ):
+        if (ROOT / rel).read_text(encoding="utf-8") != skill:
+            raise AssertionError(rel)

@@ -1,8 +1,9 @@
-// Language server: initialize, document checks, diagnostic goal status,
-// and full-document updates.
+// Language server: live stdio, document checks, diagnostic goal status,
+// and the hover, definition, reference, and symbol requests Grok Build sends.
 mod cc;
 mod cx;
 mod diag;
+mod lsp_sym;
 mod util;
 use cx::cc_new;
 use cx::Cc;
@@ -10,13 +11,23 @@ use util::emit_byte;
 use util::emit_str;
 use util::emit_usize;
 
-fn load_stdin(buf: &mut Buf) {
-    let text: str = read_file("/dev/stdin");
+fn append_stdin(buf: &mut Buf, page: usize) -> i32 {
+    let got: i32 = sys_read(0, page, 4096);
+    if got <= 0 { return got; }
     let mut i: usize = 0;
-    while i < str_len(text) {
-        buf_push(buf, str_byte(text, i));
+    while i < got as usize {
+        buf_push(buf, mem_load_u8(page + i));
         i = i + 1;
     }
+    got
+}
+
+fn message_ready(buf: &Buf) -> i32 {
+    let body_at: usize = header_end(buf);
+    if body_at == buf_len(buf) { return 0; }
+    let n: usize = content_len(buf, body_at);
+    if body_at + n > buf_len(buf) { return 0; }
+    1
 }
 
 fn buf_has(buf: &Buf, at: usize, text: str) -> bool {
@@ -217,7 +228,25 @@ fn init_result() -> str {
     emit_q(&mut b, "capabilities");
     emit_str(&mut b, ":{");
     emit_q(&mut b, "textDocumentSync");
-    emit_str(&mut b, ":1},");
+    emit_str(&mut b, ":1,");
+    emit_q(&mut b, "hoverProvider");
+    emit_str(&mut b, ":true,");
+    emit_q(&mut b, "definitionProvider");
+    emit_str(&mut b, ":true,");
+    emit_q(&mut b, "referencesProvider");
+    emit_str(&mut b, ":true,");
+    emit_q(&mut b, "documentSymbolProvider");
+    emit_str(&mut b, ":true,");
+    emit_q(&mut b, "workspaceSymbolProvider");
+    emit_str(&mut b, ":true,");
+    emit_q(&mut b, "implementationProvider");
+    emit_str(&mut b, ":true,");
+    emit_q(&mut b, "diagnosticProvider");
+    emit_str(&mut b, ":{");
+    emit_q(&mut b, "interFileDependencies");
+    emit_str(&mut b, ":false,");
+    emit_q(&mut b, "workspaceDiagnostics");
+    emit_str(&mut b, ":false}},");
     emit_q(&mut b, "serverInfo");
     emit_str(&mut b, ":{");
     emit_q(&mut b, "name");
@@ -291,12 +320,119 @@ fn publish(uri: str, c: &Cc, failed: i32) {
     send_body(buf_str(&b));
 }
 
-fn check_doc(uri: str, text: str) {
-    let path: str = "/tmp/krait-lsp-check.kr";
+fn tag_path(tag: usize, ext: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "/tmp/krait-lsp-");
+    emit_usize(&mut b, tag);
+    emit_str(&mut b, ext);
+    buf_str(&b)
+}
+
+fn check_doc(uri: str, text: str, tag: usize) {
+    let path: str = tag_path(tag, ".kr");
     if write_file(path, text) != 0 { return; }
+    if write_file(tag_path(tag, ".uri"), uri) != 0 { return; }
     let mut c: Cc = cc_new();
     let err: i32 = cc::compile_path(&mut c, path);
     publish(uri, &c, err);
+}
+
+fn doc_text(tag: usize) -> str {
+    let path: str = tag_path(tag, ".kr");
+    if file_ok(path) == 0 { return ""; }
+    read_file(path)
+}
+
+fn doc_uri(tag: usize) -> str {
+    let path: str = tag_path(tag, ".uri");
+    if file_ok(path) == 0 { return ""; }
+    read_file(path)
+}
+
+fn json_usize(src: str, key: str) -> usize {
+    let at: usize = find_text(src, quoted_key(key));
+    if at >= str_len(src) { return 0; }
+    let mut i: usize = at + str_len(key) + 2;
+    while i < str_len(src) && str_byte(src, i) != 58 { i = i + 1; }
+    i = i + 1;
+    while i < str_len(src) && (str_byte(src, i) == 32 || str_byte(src, i) == 9) { i = i + 1; }
+    let mut n: usize = 0;
+    while i < str_len(src) && str_byte(src, i) >= 48 && str_byte(src, i) <= 57 {
+        n = n * 10 + (str_byte(src, i) - 48) as usize;
+        i = i + 1;
+    }
+    n
+}
+
+fn has_id(body: str) -> i32 {
+    if find_text(body, quoted_key("id")) < str_len(body) { return 1; }
+    0
+}
+
+fn ensure_doc(body: str, tag: usize) {
+    let uri: str = json_string(body, quoted_key("uri"));
+    if str_len(uri) == 0 { return; }
+    if str_eq_uri(uri, doc_uri(tag)) == 1 && str_len(doc_text(tag)) != 0 { return; }
+    let path: str = uri_path(uri);
+    if file_ok(path) == 0 { return; }
+    if write_file(tag_path(tag, ".kr"), read_file(path)) != 0 { return; }
+    let _wrote: i32 = write_file(tag_path(tag, ".uri"), uri);
+}
+
+fn str_eq_uri(a: str, b: str) -> i32 {
+    if str_len(a) != str_len(b) { return 0; }
+    let mut i: usize = 0;
+    while i < str_len(a) {
+        if str_byte(a, i) != str_byte(b, i) { return 0; }
+        i = i + 1;
+    }
+    1
+}
+
+fn uri_path(uri: str) -> str {
+    if str_len(uri) < 7 { return uri; }
+    if str_byte(uri, 0) != 102 { return uri; }
+    slice_from(uri, 7)
+}
+
+fn pull_diag(id: str, uri: str, tag: usize) {
+    let path: str = tag_path(tag, ".kr");
+    let mut c: Cc = cc_new();
+    let err: i32 = cc::compile_path(&mut c, path);
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "{");
+    emit_q(&mut b, "kind");
+    emit_str(&mut b, ":");
+    emit_q(&mut b, "full");
+    emit_str(&mut b, ",");
+    emit_q(&mut b, "items");
+    emit_str(&mut b, ":[");
+    if err != 0 {
+        emit_str(&mut b, "{");
+        emit_q(&mut b, "range");
+        emit_str(&mut b, ":{");
+        emit_q(&mut b, "start");
+        emit_str(&mut b, ":{");
+        emit_q(&mut b, "line");
+        emit_str(&mut b, ":0,");
+        emit_q(&mut b, "character");
+        emit_str(&mut b, ":0},");
+        emit_q(&mut b, "end");
+        emit_str(&mut b, ":{");
+        emit_q(&mut b, "line");
+        emit_str(&mut b, ":0,");
+        emit_q(&mut b, "character");
+        emit_str(&mut b, ":1}},");
+        emit_q(&mut b, "severity");
+        emit_str(&mut b, ":1,");
+        emit_q(&mut b, "message");
+        emit_str(&mut b, ":");
+        emit_q(&mut b, json_escape(diag::obligation_of(&c)));
+        emit_str(&mut b, "}");
+    }
+    emit_str(&mut b, "]}");
+    reply(id, buf_str(&b));
+    if str_len(uri) != 0 { publish(uri, &c, err); }
 }
 
 fn clear_doc(uri: str) {
@@ -320,7 +456,43 @@ fn change_text(body: str) -> str {
     json_string(slice_from(body, at), quoted_key("text"))
 }
 
-fn handle(body: str) -> i32 {
+fn answer_symbol(body: str, method: str, tag: usize) -> i32 {
+    ensure_doc(body, tag);
+    let src: str = doc_text(tag);
+    let uri: str = doc_uri(tag);
+    let line: usize = json_usize(body, "line");
+    let col: usize = json_usize(body, "character");
+    let name: str = lsp_sym::ident_at(src, line, col);
+    if find_text(method, "textDocument/hover") < str_len(method) {
+        reply(json_id(body), lsp_sym::hover_json(src, name));
+        return 1;
+    }
+    if find_text(method, "textDocument/definition") < str_len(method) || find_text(method, "textDocument/implementation") < str_len(method) {
+        let at: usize = lsp_sym::fn_def(src, name);
+        if at >= str_len(src) { reply(json_id(body), "null"); }
+        else { reply(json_id(body), lsp_sym::location_json(uri, src, at, str_len(name))); }
+        return 1;
+    }
+    if find_text(method, "textDocument/references") < str_len(method) {
+        reply(json_id(body), lsp_sym::refs_json(uri, src, name));
+        return 1;
+    }
+    if find_text(method, "textDocument/documentSymbol") < str_len(method) {
+        reply(json_id(body), lsp_sym::symbols_json(uri, src, ""));
+        return 1;
+    }
+    if find_text(method, "workspace/symbol") < str_len(method) {
+        reply(json_id(body), lsp_sym::symbols_json(uri, src, json_string(body, quoted_key("query"))));
+        return 1;
+    }
+    if find_text(method, "textDocument/diagnostic") < str_len(method) {
+        pull_diag(json_id(body), uri, tag);
+        return 1;
+    }
+    0
+}
+
+fn handle(body: str, tag: usize) -> i32 {
     let method: str = json_string(body, quoted_key("method"));
     if str_len(method) == 0 { return 0; }
     if find_text(method, "initialize") == 0 && str_len(method) == 10 {
@@ -333,29 +505,37 @@ fn handle(body: str) -> i32 {
     }
     if find_text(method, "exit") == 0 && str_len(method) == 4 { return 1; }
     if find_text(method, "textDocument/didOpen") < str_len(method) {
-        check_doc(json_string(body, quoted_key("uri")), json_string(body, quoted_key("text")));
+        check_doc(json_string(body, quoted_key("uri")), json_string(body, quoted_key("text")), tag);
+        return 0;
     }
     if find_text(method, "textDocument/didChange") < str_len(method) {
-        check_doc(json_string(body, quoted_key("uri")), change_text(body));
+        check_doc(json_string(body, quoted_key("uri")), change_text(body), tag);
+        return 0;
     }
     if find_text(method, "textDocument/didClose") < str_len(method) {
         clear_doc(json_string(body, quoted_key("uri")));
+        return 0;
     }
+    if answer_symbol(body, method, tag) == 1 { return 0; }
+    if has_id(body) == 1 { reply(json_id(body), "null"); }
     0
 }
 
 fn run() -> i32 {
+    let page: usize = sys_mmap(4096);
+    if page == 0 { return 1; }
     let mut buf: Buf = buf_new();
-    load_stdin(&mut buf);
     let mut going: i32 = 1;
-    while going == 1 && buf_len(&buf) > 0 {
-        let body_at: usize = header_end(&buf);
-        if body_at == buf_len(&buf) { return 0; }
-        let n: usize = content_len(&buf, body_at);
-        if body_at + n > buf_len(&buf) { return 0; }
-        let body: str = slice_buf(&buf, body_at, body_at + n);
-        buf = drop_front(&buf, body_at + n);
-        if handle(body) != 0 { going = 0; }
+    while going == 1 {
+        while going == 1 && message_ready(&buf) == 1 {
+            let body_at: usize = header_end(&buf);
+            let n: usize = content_len(&buf, body_at);
+            let body: str = slice_buf(&buf, body_at, body_at + n);
+            buf = drop_front(&buf, body_at + n);
+            if handle(body, page) != 0 { going = 0; }
+        }
+        if going == 0 { return 0; }
+        if append_stdin(&mut buf, page) <= 0 { return 0; }
     }
     0
 }
