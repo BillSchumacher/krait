@@ -1,0 +1,6 @@
+mod pair;
+use pair::{a, b as c};
+
+fn main() -> i32 {
+    if a() == 1 && c() == 2 { 0 } else { 1 }
+}

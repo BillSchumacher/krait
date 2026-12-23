@@ -1,0 +1,5 @@
+pub fn odd(n: i32) -> bool
+    requires { n >= 0 && n <= 1000 }
+{
+    if n == 0 { false } else { even(n - 1) }
+}

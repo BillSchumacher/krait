@@ -48,7 +48,11 @@ def rewrite_href(href: str) -> str:
         return name[:-3] + ".html" + frag
     if path.rstrip("/").endswith("examples/learn") or path.rstrip("/").endswith("examples"):
         return "examples.html" + frag
-    if "examples/" in path and name.endswith(".kr"):
+    norm = path.replace("\\", "/")
+    if "examples/learn/" in norm and name.endswith(".kr"):
+        rel = norm.split("examples/learn/", 1)[1]
+        return "examples/" + rel + ".html" + frag
+    if "examples/" in norm and name.endswith(".kr"):
         return "examples/" + name + ".html" + frag
     if name in {"lessons.json", "train.jsonl"}:
         return name + frag
@@ -56,6 +60,16 @@ def rewrite_href(href: str) -> str:
         return REPO + "/LICENSE" + frag
     if name in {"SPEC.md", "REMAINING.md", "RETIRING_RUST.md", "RELATED_WORK.md"}:
         return REPO + "/docs/" + name + frag
+    # Only rewrite hrefs that clearly target docs/specs/, and only when the file exists.
+    specs_rel: str | None = None
+    if "docs/specs/" in norm:
+        specs_rel = norm.split("docs/specs/", 1)[1]
+    elif "/specs/" in f"/{norm}" or norm.startswith("specs/"):
+        specs_rel = norm.rsplit("specs/", 1)[1]
+    if specs_rel is not None and specs_rel.endswith(".md"):
+        specs_path = pathlib.PurePosixPath(specs_rel)
+        if ".." not in specs_path.parts and (ROOT / "docs" / "specs" / specs_path).is_file():
+            return REPO + "/docs/specs/" + specs_rel + frag
     return href
 
 
@@ -185,30 +199,42 @@ def page_html(href: str, title: str, body: str, prefix: str = "") -> str:
     )
 
 
-def example_page_html(name: str, body: str) -> str:
-    return page_html("examples.html", name, body, prefix="../")
+def example_page_html(name: str, body: str, prefix: str = "../") -> str:
+    return page_html("examples.html", name, body, prefix=prefix)
 
 
 def copy_examples(out: pathlib.Path) -> None:
     dest = out / "examples"
     dest.mkdir(parents=True, exist_ok=True)
     links = []
-    sources = sorted((ROOT / "examples").glob("*.kr")) + sorted(EXAMPLES.glob("*.kr"))
-    for src in sources:
-        shutil.copy2(src, dest / src.name)
+    # Tree examples first; learn examples (including nested directory modules)
+    # overwrite same basename so Pages stay aligned with prior flat publishing.
+    published: list[tuple[pathlib.Path, str]] = []
+    for src in sorted((ROOT / "examples").glob("*.kr")):
+        published.append((src, src.name))
+    for src in sorted(EXAMPLES.rglob("*.kr")):
+        published.append((src, src.relative_to(EXAMPLES).as_posix()))
+    links_by_rel: dict[str, str] = {}
+    for src, rel in published:
+        out_file = dest / rel
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, out_file)
         code = html.escape(src.read_text(encoding="utf-8"))
+        download = pathlib.PurePosixPath(rel).name
         body = (
-            f"<h1>{html.escape(src.name)}</h1>"
-            f'<p><a href="{html.escape(src.name)}">Download {html.escape(src.name)}</a></p>'
+            f"<h1>{html.escape(rel)}</h1>"
+            f'<p><a href="{html.escape(download)}">Download {html.escape(download)}</a></p>'
             f"<pre><code>{code}</code></pre>"
         )
-        (dest / f"{src.name}.html").write_text(
-            example_page_html(src.name, body),
+        prefix = "../" * len(pathlib.PurePosixPath(rel).parts)
+        (dest / f"{rel}.html").write_text(
+            example_page_html(rel, body, prefix=prefix),
             encoding="utf-8",
         )
-        links.append(
-            f'<a href="examples/{html.escape(src.name)}.html">{html.escape(src.name)}</a>'
+        links_by_rel[rel] = (
+            f'<a href="examples/{html.escape(rel)}.html">{html.escape(rel)}</a>'
         )
+    links.extend(links_by_rel[rel] for rel in sorted(links_by_rel))
     body = "<h1>Learning examples</h1><p class=\"examples\">" + "".join(links) + "</p>"
     (out / "examples.html").write_text(page_html("examples.html", "Learning examples", body), encoding="utf-8")
 

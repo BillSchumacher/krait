@@ -1,0 +1,7 @@
+pub fn visible() -> i32 {
+    1
+}
+
+fn helper() -> i32 {
+    2
+}

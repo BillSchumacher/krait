@@ -1,0 +1,5 @@
+mod parity;
+
+fn main() -> i32 {
+    if parity::even(4) { 0 } else { 1 }
+}

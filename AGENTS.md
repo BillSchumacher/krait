@@ -78,3 +78,23 @@ Recurring rework from recent PRs. Fix these before asking for review:
 9. **Verify parallel workers and output parity.** Parent worker pools must check every child exit code and expected row count (empty/missing output is an error); parallel vs serial JSON outputs must match apart from timings (test directly). On macOS/Darwin XNU, handle `EPERM` (not just `ESRCH`) from `killpg` on empty/zombie process groups.
 10. **Avoid new runtime dependencies in `selfhost/`.** Do not introduce runtime dependencies such as `python3` in `selfhost/` tooling; verify with a minimal `PATH`.
 11. **Prove regression tests fail on main first.** Confirm each new regression test actually fails on `main` before applying the fix.
+12. **RSS via C launcher.** Linux `wait4` / `Popen` inherits parent `hiwater_rss`. Measure with `scripts/rss_measure.{c,py}` (`fork`/`execv`/`wait4`) and sanity-check `/bin/true`.
+13. **Probe timeouts and FIFOs.** Give every probe subprocess an explicit `timeout`; start FIFO writers before readers.
+14. **Static binaries and absolute paths.** `krait --static` ignores `LD_PRELOAD` (use seccomp for syscall error injection). Pass absolute paths to `krait build`.
+15. **Symlinked PATH builders.** Check `exists() or is_symlink()` so broken symlinks still count as present.
+16. **Fake-tool PATH shims.** Assert the shim ran (e.g. pidfile) and check diagnostics, not only exit codes.
+17. **Timeout headroom.** Tests near hard timeouts need headroom or a recorded baseline.
+18. **Status files fail closed.** Files like `w-N.done` must contain non-empty digits; empty/missing is an error.
+19. **`--telemetry-out` collisions.** Collision checks must cover every discovered test file.
+20. **JSON string escaping.** Every JSON string emitter (including `diag::q`) escapes `\`, `"`, and control chars.
+21. **No renamed coreutils copies.** Ubuntu 26.04.1 (`ubuntu-latest`) uutils multicall dispatches on `argv[0]`. Never copy binaries like `/bin/sleep` to a new name; use a `#!/bin/sh` wrapper shim.
+22. **Timing launcher overhead.** Compare timed vs untimed `/bin/true` and `sleep 0.05` (no fixed poll-sleep inflation).
+23. **Cache-miss telemetry.** For any "1-file edit" cache benchmark, assert `misses >= 1` in telemetry.
+24. **Large-RSS probes in a child.** Run large-RSS probes in a child interpreter/C launcher so suite `hiwater_rss` does not break Python `wait4`.
+25. **Timeout via explicit flag.** Track timeout expiry with an explicit flag, not elapsed time + `SIGKILL`.
+26. **Exec vs exit 127.** Report exec failure separately from child exit `127`.
+27. **Fallback kills for process groups.** When a launcher puts a child in its own process group, fallback kills must target that group too.
+28. **`EINTR` after non-`SA_RESTART` handlers.** Blocking syscalls after a handler without `SA_RESTART` need an `EINTR` retry loop; the handler must save/restore `errno`. Test on Darwin too (race windows differ).
+29. **Fast-command timing caps.** Compare `timed - untimed` on the same runner plus a loose absolute cap so platform spawn/load cost is not mistaken for launcher overhead.
+30. **Distinct exec-error surfaces.** Exec-error pipes must reach callers via a distinct exit code or JSON field, not only `stderr` dropped by a wrapper.
+31. **Generated-site link audit.** Pages/site tests must resolve every relative `href`/`src` across all generated HTML (including nested subdirectories) to an existing file inside the output tree — not only assert that the files were written.
