@@ -304,6 +304,15 @@ def _matching_workers(marker: str, parent: int) -> list[int]:
     return found
 
 
+def _case_bin_pids(marker: str) -> list[int]:
+    found: list[int] = []
+    for pid, _ppid, command in _ps_rows():
+        exe = command.split()[0] if command.split() else ""
+        if (exe.endswith("/case.bin") or exe == "case.bin") and marker in command:
+            found.append(pid)
+    return found
+
+
 def _signal_pool(sig: signal.Signals, tmp: pathlib.Path) -> None:
     tree = tmp / f"sig-{sig.name}"
     tree.mkdir()
@@ -337,12 +346,13 @@ def _signal_pool(sig: signal.Signals, tmp: pathlib.Path) -> None:
     )
     pool = None
     signaled_at = 0.0
-    deadline = time.time() + 10
+    deadline = time.time() + 20
     try:
         while time.time() < deadline and proc.poll() is None:
             pool = _pool_pid(proc.pid)
             workers = _matching_workers(str(tree), proc.pid)
-            if pool is not None and len(workers) >= 2:
+            bins = _case_bin_pids(str(tmp))
+            if pool is not None and len(workers) >= 2 and len(bins) >= 2:
                 os.kill(pool, sig)
                 signaled_at = time.time()
                 break
@@ -364,13 +374,16 @@ def _signal_pool(sig: signal.Signals, tmp: pathlib.Path) -> None:
     for pid, _ppid, command in _ps_rows():
         if str(tree) in command and "krait" in command and " test " in f" {command} ":
             leftover_workers.append(pid)
-    if leftover_workers:
-        for pid in leftover_workers:
+    leftover_bins = _case_bin_pids(str(tmp))
+    if leftover_workers or leftover_bins:
+        for pid in leftover_workers + leftover_bins:
             try:
                 os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
-        raise AssertionError(f"{sig.name} left worker processes {leftover_workers}\n{stdout}{stderr}")
+        raise AssertionError(
+            f"{sig.name} left workers {leftover_workers} case.bin {leftover_bins}\n{stdout}{stderr}"
+        )
     leftover = _dir_entries(scratch) - before
     if leftover:
         raise AssertionError(f"{sig.name} left TMPDIR entries {sorted(leftover)}\n{stdout}{stderr}")
@@ -397,8 +410,7 @@ def _helper_signal_survivors(
     _write_stub_krait(
         stub,
         f"echo $$ >> {_sh_quote(child_log)}\n"
-        "sleep 20\n"
-        "exit 0\n",
+        "exec sleep 20\n",
     )
     units = work / "units.txt"
     write_file(work / "u0.kr", _unit("s0"))

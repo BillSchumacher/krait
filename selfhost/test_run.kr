@@ -699,6 +699,11 @@ fn finish(job: &Job, acc: &Acc, t0: usize) -> i32 {
 }
 
 fn run() -> i32 {
+    let watched: i32 = test_os::watch_signals();
+    if watched != 0 {
+        test_rep::eprint_line("signal handler install failed");
+        return 1;
+    }
     let mut job: Job = parse_job();
     if job.cfg.prove == 1 && job.saw_unproved == 1 {
         test_rep::eprint_line("cannot combine --prove and --unproved");

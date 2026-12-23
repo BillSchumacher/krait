@@ -578,6 +578,42 @@ int test_os__krait_killpg(int pid, int sig) {
     return -1;
 }
 
+/* Active timed child. SIGINT/SIGTERM must reap its process group: the case
+ * binary is the group leader's descendant, and killing only the krait worker
+ * leaves that group running with no timeout watchdog. */
+static volatile sig_atomic_t krait_timed_pid = 0;
+
+static void krait_on_test_stop(int sig) {
+    int pid = (int)krait_timed_pid;
+    if (pid > 0) {
+        (void)killpg((pid_t)pid, SIGTERM);
+        (void)killpg((pid_t)pid, SIGKILL);
+    }
+    _exit(128 + sig);
+}
+
+int test_os__krait_watch_signals(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = krait_on_test_stop;
+    if (sigemptyset(&sa.sa_mask) != 0) {
+        return -1;
+    }
+    sa.sa_flags = 0;
+    if (sigaction(SIGINT, &sa, 0) != 0) {
+        return -1;
+    }
+    if (sigaction(SIGTERM, &sa, 0) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+int test_os__krait_set_timed_pid(int pid) {
+    krait_timed_pid = pid;
+    return 0;
+}
+
 int test_os__krait_sleep_ms(int ms) {
     struct timespec ts;
     if (ms < 0) {

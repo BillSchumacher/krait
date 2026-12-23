@@ -480,51 +480,58 @@ def test_krait_expect_error_diagnostics_survive_parallel_and_serial(tmp: pathlib
                 raise AssertionError(row)
 
 
-def test_krait_check_empty_diagnostics_are_error(tmp: pathlib.Path) -> None:
-    src = pathlib.Path(write_file(tmp / "bad.kr", EXPECT_ERROR))
+def _run_with_check_stub(tmp: pathlib.Path, stub_body: str) -> subprocess.CompletedProcess[str]:
+    src = write_file(tmp / "bad.kr", EXPECT_ERROR)
+    stub = tmp / "stub-check"
+    stub.write_text("#!/bin/sh\n" + stub_body, encoding="utf-8")
+    _chmod_exec(stub)
+    if not _present(stub):
+        raise AssertionError("check stub was not installed")
     scratch = tmp / "scratch"
     scratch.mkdir()
     env = os.environ.copy()
     env["TMPDIR"] = str(scratch)
-    proc = subprocess.Popen(
-        [KRAIT, "test", src, "--json", LINK_FLAG, *TARGET_ARGS],
+    return subprocess.run(
+        [str(stub), "test", src, "--json", LINK_FLAG, *TARGET_ARGS],
+        executable=KRAIT,
         cwd=str(ROOT),
         env=env,
         text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
+        check=False,
+        timeout=20,
     )
-    chmodded = False
-    deadline = time.time() + 5
+
+
+def _assert_empty_check_is_error(proc: subprocess.CompletedProcess[str], label: str) -> None:
+    blob = proc.stdout + proc.stderr
     try:
-        while time.time() < deadline and proc.poll() is None:
-            if list(scratch.glob("**/case-*")):
-                src.chmod(0)
-                chmodded = True
-                break
-            time.sleep(0.0005)
-        stdout, stderr = proc.communicate(timeout=20)
-    except subprocess.TimeoutExpired as exc:
-        proc.kill()
-        stdout, stderr = proc.communicate()
-        raise AssertionError(f"empty-diagnostics probe hung\n{stdout}{stderr}") from exc
-    finally:
-        src.chmod(0o644)
-    if not chmodded:
-        raise AssertionError("did not observe a case scratch dir before check\n" + stdout + stderr)
-    report = json.loads(stdout)
+        report = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise AssertionError(f"{label}: expected JSON report\n{blob}") from exc
     rows = report.get("tests") or []
     if len(rows) != 1:
         raise AssertionError(report)
     row = rows[0]
     if row.get("status") != "error":
-        raise AssertionError(f"empty check diagnostics must be status error: {row}")
+        raise AssertionError(f"{label}: empty check diagnostics must be status error: {row}")
     if row.get("diagnostics") not in ([], None):
         raise AssertionError(row)
     if row.get("message") == "expected K0201, got []":
         raise AssertionError(row)
     if proc.returncode != 1:
-        raise AssertionError(f"empty diagnostics should exit 1, got {proc.returncode}\n{stderr}")
+        raise AssertionError(f"{label}: empty diagnostics should exit 1, got {proc.returncode}\n{blob}")
+
+
+def test_krait_check_empty_diagnostics_are_error(tmp: pathlib.Path) -> None:
+    empty = tmp / "empty"
+    empty.mkdir()
+    proc = _run_with_check_stub(empty, "exit 1\n")
+    _assert_empty_check_is_error(proc, "empty stdout")
+    printed = tmp / "printed"
+    printed.mkdir()
+    proc = _run_with_check_stub(printed, "printf '%s\\n' '[]'\nexit 1\n")
+    _assert_empty_check_is_error(proc, "printed []")
 
 
 def test_krait_selfhost_test_helpers_have_no_python3(tmp: pathlib.Path) -> None:
