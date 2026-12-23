@@ -14,14 +14,7 @@ import stat
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
-from harness import (
-    KRAIT,
-    LINK_FLAG,
-    ROOT,
-    TARGET_ARGS,
-    assert_ok,
-    write_file,
-)
+from harness import KRAIT, LINK_FLAG, ROOT, TARGET_ARGS, assert_ok, write_file
 
 SRC = (
     "fn add(a: i32, b: i32) -> i32 { a + b }\n"
@@ -66,6 +59,7 @@ def _build(
     env: dict[str, str] | None = None,
     extra: list[str] | None = None,
     timeout: float = 60.0,
+    cwd: pathlib.Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     cmd = [
         KRAIT,
@@ -82,7 +76,7 @@ def _build(
     ]
     if extra:
         cmd.extend(extra)
-    return _run(cmd, env=env, timeout=timeout)
+    return _run(cmd, env=env, timeout=timeout, cwd=cwd)
 
 
 def _sha256_hex(data: bytes) -> str:
@@ -124,6 +118,19 @@ fn main() -> i32 {
     print_str(hash_str("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"));
     print_str(hash_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
     print_str(hash_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456"));
+    print_str(hash_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456"));
+    print_str(hash_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde"));
+    print_str(hash_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0"));
+    print_str(hash_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567"));
+
+    let mut hi: hash::Sha256 = hash::init();
+    let mut hib: Buf = buf_new();
+    buf_push(&mut hib, 128);
+    buf_push(&mut hib, 255);
+    buf_push(&mut hib, 0);
+    buf_push(&mut hib, 171);
+    hash::update_buf(&mut hi, &hib, 0, 4);
+    print_str(hash::finish(hi));
 
     let mut inc: hash::Sha256 = hash::init();
     hash::update_str(&mut inc, "a");
@@ -176,20 +183,31 @@ def test_hash_sha256_fips_vectors_and_clone(tmp: pathlib.Path) -> None:
     if ran.returncode != 0:
         raise AssertionError(f"hash driver exited {ran.returncode}\n{ran.stdout}\n{ran.stderr}")
     digest = ran.stdout.strip()
-    if len(digest) != 64 * 9:
-        raise AssertionError(f"expected 9 SHA-256 hex digests, got {len(digest)} chars: {ran.stdout!r}")
+    if len(digest) != 64 * 14:
+        raise AssertionError(f"expected 14 SHA-256 hex digests, got {len(digest)} chars: {ran.stdout!r}")
     got = [digest[i : i + 64] for i in range(0, len(digest), 64)]
+    msg55 = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456"
+    msg63 = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde"
+    msg65 = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0"
+    msg120 = b"0123456789abcdef" * 7 + b"01234567"
     wants = [
         _sha256sum(b""),
         _sha256sum(b"abc"),
         _sha256sum(MSG_448.encode("ascii")),
         _sha256sum(MSG_64.encode("ascii")),
         _sha256sum(MSG_119.encode("ascii")),
+        _sha256sum(msg55),
+        _sha256sum(msg63),
+        _sha256sum(msg65),
+        _sha256sum(msg120),
+        _sha256sum(bytes([128, 255, 0, 171])),
         _sha256sum(b"abc"),
         _sha256sum(b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdefXXX"),
         _sha256sum(b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdefYYY"),
         _sha256sum(b"abc"),
     ]
+    if len(msg55) != 55 or len(msg63) != 63 or len(msg65) != 65 or len(msg120) != 120:
+        raise AssertionError("boundary fixture lengths drifted")
     if got != wants:
         raise AssertionError(f"SHA-256 mismatch\ngot={got}\nwant={wants}")
     if wants[0] != FIPS_EMPTY or wants[1] != FIPS_ABC or wants[2] != FIPS_448:
@@ -223,29 +241,54 @@ def _spy_dir(tmp: pathlib.Path, names: tuple[str, ...]) -> tuple[pathlib.Path, d
     return bindir, markers
 
 
+def _listing(root: pathlib.Path) -> set[str]:
+    if not root.exists():
+        return set()
+    return {str(path.relative_to(root)) for path in root.rglob("*")}
+
+
 def _temps(cache: pathlib.Path, out: pathlib.Path) -> list[pathlib.Path]:
     found: list[pathlib.Path] = []
     roots = [cache, out.parent]
+    suffixes = (".c", ".sha", ".jobs.sh", ".ok", ".o", ".drop.sh")
     for root in roots:
         if not root.exists():
             continue
         found.extend(root.glob("**/*.sha"))
         found.extend(root.glob("**/*.stage*"))
         found.extend(root.glob("**/*.jobs.sh"))
+        found.extend(root.glob("**/*.drop.sh"))
         found.extend(root.glob("**/*.c.u*.c"))
+        found.extend(root.glob("**/*.c.u*.ok"))
+        found.extend(root.glob("**/*.c.u*.o"))
         prefix = pathlib.Path(str(out) + ".c").name + ".u"
         for path in pathlib.Path(str(out) + ".c").parent.glob(prefix + "*"):
-            name = path.name
-            if name.endswith((".c", ".sha", ".jobs.sh")) or ".stage" in name:
+            if path.name.endswith(suffixes) or ".stage" in path.name:
                 found.append(path)
-    # Unique while preserving order.
-    seen: set[pathlib.Path] = set()
-    uniq: list[pathlib.Path] = []
-    for path in found:
-        if path not in seen:
-            seen.add(path)
-            uniq.append(path)
-    return uniq
+    return list(dict.fromkeys(found))
+
+
+def _unexpected_after(
+    before_out: set[str],
+    before_cache: set[str],
+    cache: pathlib.Path,
+    out: pathlib.Path,
+) -> list[str]:
+    allowed_out = {out.name, out.name + ".c", out.name + ".c.rt.c"}
+    try:
+        cache_prefix = str(cache.relative_to(out.parent))
+    except ValueError:
+        cache_prefix = ""
+    unexpected = [
+        name
+        for name in sorted((_listing(out.parent) - before_out) - allowed_out)
+        if not cache_prefix or (name != cache_prefix and not name.startswith(cache_prefix + "/"))
+    ]
+    for rel in sorted(_listing(cache) - before_cache):
+        if rel == "obj" or (rel.startswith("obj/") and rel.endswith(".o") and "/" not in rel[4:]):
+            continue
+        unexpected.append(f"cache:{rel}")
+    return unexpected
 
 
 def test_objcache_warm_hit_skips_hash_and_rm_subprocesses(tmp: pathlib.Path) -> None:
@@ -271,30 +314,7 @@ def test_objcache_warm_hit_skips_hash_and_rm_subprocesses(tmp: pathlib.Path) -> 
         raise AssertionError(f"warm binary exited {ran.returncode}\n{ran.stderr}")
 
 
-def test_objcache_hash_invalidates_on_preamble_body_opt_target(tmp: pathlib.Path) -> None:
-    src_path = tmp / "inv.kr"
-    write_file(src_path, SRC)
-    cache = tmp / "inv-cache"
-    first = _build(str(src_path), tmp / "inv-bin", cache)
-    assert_ok(first, "invalidation cold build")
-    before = {path.name: path.stat().st_mtime for path in (cache / "obj").glob("*.o")}
-    if len(before) < 3:
-        raise AssertionError(f"expected per-function objects, got {sorted(before)}")
-
-    write_file(
-        src_path,
-        "fn add(a: i32, b: i32) -> i32 { a + b }\n"
-        "fn mul(a: i32, b: i32) -> i32 { b * a }\n"
-        "fn main() -> i32 {\n"
-        "    if add(2, 3) == 5 && mul(2, 3) == 6 { 0 } else { 1 }\n"
-        "}\n",
-    )
-    body = _build(str(src_path), tmp / "inv-bin-body", cache)
-    assert_ok(body, "function body change")
-    after_body = {path.name for path in (cache / "obj").glob("*.o")}
-    if after_body == set(before):
-        raise AssertionError("function body change reused every cache object")
-
+def _assert_opt_invalidation(tmp: pathlib.Path, src_path: pathlib.Path) -> None:
     opt_cache = tmp / "inv-opt"
     debug = _build(str(src_path), tmp / "inv-debug", opt_cache)
     assert_ok(debug, "debug opt build")
@@ -321,33 +341,77 @@ def test_objcache_hash_invalidates_on_preamble_body_opt_target(tmp: pathlib.Path
     if debug_objs & release_objs:
         raise AssertionError("opt-level change reused object hashes")
 
-    if TARGET_ARGS:
-        other = tmp / "inv-target"
-        host = _build(str(src_path), tmp / "inv-host", other)
-        assert_ok(host, "host target build")
-        host_objs = {path.name for path in (other / "obj").glob("*.o")}
-        crossed = _run(
-            [
-                KRAIT,
-                "build",
-                str(src_path),
-                "--unproved",
-                "--debug",
-                LINK_FLAG,
-                "--target",
-                "linux-amd64" if "linux-arm64" in TARGET_ARGS else "linux-arm64",
-                "--cache-dir",
-                str(other),
-                "-o",
-                str(tmp / "inv-cross"),
-            ],
-            timeout=90.0,
-        )
-        if crossed.returncode == 0:
-            cross_objs = {path.name for path in (other / "obj").glob("*.o")}
-            if host_objs & cross_objs:
-                raise AssertionError("target change reused object hashes")
 
+def _hash_clang_spy(tmp: pathlib.Path) -> pathlib.Path:
+    bindir = tmp / "inv-clang"
+    bindir.mkdir()
+    real = shutil.which("clang")
+    if real is None:
+        raise AssertionError("clang is required")
+    spy = bindir / "clang"
+    spy.write_text(
+        "#!/bin/sh\n"
+        "src=\n"
+        "prev=\n"
+        "for arg in \"$@\"; do\n"
+        "  if [ \"$prev\" = \"-c\" ]; then src=$arg; fi\n"
+        "  prev=$arg\n"
+        "done\n"
+        "if [ -n \"$src\" ] && [ -f \"$src\" ]; then\n"
+        f"  if [ -n \"$KRAIT_HASH_LOG\" ]; then sha256sum \"$src\" >> \"$KRAIT_HASH_LOG\"; fi\n"
+        "fi\n"
+        f"exec {shlex.quote(real)} \"$@\"\n",
+        encoding="utf-8",
+    )
+    spy.chmod(0o755)
+    return bindir
+
+
+def _assert_target_invalidation(tmp: pathlib.Path, src_path: pathlib.Path) -> None:
+    other = tmp / "inv-target"
+    host_hashes = tmp / "inv-host-hashes.txt"
+    cross_hashes = tmp / "inv-cross-hashes.txt"
+    bindir = _hash_clang_spy(tmp)
+    env_host = os.environ.copy()
+    env_host["PATH"] = f"{bindir}{os.pathsep}{env_host.get('PATH', '')}"
+    env_host["KRAIT_HASH_LOG"] = str(host_hashes)
+    host = _build(str(src_path), tmp / "inv-host", other, env_host)
+    assert_ok(host, "host target build")
+    env_cross = os.environ.copy()
+    env_cross["PATH"] = f"{bindir}{os.pathsep}{env_cross.get('PATH', '')}"
+    env_cross["KRAIT_HASH_LOG"] = str(cross_hashes)
+    crossed = _run(
+        [
+            KRAIT,
+            "build",
+            str(src_path),
+            "--unproved",
+            "--debug",
+            LINK_FLAG,
+            "--target",
+            "linux-amd64" if "linux-arm64" in TARGET_ARGS else "linux-arm64",
+            "--cache-dir",
+            str(other),
+            "-o",
+            str(tmp / "inv-cross"),
+        ],
+        env=env_cross,
+        timeout=90.0,
+    )
+    if not host_hashes.is_file() or not cross_hashes.is_file():
+        raise AssertionError(
+            "cross-target rebuild did not compile units; "
+            f"exit={crossed.returncode} stderr={crossed.stderr!r}"
+        )
+    host_keys = {line.split()[0] for line in host_hashes.read_text(encoding="utf-8").splitlines() if line.strip()}
+    cross_keys = {line.split()[0] for line in cross_hashes.read_text(encoding="utf-8").splitlines() if line.strip()}
+    if not host_keys or not cross_keys:
+        raise AssertionError("target invalidation recorded no unit hashes")
+    if host_keys & cross_keys:
+        raise AssertionError("target change reused object hashes")
+
+
+def _assert_preamble_invalidation(tmp: pathlib.Path) -> None:
     pre_cache = tmp / "inv-pre-cache"
     pre_src = tmp / "inv-pre.kr"
     write_file(
@@ -373,6 +437,34 @@ def test_objcache_hash_invalidates_on_preamble_body_opt_target(tmp: pathlib.Path
         raise AssertionError(
             f"preamble change reused previous cache objects; new={sorted(fresh)}"
         )
+
+
+def test_objcache_hash_invalidates_on_preamble_body_opt_target(tmp: pathlib.Path) -> None:
+    src_path = tmp / "inv.kr"
+    write_file(src_path, SRC)
+    cache = tmp / "inv-cache"
+    first = _build(str(src_path), tmp / "inv-bin", cache)
+    assert_ok(first, "invalidation cold build")
+    before = {path.name: path.stat().st_mtime for path in (cache / "obj").glob("*.o")}
+    if len(before) < 3:
+        raise AssertionError(f"expected per-function objects, got {sorted(before)}")
+
+    write_file(
+        src_path,
+        "fn add(a: i32, b: i32) -> i32 { a + b }\n"
+        "fn mul(a: i32, b: i32) -> i32 { b * a }\n"
+        "fn main() -> i32 {\n"
+        "    if add(2, 3) == 5 && mul(2, 3) == 6 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    body = _build(str(src_path), tmp / "inv-bin-body", cache)
+    assert_ok(body, "function body change")
+    after_body = {path.name for path in (cache / "obj").glob("*.o")}
+    if after_body == set(before):
+        raise AssertionError("function body change reused every cache object")
+    _assert_opt_invalidation(tmp, src_path)
+    _assert_target_invalidation(tmp, src_path)
+    _assert_preamble_invalidation(tmp)
 
 
 def _failing_clang(tmp: pathlib.Path) -> pathlib.Path:
@@ -473,6 +565,62 @@ def test_objcache_concurrent_shared_cache_quoted_paths(tmp: pathlib.Path) -> Non
         raise AssertionError(f"concurrent quoted rebuild left temps: {leftovers}")
 
 
+def _concurrency_clang(tmp: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+    bindir = tmp / "conc-clang"
+    bindir.mkdir()
+    real = shutil.which("clang")
+    if real is None:
+        raise AssertionError("clang is required")
+    log = tmp / "clang-overlap.log"
+    lock = tmp / "clang-overlap.lock"
+    spy = bindir / "clang"
+    spy.write_text(
+        "#!/bin/sh\n"
+        f"log={shlex.quote(str(log))}\n"
+        f"lock={shlex.quote(str(lock))}\n"
+        "compile=0\n"
+        "for arg in \"$@\"; do\n"
+        "  if [ \"$arg\" = \"-c\" ]; then compile=1; fi\n"
+        "done\n"
+        "if [ \"$compile\" = 1 ]; then\n"
+        "  (\n"
+        "    flock 9\n"
+        "    cur=0\n"
+        "    if [ -f \"$log.cur\" ]; then cur=$(cat \"$log.cur\"); fi\n"
+        "    cur=$((cur+1))\n"
+        "    printf '%s\\n' \"$cur\" > \"$log.cur\"\n"
+        "    printf 'start %s\\n' \"$cur\" >> \"$log\"\n"
+        "  ) 9>\"$lock\"\n"
+        "  sleep 0.2\n"
+        f"  {shlex.quote(real)} \"$@\"\n"
+        "  st=$?\n"
+        "  (\n"
+        "    flock 9\n"
+        "    cur=$(cat \"$log.cur\")\n"
+        "    cur=$((cur-1))\n"
+        "    printf '%s\\n' \"$cur\" > \"$log.cur\"\n"
+        "    printf 'end %s\\n' \"$cur\" >> \"$log\"\n"
+        "  ) 9>\"$lock\"\n"
+        "  exit $st\n"
+        "fi\n"
+        f"exec {shlex.quote(real)} \"$@\"\n",
+        encoding="utf-8",
+    )
+    spy.chmod(0o755)
+    return bindir, log
+
+
+def _max_overlap(log: pathlib.Path) -> int:
+    peak = 0
+    if not log.is_file():
+        return 0
+    for line in log.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == "start":
+            peak = max(peak, int(parts[1]))
+    return peak
+
+
 def test_objcache_krait_jobs_boundaries(tmp: pathlib.Path) -> None:
     src = write_file(tmp / "jobs.kr", SRC)
     cases = ("", "0", "-1", "abc", "99999999999999999999", "1", "32")
@@ -488,6 +636,25 @@ def test_objcache_krait_jobs_boundaries(tmp: pathlib.Path) -> None:
         leftovers = _temps(cache, tmp / f"jobs-bin-{idx}")
         if leftovers:
             raise AssertionError(f"KRAIT_JOBS={value!r} left temps: {leftovers}")
+
+    bindir, log = _concurrency_clang(tmp)
+    env1 = os.environ.copy()
+    env1["PATH"] = f"{bindir}{os.pathsep}{env1.get('PATH', '')}"
+    env1["KRAIT_JOBS"] = "1"
+    built1 = _build(src, tmp / "jobs-par-1", tmp / "jobs-par-cache-1", env1, timeout=90.0)
+    assert_ok(built1, "KRAIT_JOBS=1 parallel probe")
+    if _max_overlap(log) != 1:
+        raise AssertionError(f"KRAIT_JOBS=1 ran with overlap {_max_overlap(log)}")
+
+    log.unlink(missing_ok=True)
+    (tmp / "clang-overlap.log.cur").unlink(missing_ok=True)
+    env2 = os.environ.copy()
+    env2["PATH"] = f"{bindir}{os.pathsep}{env2.get('PATH', '')}"
+    env2["KRAIT_JOBS"] = "2"
+    built2 = _build(src, tmp / "jobs-par-2", tmp / "jobs-par-cache-2", env2, timeout=90.0)
+    assert_ok(built2, "KRAIT_JOBS=2 parallel probe")
+    if _max_overlap(log) < 2:
+        raise AssertionError(f"KRAIT_JOBS=2 did not overlap clang jobs: {_max_overlap(log)}")
 
 
 def test_objcache_keys_match_sha256sum_of_unit_bytes(tmp: pathlib.Path) -> None:
@@ -558,6 +725,8 @@ def test_objcache_single_miss_incremental_rebuild(tmp: pathlib.Path) -> None:
         "}\n",
     )
     report = tmp / "incr-telemetry.txt"
+    before_out = _listing(tmp)
+    before_cache = _listing(cache)
     rebuilt = _run(
         [
             KRAIT,
@@ -583,6 +752,10 @@ def test_objcache_single_miss_incremental_rebuild(tmp: pathlib.Path) -> None:
     leftovers = _temps(cache, tmp / "incr-bin")
     if leftovers:
         raise AssertionError(f"n==1 incremental rebuild left temps: {leftovers}")
+    unexpected = _unexpected_after(before_out, before_cache, cache, tmp / "incr-bin")
+    unexpected = [name for name in unexpected if name != report.name]
+    if unexpected:
+        raise AssertionError(f"n==1 incremental rebuild left unexpected files: {unexpected}")
     ran = _run([str(tmp / "incr-bin")], timeout=10.0)
     if ran.returncode != 0:
         raise AssertionError(f"incremental binary exited {ran.returncode}\n{ran.stderr}")
@@ -605,4 +778,10 @@ def test_objcache_source_uses_in_memory_sha256(tmp: pathlib.Path) -> None:
         raise AssertionError("job_limit must move into the worker shell")
     if "mktemp" not in source:
         raise AssertionError("worker publish must still use exclusive mktemp staging")
+    if "/*.stage.*" in source:
+        raise AssertionError("drop_units must not glob shared cache stage files")
+    if "fn emit_compile" in source:
+        body = source.split("fn emit_compile", 1)[1].split("fn path_at", 1)[0]
+        if "( " not in body and "(\n" not in body:
+            raise AssertionError("every compile worker must run in a subshell")
     _ = tmp

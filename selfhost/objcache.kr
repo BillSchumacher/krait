@@ -202,7 +202,17 @@ fn emit_unit_worker(script: &mut Buf, src: str, dst: str, stamp: str, target: st
     emit_str(script, sh_quote(dst));
     emit_str(script, "; stamp=");
     emit_str(script, sh_quote(stamp));
-    emit_str(script, "; ");
+    emit_str(script, "; stage=; ");
+    emit_str(script, "trap ");
+    buf_push(script, 39);
+    emit_str(script, "if [ -n ");
+    emit_dqs(script, "$stage");
+    emit_str(script, " ]; then rm -f ");
+    emit_dqs(script, "$stage");
+    emit_str(script, "; fi; rm -f ");
+    emit_dqs(script, "$src");
+    buf_push(script, 39);
+    emit_str(script, " EXIT; ");
     emit_str(script, "if [ -f ");
     emit_dqs(script, "$dst");
     emit_str(script, " ]; then touch ");
@@ -231,10 +241,12 @@ fn emit_unit_worker(script: &mut Buf, src: str, dst: str, stamp: str, target: st
 }
 
 fn emit_compile(script: &mut Buf, src: str, dst: str, stamp: str, target: str, level: i32, parallel: i32) {
-    if parallel == 1 { emit_str(script, "( "); }
+    emit_str(script, "( ");
     emit_unit_worker(script, src, dst, stamp, target, level);
     if parallel == 1 {
         emit_str(script, " ) &");
+    } else {
+        emit_str(script, " )");
     }
     util::emit_nl(script);
 }
@@ -249,21 +261,49 @@ fn path_at(dsts: &Buf, start: usize, end: usize) -> str {
     buf_str(&one)
 }
 
-fn dst_for_unit(dsts: &Buf, want: usize) -> str {
+fn dst_offsets(dsts: &Buf) -> Buf {
+    let mut offs: Buf = buf_new();
     let mut i: usize = 0;
     let mut start: usize = 0;
-    let mut unit: usize = 0;
     while i <= buf_len(dsts) {
         if i == buf_len(dsts) || buf_byte(dsts, i) == 0 {
             if i > start {
-                if unit == want { return path_at(dsts, start, i); }
-                unit = unit + 1;
+                util::push_u32(&mut offs, start);
+                util::push_u32(&mut offs, i);
             }
             start = i + 1;
         }
         i = i + 1;
     }
-    ""
+    offs
+}
+
+fn dst_at(dsts: &Buf, offs: &Buf, unit: usize) -> str {
+    if unit >= buf_len(offs) / 8 { return ""; }
+    let start: usize = read_u32(offs, unit * 2);
+    let end: usize = read_u32(offs, unit * 2 + 1);
+    path_at(dsts, start, end)
+}
+
+fn emit_rm_path(script: &mut Buf, path: str, npaths: usize, nbytes: usize) -> Buf {
+    let quoted: str = sh_quote(path);
+    let add: usize = 1 + str_len(quoted);
+    let mut next_n: usize = npaths;
+    let mut next_b: usize = nbytes;
+    if npaths >= 100 || nbytes + add > 65536 {
+        util::emit_nl(script);
+        emit_str(script, "rm -f");
+        next_n = 0;
+        next_b = 5;
+    }
+    emit_str(script, " ");
+    emit_str(script, quoted);
+    next_n = next_n + 1;
+    next_b = next_b + add;
+    let mut out: Buf = buf_new();
+    util::push_u32(&mut out, next_n);
+    util::push_u32(&mut out, next_b);
+    out
 }
 
 fn compile_pending(cpath: str, pending: &Buf, dsts: &Buf, target: str, level: i32) -> i32 {
@@ -278,10 +318,11 @@ fn compile_pending(cpath: str, pending: &Buf, dsts: &Buf, target: str, level: i3
         emit_str(&mut script, "n=0");
         util::emit_nl(&mut script);
     }
+    let offs: Buf = dst_offsets(dsts);
     let mut i: usize = 0;
     while i < n {
         let unit: usize = read_u32(pending, i);
-        let dst: str = dst_for_unit(dsts, unit);
+        let dst: str = dst_at(dsts, &offs, unit);
         if str_len(dst) == 0 { return 1; }
         emit_compile(&mut script, unit_path(cpath, unit, ".c"), dst, unit_path(cpath, unit, ".ok"), target, level, parallel);
         if parallel == 1 {
@@ -307,12 +348,13 @@ fn compile_pending(cpath: str, pending: &Buf, dsts: &Buf, target: str, level: i3
     }
     i = 0;
     emit_str(&mut script, "rm -f");
+    let mut npaths: usize = 0;
+    let mut nbytes: usize = 5;
     while i < n {
         let unit: usize = read_u32(pending, i);
-        emit_str(&mut script, " ");
-        emit_str(&mut script, sh_quote(unit_path(cpath, unit, ".ok")));
-        emit_str(&mut script, " ");
-        emit_str(&mut script, sh_quote(unit_path(cpath, unit, ".c")));
+        let packed: Buf = emit_rm_path(&mut script, unit_path(cpath, unit, ".ok"), npaths, nbytes);
+        npaths = read_u32(&packed, 0);
+        nbytes = read_u32(&packed, 1);
         i = i + 1;
     }
     util::emit_nl(&mut script);
@@ -333,29 +375,32 @@ fn finish_obj(dst: str) -> i32 {
     0
 }
 
-fn drop_units(c: &Cc, cpath: str, total: usize) {
+fn drop_units(cpath: str, total: usize) {
     let mut script: Buf = buf_new();
     emit_str(&mut script, "#!/bin/sh");
     util::emit_nl(&mut script);
     emit_str(&mut script, "rm -f");
+    let mut npaths: usize = 0;
+    let mut nbytes: usize = 5;
     let mut i: usize = 0;
     while i < total {
-        emit_str(&mut script, " ");
-        emit_str(&mut script, sh_quote(unit_path(cpath, i, ".c")));
-        emit_str(&mut script, " ");
-        emit_str(&mut script, sh_quote(unit_path(cpath, i, ".o")));
-        emit_str(&mut script, " ");
-        emit_str(&mut script, sh_quote(unit_path(cpath, i, ".ok")));
-        emit_str(&mut script, " ");
-        emit_str(&mut script, sh_quote(unit_path(cpath, i, ".sha")));
+        let packed_c: Buf = emit_rm_path(&mut script, unit_path(cpath, i, ".c"), npaths, nbytes);
+        npaths = read_u32(&packed_c, 0);
+        nbytes = read_u32(&packed_c, 1);
+        let packed_ok: Buf = emit_rm_path(&mut script, unit_path(cpath, i, ".ok"), npaths, nbytes);
+        npaths = read_u32(&packed_ok, 0);
+        nbytes = read_u32(&packed_ok, 1);
+        let packed_o: Buf = emit_rm_path(&mut script, unit_path(cpath, i, ".o"), npaths, nbytes);
+        npaths = read_u32(&packed_o, 0);
+        nbytes = read_u32(&packed_o, 1);
+        let packed_sha: Buf = emit_rm_path(&mut script, unit_path(cpath, i, ".sha"), npaths, nbytes);
+        npaths = read_u32(&packed_sha, 0);
+        nbytes = read_u32(&packed_sha, 1);
         i = i + 1;
     }
-    emit_str(&mut script, " ");
-    emit_str(&mut script, sh_quote(unit_path(cpath, 0, ".jobs.sh")));
-    util::emit_nl(&mut script);
-    emit_str(&mut script, "rm -f ");
-    emit_str(&mut script, sh_quote(obj_dir(c)));
-    emit_str(&mut script, "/*.stage.*");
+    let packed_jobs: Buf = emit_rm_path(&mut script, unit_path(cpath, 0, ".jobs.sh"), npaths, nbytes);
+    npaths = read_u32(&packed_jobs, 0);
+    nbytes = read_u32(&packed_jobs, 1);
     util::emit_nl(&mut script);
     let path: str = unit_path(cpath, 0, ".drop.sh");
     if write_file(path, buf_str(&script)) != 0 { return; }
@@ -398,19 +443,19 @@ fn build(c: &mut Cc, cpath: str, target: str, level: i32) -> Buf {
         let a: usize = read_u32(&span, 0);
         let b: usize = read_u32(&span, 1);
         if b < a || b > buf_len(&c.out) {
-            drop_units(c, cpath, i);
+            drop_units(cpath, i);
             return buf_new();
         }
         let hex: str = unit_hex(&mid, c, a, b);
         if str_len(hex) != 64 {
-            drop_units(c, cpath, i);
+            drop_units(cpath, i);
             return buf_new();
         }
         let dst: str = obj_path(c, hex);
         push_path(&mut dsts, dst);
         if file_ok(dst) == 0 {
             if write_unit(c, unit_path(cpath, i, ".c"), a, b, level, target) != 0 {
-                drop_units(c, cpath, i);
+                drop_units(cpath, i);
                 return buf_new();
             }
             util::push_u32(&mut pending, i);
@@ -422,7 +467,7 @@ fn build(c: &mut Cc, cpath: str, target: str, level: i32) -> Buf {
     }
     telemetry::phase(c, "objects");
     if compile_pending(cpath, &pending, &dsts, target, level) != 0 {
-        drop_units(c, cpath, total);
+        drop_units(cpath, total);
         return buf_new();
     }
     telemetry::phase(c, "clang");
@@ -434,7 +479,7 @@ fn build(c: &mut Cc, cpath: str, target: str, level: i32) -> Buf {
             if i > start {
                 let dst: str = path_at(&dsts, start, i);
                 if unit >= total || finish_obj(dst) != 0 {
-                    drop_units(c, cpath, total);
+                    drop_units(cpath, total);
                     return buf_new();
                 }
                 push_path(&mut objs, dst);
@@ -445,7 +490,7 @@ fn build(c: &mut Cc, cpath: str, target: str, level: i32) -> Buf {
         i = i + 1;
     }
     if unit != total {
-        drop_units(c, cpath, total);
+        drop_units(cpath, total);
         return buf_new();
     }
     telemetry::phase(c, "obj_publish");

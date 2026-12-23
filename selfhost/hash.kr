@@ -12,6 +12,7 @@ struct Sha256 {
     h6: usize,
     h7: usize,
     pending: Buf,
+    schedule: Buf,
     total: usize,
 }
 
@@ -234,30 +235,31 @@ fn copy_buf(src: &Buf) -> Buf {
     dst
 }
 
-fn schedule(block: &Buf) -> Buf {
-    let mut w: Buf = buf_new();
+fn buf_clear(b: &mut Buf) {
+    let obj: usize = mem_load_usize(as_addr(b));
+    if obj == 0 { return; }
+    mem_store_usize(obj + 8, 0);
+}
+
+fn fill_schedule(st: &mut Sha256, block: &Buf) {
+    buf_clear(&mut st.schedule);
     let mut i: usize = 0;
     while i < 16 {
-        push_word(&mut w, word_at(block, i));
+        push_word(&mut st.schedule, word_at(block, i));
         i = i + 1;
     }
     while i < 64 {
-        let w2: usize = word_at_sched(&w, i - 2);
-        let w7: usize = word_at_sched(&w, i - 7);
-        let w15: usize = word_at_sched(&w, i - 15);
-        let w16: usize = word_at_sched(&w, i - 16);
-        push_word(&mut w, wrap32(ssig1(w2) + w7 + ssig0(w15) + w16));
+        let w2: usize = word_at(&st.schedule, i - 2);
+        let w7: usize = word_at(&st.schedule, i - 7);
+        let w15: usize = word_at(&st.schedule, i - 15);
+        let w16: usize = word_at(&st.schedule, i - 16);
+        push_word(&mut st.schedule, wrap32(ssig1(w2) + w7 + ssig0(w15) + w16));
         i = i + 1;
     }
-    w
-}
-
-fn word_at_sched(w: &Buf, i: usize) -> usize {
-    word_at(w, i)
 }
 
 fn compress(st: &mut Sha256, block: &Buf) {
-    let w: Buf = schedule(block);
+    fill_schedule(st, block);
     let mut a: usize = st.h0;
     let mut b: usize = st.h1;
     let mut c: usize = st.h2;
@@ -268,7 +270,7 @@ fn compress(st: &mut Sha256, block: &Buf) {
     let mut h: usize = st.h7;
     let mut i: usize = 0;
     while i < 64 {
-        let t1: usize = wrap32(h + bsig1(e) + ch(e, f, g) + k_at(i) + word_at_sched(&w, i));
+        let t1: usize = wrap32(h + bsig1(e) + ch(e, f, g) + k_at(i) + word_at(&st.schedule, i));
         let t2: usize = wrap32(bsig0(a) + maj(a, b, c));
         h = g;
         g = f;
@@ -301,6 +303,7 @@ fn init() -> Sha256 {
         h6: 528734635,
         h7: 1541459225,
         pending: buf_new(),
+        schedule: buf_new(),
         total: 0,
     }
 }
@@ -310,7 +313,7 @@ fn update_byte(st: &mut Sha256, byte: u8) {
     st.total = st.total + 1;
     if buf_len(&st.pending) == 64 {
         compress(st, &st.pending);
-        st.pending = buf_new();
+        buf_clear(&mut st.pending);
     }
 }
 
@@ -342,6 +345,7 @@ fn clone(st: &Sha256) -> Sha256 {
         h6: st.h6,
         h7: st.h7,
         pending: copy_buf(&st.pending),
+        schedule: buf_new(),
         total: st.total,
     }
 }
