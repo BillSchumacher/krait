@@ -15,7 +15,12 @@ on:
       capture_baseline:
         description: "Record a perf/RSS/disk baseline JSONL row after stage3"
         type: boolean
-        default: true
+        default: false
+      baseline_tag:
+        description: "SemVer release_tag for captured rows (required when capture_baseline)"
+        type: string
+        required: false
+        default: ""
       compare_tag:
         description: "Optional previous release_tag for report-only --compare"
         type: string
@@ -48,6 +53,26 @@ jobs:
         run: |
           chmod +x scripts/check-release-tag.sh scripts/ci-bootstrap.sh scripts/release.sh scripts/selfcompile.sh scripts/verify-selfhost-bootstrap.sh scripts/test-selfhost.sh
           ./scripts/check-release-tag.sh
+      - name: Validate baseline dispatch inputs
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CAPTURE_BASELINE: ${{ inputs.capture_baseline }}
+          BASELINE_TAG: ${{ inputs.baseline_tag }}
+          COMPARE_TAG: ${{ inputs.compare_tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${CAPTURE_BASELINE}" != "true" ]]; then
+            if [[ -n "${COMPARE_TAG}" ]]; then
+              echo "compare_tag requires capture_baseline=true" >&2
+              exit 1
+            fi
+            exit 0
+          fi
+          if [[ -z "${BASELINE_TAG}" ]]; then
+            echo "baseline_tag is required when capture_baseline=true" >&2
+            exit 1
+          fi
+          python3 scripts/bench_compare.py --check-tag "${BASELINE_TAG}"
       - name: Install Linux build tools
         if: runner.os == 'Linux'
         run: |
@@ -66,7 +91,8 @@ jobs:
           KRAIT_RECORD_BASELINE: ${{ github.event_name == 'workflow_dispatch' && inputs.capture_baseline && '1' || '' }}
           KRAIT_COMPARE_BASELINE: ${{ github.event_name == 'workflow_dispatch' && inputs.compare_tag || '' }}
           KRAIT_BASELINE_OUT: ${{ github.workspace }}/baseline-${{ matrix.target }}.jsonl
-          KRAIT_BASELINE_TAG: ${{ github.ref_name }}
+          # workflow_dispatch uses inputs.baseline_tag; tag pushes use ref_name.
+          KRAIT_BASELINE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.baseline_tag || github.ref_name }}
         run: ./scripts/ci-bootstrap.sh
       - name: Upload target archives
         uses: actions/upload-artifact@v4

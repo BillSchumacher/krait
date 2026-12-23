@@ -98,3 +98,4 @@ Recurring rework from recent PRs. Fix these before asking for review:
 29. **Fast-command timing caps.** Compare `timed - untimed` on the same runner plus a loose absolute cap so platform spawn/load cost is not mistaken for launcher overhead.
 30. **Distinct exec-error surfaces.** Exec-error pipes must reach callers via a distinct exit code or JSON field, not only `stderr` dropped by a wrapper.
 31. **Generated-site link audit.** Pages/site tests must resolve every relative `href`/`src` across all generated HTML (including nested subdirectories) to an existing file inside the output tree — not only assert that the files were written.
+32. **Reject empty or partial comparison gates.** Fail-closed gates must reject empty inputs, zero-match comparisons, missing baseline/candidate metrics, and non-finite metrics/thresholds just like corrupt inputs — never print `PASS` or exit `0` when nothing or only a subset was compared.

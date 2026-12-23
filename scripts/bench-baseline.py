@@ -31,6 +31,7 @@ from bench_compare import (
     CompareThresholds,
     compare_rows,
     format_compare_report,
+    require_semver_tag,
     run_compare,
 )
 
@@ -47,6 +48,7 @@ __all__ = (
     "CompareThresholds",
     "compare_rows",
     "format_compare_report",
+    "require_semver_tag",
     "run_compare",
 )
 

@@ -7,14 +7,44 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import pathlib
+import re
 import sys
 
 DEFAULT_RSS_PCT = 10.0
 DEFAULT_DISK_PCT = 10.0
 DEFAULT_WALL_PCT = 15.0
 DEFAULT_WALL_FLOOR_MS = 5.0
+METRIC_NAMES = ("wall_ms", "maxrss_kb", "binary_bytes")
+
+# Match scripts/release.sh SemVer: vMAJOR.MINOR.PATCH with optional -rc.N (N >= 1).
+SEMVER_TAG_RE = re.compile(
+    r"^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})"
+    r"(-rc\.[1-9][0-9]{0,8})?$"
+)
+
+
+def require_semver_tag(tag: str) -> str:
+    """Accept a SemVer release tag or exit non-zero."""
+    if not isinstance(tag, str) or not tag:
+        raise SystemExit("baseline tag must be a non-empty SemVer string (e.g. v0.1.12)")
+    if SEMVER_TAG_RE.fullmatch(tag) is None:
+        raise SystemExit(
+            f"baseline tag {tag!r} is not SemVer "
+            f"(want vMAJOR.MINOR.PATCH[-rc.N], N>=1)"
+        )
+    return tag
+
+
+def _require_finite(name: str, value: float) -> float:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise SystemExit(f"{name} must be numeric, got {value!r}")
+    number = float(value)
+    if not math.isfinite(number):
+        raise SystemExit(f"{name} must be finite, got {value!r}")
+    return number
 
 
 class CompareThresholds:
@@ -27,19 +57,22 @@ class CompareThresholds:
         wall_pct: float = DEFAULT_WALL_PCT,
         wall_floor_ms: float = DEFAULT_WALL_FLOOR_MS,
     ) -> None:
-        if rss_pct < 0 or disk_pct < 0 or wall_pct < 0 or wall_floor_ms < 0:
+        self.rss_pct = _require_finite("rss_pct", rss_pct)
+        self.disk_pct = _require_finite("disk_pct", disk_pct)
+        self.wall_pct = _require_finite("wall_pct", wall_pct)
+        self.wall_floor_ms = _require_finite("wall_floor_ms", wall_floor_ms)
+        if self.rss_pct < 0 or self.disk_pct < 0 or self.wall_pct < 0 or self.wall_floor_ms < 0:
             raise SystemExit("compare thresholds must be non-negative")
-        self.rss_pct = float(rss_pct)
-        self.disk_pct = float(disk_pct)
-        self.wall_pct = float(wall_pct)
-        self.wall_floor_ms = float(wall_floor_ms)
 
 
 def load_jsonl(path: pathlib.Path) -> list[dict]:
     if not path.is_file():
         raise SystemExit(f"missing JSONL: {path}")
+    text = path.read_text(encoding="utf-8")
+    if not text.strip():
+        return []
     rows: list[dict] = []
-    for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    for i, line in enumerate(text.splitlines(), start=1):
         if not line.strip():
             raise SystemExit(f"blank JSONL line {i} in {path}")
         try:
@@ -59,7 +92,7 @@ def _n_key(n: object) -> object:
 
 
 def match_key(row: dict) -> tuple:
-    """Strict compare key: (os, arch, link, cache_state, n)."""
+    """Strict compare key including quick / rss_method / schema_version."""
     runtime = row.get("runtime") if isinstance(row.get("runtime"), dict) else {}
     return (
         row.get("os"),
@@ -67,6 +100,9 @@ def match_key(row: dict) -> tuple:
         row.get("link"),
         row.get("cache_state"),
         _n_key(runtime.get("n")),
+        bool(row.get("quick", False)),
+        row.get("rss_method"),
+        row.get("schema_version"),
     )
 
 
@@ -85,23 +121,32 @@ def _disk_binary_bytes(block: dict) -> int | None:
     return None
 
 
-def extract_metrics(row: dict) -> list[dict]:
-    """Flatten comparable wall/RSS/disk metrics from one baseline row."""
-    metrics: list[dict] = []
+def _metric_value(block: dict, metric: str) -> float | None:
+    if metric == "binary_bytes":
+        binary = _disk_binary_bytes(block)
+        return None if binary is None else float(binary)
+    if metric not in block:
+        return None
+    try:
+        return _require_finite(metric, float(block[metric]))
+    except (TypeError, ValueError) as exc:
+        raise SystemExit(f"non-numeric {metric}: {block.get(metric)!r}") from exc
+
+
+def extract_metrics(row: dict) -> dict[str, dict]:
+    """Flatten comparable wall/RSS/disk metrics keyed by path."""
+    metrics: dict[str, dict] = {}
 
     def add(path: str, block: dict) -> None:
         if not isinstance(block, dict):
             return
         entry: dict = {"path": path}
-        if "wall_ms" in block:
-            entry["wall_ms"] = float(block["wall_ms"])
-        if "maxrss_kb" in block:
-            entry["maxrss_kb"] = int(block["maxrss_kb"])
-        binary = _disk_binary_bytes(block)
-        if binary is not None:
-            entry["binary_bytes"] = binary
+        for metric in METRIC_NAMES:
+            value = _metric_value(block, metric)
+            if value is not None:
+                entry[metric] = value
         if entry.keys() - {"path"}:
-            metrics.append(entry)
+            metrics[path] = entry
 
     compile_block = row.get("compile")
     if isinstance(compile_block, dict):
@@ -128,7 +173,6 @@ def extract_metrics(row: dict) -> list[dict]:
             for block in results:
                 if not isinstance(block, dict):
                     continue
-                # Only gate Krait runtime rows; skip rust/pytorch peers.
                 if block.get("runtime") != "krait":
                     continue
                 kernel = block.get("kernel", "kernel")
@@ -152,7 +196,6 @@ def _is_regression(
     cand: float,
     thresholds: CompareThresholds,
 ) -> bool:
-    # Never flag improvements (cand <= prev).
     if cand <= prev:
         return False
     delta_pct = _pct_delta(prev, cand)
@@ -167,56 +210,71 @@ def _is_regression(
     return False
 
 
-def compare_rows(
-    prev_rows: list[dict],
-    cand_rows: list[dict],
-    thresholds: CompareThresholds,
-) -> dict:
-    """Compare candidate rows to previous rows; only regressions are flagged."""
+def _date_key(row: dict) -> str:
+    value = row.get("date_utc")
+    return value if isinstance(value, str) else ""
+
+
+def _index_prev_rows(prev_rows: list[dict]) -> dict[tuple, dict]:
+    """Index previous rows by match key; warn and keep latest date_utc on dupes."""
     prev_by_key: dict[tuple, dict] = {}
     for row in prev_rows:
         key = match_key(row)
-        prev_by_key[key] = row
+        existing = prev_by_key.get(key)
+        if existing is None:
+            prev_by_key[key] = row
+            continue
+        sys.stderr.write(
+            "bench_compare: duplicate previous row for match key "
+            f"{key!r}; keeping latest date_utc\n"
+        )
+        if _date_key(row) >= _date_key(existing):
+            prev_by_key[key] = row
+    return prev_by_key
 
-    passes: list[dict] = []
-    regressions: list[dict] = []
-    skipped: list[dict] = []
 
-    for cand in cand_rows:
-        key = match_key(cand)
-        prev = prev_by_key.get(key)
-        if prev is None:
+def _compare_matched_pair(
+    prev: dict,
+    cand: dict,
+    key: tuple,
+    thresholds: CompareThresholds,
+    passes: list[dict],
+    regressions: list[dict],
+    skipped: list[dict],
+) -> None:
+    prev_metrics = extract_metrics(prev)
+    cand_metrics = extract_metrics(cand)
+    for path in sorted(set(prev_metrics) | set(cand_metrics)):
+        prev_metric = prev_metrics.get(path)
+        cand_metric = cand_metrics.get(path)
+        if prev_metric is None:
             skipped.append(
                 {
                     "status": "SKIPPED",
                     "key": key,
-                    "reason": (
-                        "no previous row matched (os, arch, link, cache_state, n); "
-                        "skipping rather than false-flagging"
-                    ),
-                    "candidate_tag": cand.get("release_tag"),
+                    "path": path,
+                    "reason": "metric path missing in previous row",
+                    "kind": "incomplete",
                 }
             )
             continue
-        prev_metrics = {m["path"]: m for m in extract_metrics(prev)}
-        for metric_row in extract_metrics(cand):
-            path = metric_row["path"]
-            prev_metric = prev_metrics.get(path)
-            if prev_metric is None:
-                skipped.append(
-                    {
-                        "status": "SKIPPED",
-                        "key": key,
-                        "path": path,
-                        "reason": "metric path missing in previous row",
-                    }
-                )
-                continue
-            for metric in ("wall_ms", "maxrss_kb", "binary_bytes"):
-                if metric not in metric_row or metric not in prev_metric:
-                    continue
+        if cand_metric is None:
+            skipped.append(
+                {
+                    "status": "SKIPPED",
+                    "key": key,
+                    "path": path,
+                    "reason": "metric path missing in candidate row",
+                    "kind": "incomplete",
+                }
+            )
+            continue
+        for metric in METRIC_NAMES:
+            prev_has = metric in prev_metric
+            cand_has = metric in cand_metric
+            if prev_has and cand_has:
                 prev_v = float(prev_metric[metric])
-                cand_v = float(metric_row[metric])
+                cand_v = float(cand_metric[metric])
                 item = {
                     "path": path,
                     "metric": metric,
@@ -233,11 +291,60 @@ def compare_rows(
                 else:
                     item["status"] = "PASS"
                     passes.append(item)
+            elif prev_has or cand_has:
+                side = "candidate" if prev_has else "previous"
+                skipped.append(
+                    {
+                        "status": "SKIPPED",
+                        "key": key,
+                        "path": path,
+                        "metric": metric,
+                        "reason": f"{metric} missing in {side} row",
+                        "kind": "incomplete",
+                    }
+                )
 
+
+def compare_rows(
+    prev_rows: list[dict],
+    cand_rows: list[dict],
+    thresholds: CompareThresholds,
+) -> dict:
+    """Compare candidate rows to previous rows; only regressions are flagged."""
+    prev_by_key = _index_prev_rows(prev_rows)
+    passes: list[dict] = []
+    regressions: list[dict] = []
+    skipped: list[dict] = []
+
+    for cand in cand_rows:
+        key = match_key(cand)
+        prev = prev_by_key.get(key)
+        if prev is None:
+            skipped.append(
+                {
+                    "status": "SKIPPED",
+                    "key": key,
+                    "reason": (
+                        "no previous row matched "
+                        "(os, arch, link, cache_state, n, quick, rss_method, "
+                        "schema_version); skipping rather than false-flagging"
+                    ),
+                    "candidate_tag": cand.get("release_tag"),
+                    "kind": "nomatch",
+                }
+            )
+            continue
+        _compare_matched_pair(
+            prev, cand, key, thresholds, passes, regressions, skipped
+        )
+
+    incomplete = any(item.get("kind") == "incomplete" for item in skipped)
     if regressions:
         status = "REGRESSION"
-    elif not passes and skipped:
-        status = "SKIPPED"
+    elif not passes and not regressions:
+        status = "NO_MATCH"
+    elif incomplete:
+        status = "INCOMPLETE"
     else:
         status = "PASS"
     return {
@@ -280,7 +387,7 @@ def format_compare_report(report: dict, markdown: bool = False) -> str:
                 f"| SKIPPED | `{item.get('path', item.get('key'))}` |  |  |  | {reason} |"
             )
         lines.append("")
-        lines.append("Legend: PASS · REGRESSION · SKIPPED")
+        lines.append("Legend: PASS · REGRESSION · SKIPPED · NO_MATCH · INCOMPLETE")
     else:
         lines.append(
             f"STATUS: {status}  PASS={summary.get('pass', 0)}  "
@@ -298,10 +405,12 @@ def format_compare_report(report: dict, markdown: bool = False) -> str:
                 f"SKIPPED key={item.get('key')} path={item.get('path', '')} "
                 f"reason={item.get('reason')}"
             )
-        if not report.get("regressions") and not report.get("skipped"):
+        if status == "PASS":
             lines.append("PASS all matched metrics within thresholds")
-        elif not report.get("regressions"):
-            lines.append("PASS no regressions (see SKIPPED rows)")
+        elif status == "NO_MATCH":
+            lines.append("NO_MATCH zero metrics compared (empty or all SKIPPED)")
+        elif status == "INCOMPLETE":
+            lines.append("INCOMPLETE missing prev/candidate metrics (see SKIPPED)")
     return "\n".join(lines) + "\n"
 
 
@@ -338,6 +447,17 @@ def rows_for_tag(rows: list[dict], tag: str) -> tuple[str, list[dict]]:
     return resolved, matched
 
 
+def _fail_on_regression_requested(args: argparse.Namespace) -> bool:
+    if bool(args.fail_on_regression):
+        return True
+    env = os.environ.get("KRAIT_BASELINE_FAIL_ON_REGRESSION", "").strip()
+    return env in ("1", "true", "TRUE", "yes", "YES")
+
+
+def _blocking_status(status: str) -> bool:
+    return status in ("REGRESSION", "NO_MATCH", "INCOMPLETE")
+
+
 def run_compare(args: argparse.Namespace) -> int:
     baselines_path = pathlib.Path(args.baselines)
     baseline_rows = load_jsonl(baselines_path)
@@ -362,10 +482,22 @@ def run_compare(args: argparse.Namespace) -> int:
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as fh:
             fh.write(format_compare_report(report, markdown=True))
-    fail = bool(args.fail_on_regression)
-    if not fail:
-        env = os.environ.get("KRAIT_BASELINE_FAIL_ON_REGRESSION", "").strip()
-        fail = env in ("1", "true", "TRUE", "yes", "YES")
-    if fail and report["summary"]["status"] == "REGRESSION":
+    if _fail_on_regression_requested(args) and _blocking_status(
+        report["summary"]["status"]
+    ):
         return 1
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if len(argv) == 2 and argv[0] == "--check-tag":
+        require_semver_tag(argv[1])
+        return 0
+    raise SystemExit(
+        "usage: bench_compare.py --check-tag <vMAJOR.MINOR.PATCH[-rc.N]>"
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

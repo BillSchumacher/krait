@@ -35,6 +35,13 @@ BIN="$WORKDIR/krait-selfhost"
 
 cd "$ROOT"
 
+baseline_env_true() {
+  case "${1:-}" in
+    1|true|TRUE|yes|YES) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 record_baseline_if_requested() {
   # Opt-in only: regular PR CI sets KRAIT_SKIP_RELEASE=1 and leaves this unset,
   # so we do not add a second full compile on the fast path.
@@ -56,8 +63,14 @@ record_baseline_if_requested() {
   : > "${out}"
   local commit_sha
   commit_sha="$(git -C "${ROOT}" rev-parse HEAD)"
-  local release_tag="${KRAIT_BASELINE_TAG:-${GITHUB_REF_NAME:-snapshot}}"
-  echo "record baseline with ${stage3} -> ${out}"
+  local release_tag="${KRAIT_BASELINE_TAG:-}"
+  if [[ -z "${release_tag}" ]]; then
+    echo "KRAIT_RECORD_BASELINE=1 requires KRAIT_BASELINE_TAG (SemVer, e.g. v0.1.12)" >&2
+    exit 1
+  fi
+  # Fail closed on branch names like "main" from workflow_dispatch ref_name.
+  python3 "${ROOT}/scripts/bench_compare.py" --check-tag "${release_tag}"
+  echo "record baseline with ${stage3} -> ${out} (tag ${release_tag})"
   # Cold/warm rows use isolated TemporaryDirectory caches inside bench-baseline.py
   # (never the checkout .krait-cache restored by actions/cache).
   local -a capture_args=(
@@ -69,13 +82,13 @@ record_baseline_if_requested() {
     --out "${out}"
     --cache-state "${KRAIT_BASELINE_CACHE_STATE:-both}"
   )
-  if [[ -n "${KRAIT_BASELINE_QUICK:-}" ]]; then
+  if baseline_env_true "${KRAIT_BASELINE_QUICK:-}"; then
     capture_args+=(--quick)
   fi
-  if [[ -n "${KRAIT_BASELINE_SKIP_RUNTIME:-}" ]]; then
+  if baseline_env_true "${KRAIT_BASELINE_SKIP_RUNTIME:-}"; then
     capture_args+=(--skip-runtime)
   fi
-  if [[ -n "${KRAIT_BASELINE_SKIP_PROVE:-}" ]]; then
+  if baseline_env_true "${KRAIT_BASELINE_SKIP_PROVE:-}"; then
     capture_args+=(--skip-prove)
   fi
   KRAIT_BIN="${stage3}" python3 "${ROOT}/scripts/bench-baseline.py" "${capture_args[@]}"

@@ -24,9 +24,9 @@ Several items from the post-retirement list exist only in a reduced form. Those 
 
 Before cutting a bootstrap pin / release (MITNC-1.0, source-available):
 
-1. Run the **Release** workflow via `workflow_dispatch` with `capture_baseline=true` and `compare_tag=<prev_tag>` (for example `v0.1.11`). Prefer `workflow_dispatch` over `push.tags` so pre-tag checks stay clean without slowing or risking tag publishes.
-2. Review the report-only `--compare` summary (and uploaded `baseline-<target>.jsonl` artifacts). Investigate significant RSS (`>10%`), disk/binary (`>10%`), or wall-time (`>15%` with a `>= 5 ms` floor) regressions before tagging. Improvements are never flagged.
-3. In the pin PR, append the three target JSONL rows into [`docs/perf/baselines.jsonl`](perf/baselines.jsonl). Do not push ledger rows from `publish` (`main` is ruleset-gated).
+1. Run the **Release** workflow via `workflow_dispatch` with `capture_baseline=true`, `baseline_tag=<new_tag>` (SemVer, e.g. `v0.1.12` or `v0.1.12-rc.1`), and optional `compare_tag=<prev_tag>`. Prefer `workflow_dispatch` over `push.tags` so pre-tag checks stay clean without slowing or risking tag publishes. `capture_baseline` defaults to false (opt-in).
+2. Review the report-only `--compare` summary (and uploaded `baseline-<target>.jsonl` artifacts). Investigate significant RSS (`>10%`), disk/binary (`>10%`), or wall-time (`>15%` with a `>= 5 ms` floor) regressions before tagging. Improvements are never flagged. Empty or incomplete compares are `NO_MATCH` / `INCOMPLETE` and fail under `--fail-on-regression`.
+3. In the pin PR, append the 6 rows across the 3 targets (cold + warm each) into [`docs/perf/baselines.jsonl`](perf/baselines.jsonl). Do not push ledger rows from `publish` (`main` is ruleset-gated).
 4. Optional blocking gate later: set `KRAIT_BASELINE_FAIL_ON_REGRESSION=1` or pass `--fail-on-regression`. Regular `ci.yml` PR runs keep `KRAIT_SKIP_RELEASE=1` and leave `KRAIT_RECORD_BASELINE` unset so they stay fast.
 5. A Z3-backed `krait prove` baseline fixture waits on [#183](https://github.com/BillSchumacher/krait/issues/183) moving SMT sidecars out of source dirs.
 

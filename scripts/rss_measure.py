@@ -162,7 +162,9 @@ def run_measured(
                     f"launcher exited {proc.returncode}: {detail}"
                 ) from None
             raise
-        if exec_errno != 0 or exit_code == 126 or proc.returncode == 126:
+        # Launcher exits 126 only on exec/setup pipe failure. A child that
+        # itself exits 126 (exec_errno=0, launcher rc=0) is a normal exit.
+        if exec_errno != 0 or proc.returncode == 126:
             raise RssMeasureError(
                 f"exec failed for {cmd[0]}: exec_errno={exec_errno} exit_code={exit_code}"
             )
