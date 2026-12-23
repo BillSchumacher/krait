@@ -1,6 +1,10 @@
 # Linux x86_64 layer under selfhost/runtime.kr.
 # Memory, mmap, and file descriptors are raw syscalls.
 # krait_sys_spawn uses libc fork and execvpe so PATH matches the host runtime.
+# ABI: System V AMD64. Integer args in rdi, rsi, rdx. Results in rax.
+# ABI: krait_sys_mmap(len) returns a writable anonymous mapping, or 0 on failure.
+# ABI: krait_sys_open(path, linux_flags, mode) uses openat(AT_FDCWD).
+# ABI: krait_anchor returns the 64-byte process-global runtime page.
 .section .note.GNU-stack,"",@progbits
 .text
 
