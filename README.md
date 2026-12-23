@@ -20,7 +20,7 @@ krait build examples/add.kr --target linux-amd64 --static -o /tmp/add
 
 ## Learn
 
-The how-to guide is [docs/learn/README.md](docs/learn/README.md). It teaches the language from complete programs under `examples/learn/`, including the diagnostics a failed check reports. [docs/learn/train.jsonl](docs/learn/train.jsonl) stores the same programs as instruction and completion pairs for training a model that writes Krait.
+The how-to guide is [docs/learn/README.md](docs/learn/README.md). It teaches the language from complete programs under `examples/learn/`, including the diagnostics a failed check reports. [docs/learn/train.jsonl](docs/learn/train.jsonl) stores the same programs as instruction and completion pairs for training a model that writes Krait. `python3 scripts/build_pages.py --out site` builds the same guide for GitHub Pages.
 
 ## License
 

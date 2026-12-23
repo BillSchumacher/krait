@@ -49,3 +49,7 @@ One goal of this guide is to train a model that writes Krait. [`train.jsonl`](tr
 Use [`lessons.json`](lessons.json) as the index. A completion is correct when `krait check` matches the recorded result: `ok` for a proved program, or the recorded diagnostic code for a rejected program.
 
 The repository license is MITNC-1.0 (`LicenseRef-MITNC-1.0`). See [LICENSE](../../LICENSE). Programs written in Krait are not restricted by that license.
+
+## GitHub Pages
+
+`python3 scripts/build_pages.py --out site` builds this guide as a static site. The Pages workflow publishes that site from `main`. The project site is `https://billschumacher.github.io/krait/` after Pages is enabled with GitHub Actions as the source.
