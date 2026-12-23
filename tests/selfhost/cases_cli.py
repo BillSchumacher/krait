@@ -250,6 +250,90 @@ def test_build_telemetry_reports_phases(tmp: pathlib.Path) -> None:
         raise AssertionError(f"telemetry build exited {ran.returncode}\n{ran.stderr}")
 
 
+def _telemetry_src(tmp: pathlib.Path) -> str:
+    return write_file(
+        tmp / "timed.kr",
+        "fn add(a: i32, b: i32) -> i32\n"
+        "    requires { a >= 0 && b >= 0 && a < 1000 && b < 1000 }\n"
+        "    ensures { result == a + b }\n"
+        "{ a + b }\n"
+        "fn main() -> i32 {\n"
+        "    if add(1, 2) == 3 { 0 } else { 1 }\n"
+        "}\n",
+    )
+
+
+def _assert_telemetry(proc: subprocess.CompletedProcess[str], label: str) -> None:
+    assert_ok(proc, label)
+    if "phase=collect" not in proc.stderr or "total_ms=" not in proc.stderr:
+        raise AssertionError(f"{label} missing telemetry\n{proc.stderr}")
+
+
+def test_telemetry_commands_and_standalone_out(tmp: pathlib.Path) -> None:
+    src = _telemetry_src(tmp)
+    cache = str(tmp / "cache")
+    _assert_telemetry(run_krait("check", src, "--telemetry", "--cache-dir", cache), "check telemetry")
+    _assert_telemetry(run_krait("prove", src, "--telemetry", "--cache-dir", cache), "prove telemetry")
+    _assert_telemetry(run_krait("axioms", src, "--telemetry", "--cache-dir", cache), "axioms telemetry")
+    tested = run_krait(
+        "test", src, "--unproved", "--debug", "--telemetry", "--cache-dir", cache,
+        LINK_FLAG, *TARGET_ARGS, "-o", str(tmp / "tested"),
+    )
+    _assert_telemetry(tested, "test telemetry")
+
+    report = tmp / "only-out.txt"
+    built = run_krait(
+        "build", src, "--unproved", "--debug", "--telemetry-out", str(report),
+        "--cache-dir", cache, LINK_FLAG, *TARGET_ARGS, "-o", str(tmp / "only-out"),
+    )
+    assert_ok(built, "standalone telemetry-out")
+    text = report.read_text(encoding="utf-8")
+    if "phase=clang" not in text or "total_ms=" not in text:
+        raise AssertionError(text)
+    report.write_text("stale\n", encoding="utf-8")
+    again = run_krait(
+        "check", src, "--telemetry-out", str(report), "--cache-dir", cache,
+    )
+    assert_ok(again, "repeat telemetry-out")
+    if "stale" in report.read_text(encoding="utf-8") or "total_ms=" not in report.read_text(encoding="utf-8"):
+        raise AssertionError(report.read_text(encoding="utf-8"))
+    if (tmp / "cache" / "clock.txt").exists():
+        raise AssertionError("telemetry left a shared clock.txt scratch file")
+
+
+def test_telemetry_out_error_paths(tmp: pathlib.Path) -> None:
+    src = _telemetry_src(tmp)
+    original = pathlib.Path(src).read_text(encoding="utf-8")
+    missing = run_krait("check", src, "--telemetry-out")
+    if missing.returncode == 0 or "--telemetry-out" not in missing.stderr:
+        raise AssertionError(f"missing telemetry-out path: {missing.returncode}\n{missing.stderr}")
+
+    bad = run_krait("check", src, "--telemetry-out", str(tmp / "missing" / "report.txt"))
+    if bad.returncode == 0 or "could not write telemetry" not in bad.stderr:
+        raise AssertionError(f"unwritable telemetry-out: {bad.returncode}\n{bad.stderr}")
+
+    collided = run_krait("check", src, "--telemetry-out", src)
+    if collided.returncode == 0 or "collides" not in collided.stderr:
+        raise AssertionError(f"input collision: {collided.returncode}\n{collided.stderr}")
+    if pathlib.Path(src).read_text(encoding="utf-8") != original:
+        raise AssertionError("telemetry-out overwrote the input source")
+
+    out = tmp / "bin"
+    built = run_krait(
+        "build", src, "--unproved", "--debug", LINK_FLAG, *TARGET_ARGS, "-o", str(out),
+    )
+    assert_ok(built, "baseline binary")
+    before = out.read_bytes()
+    clash = run_krait(
+        "build", src, "--unproved", "--debug", "--telemetry-out", str(out),
+        LINK_FLAG, *TARGET_ARGS, "-o", str(out),
+    )
+    if clash.returncode == 0 or "collides" not in clash.stderr:
+        raise AssertionError(f"-o collision: {clash.returncode}\n{clash.stderr}")
+    if out.read_bytes() != before:
+        raise AssertionError("telemetry-out overwrote the -o binary")
+
+
 def test_cli_opt_levels(tmp: pathlib.Path) -> None:
     src = write_file(
         tmp / "opt.kr",
