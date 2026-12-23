@@ -348,6 +348,33 @@ def copy_selfhost(source_root: pathlib.Path, dest: pathlib.Path) -> pathlib.Path
     return target / "krait.kr"
 
 
+def seed_cache_dir(primed: pathlib.Path, dest: pathlib.Path) -> None:
+    """Copy a primed --cache-dir into dest using regular files/dirs only.
+
+    Object-cache keys are SHA-256 of unit .c contents (opt + target + preamble +
+    body); they do not embed absolute paths, cwd, or mtimes. Copying a primed
+    cache between isolated TemporaryDirectory trees therefore preserves warm
+    hits. Symlinks are skipped so sections never share mutable link targets.
+    """
+    if not primed.is_dir():
+        raise SystemExit(f"primed cache missing: {primed}")
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    for root, dirs, files in os.walk(primed, followlinks=False):
+        root_path = pathlib.Path(root)
+        # Do not descend into symlinked directories.
+        dirs[:] = [name for name in dirs if not (root_path / name).is_symlink()]
+        rel = root_path.relative_to(primed)
+        target_dir = dest / rel
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for name in files:
+            src_file = root_path / name
+            if src_file.is_symlink() or not src_file.is_file():
+                continue
+            shutil.copy2(src_file, target_dir / name)
+
+
 def touch_one_selfhost_file(tree: pathlib.Path) -> pathlib.Path:
     victim = tree / "util.kr"
     if not victim.is_file():
@@ -395,14 +422,18 @@ def measure_incremental_selfhost(
     cache: pathlib.Path,
     repeats: int,
     warm: bool,
+    primed: bool = False,
 ) -> dict:
     tree_root = work / "selfhost-edit"
     tree_root.mkdir(parents=True, exist_ok=True)
     src = copy_selfhost(source_root, tree_root)
-    if warm:
-        prime_build(krait, src, work, cache, tree_root, "--unproved", "selfhost-prime")
-    else:
-        measure_build(krait, src, work, cache, tree_root, "--unproved", 1, "selfhost-cold")
+    # When `primed`, `cache` was seeded from a prior selfhost/krait.kr build —
+    # skip the discarded cold/warm prime that previously doubled compile cost.
+    if not primed:
+        if warm:
+            prime_build(krait, src, work, cache, tree_root, "--unproved", "selfhost-prime")
+        else:
+            measure_build(krait, src, work, cache, tree_root, "--unproved", 1, "selfhost-cold")
     touch_one_selfhost_file(tree_root / "selfhost")
     rebuilt = measure_build(
         krait, src, work, cache, tree_root, "--unproved", repeats, "selfhost-edit"
@@ -560,29 +591,69 @@ def measure_compile_block(
     cache_state: str,
     repeats: int,
     quick: bool,
-) -> dict:
+    seed_cache: pathlib.Path | None = None,
+) -> tuple[dict, pathlib.Path | None]:
+    """Measure one cache_state compile block.
+
+    Returns (compile_block, primed_selfhost_cache). The primed cache path is
+    suitable for seeding later states (or selfhost-edit); None in --quick mode.
+
+    For non-quick runs, selfhost/krait.kr is cold-built at most once per
+    bench-baseline invocation: cold measures into a fresh cache; warm alone
+    primes into a dedicated dir then copies; subsequent sections seed via
+    seed_cache_dir copies (never mutating the primed tree).
+    """
     work.mkdir(parents=True, exist_ok=True)
     warm = cache_state == "warm"
     selfhost_cache = work / f"cache-selfhost-{cache_state}"
-    selfhost_cache.mkdir(parents=True, exist_ok=True)
+    primed_out: pathlib.Path | None = None
+
     if quick:
+        # --quick keeps the historical add.kr path (no selfhost-edit reuse).
+        selfhost_cache.mkdir(parents=True, exist_ok=True)
         src = source_root / "examples" / "add.kr"
         cwd = source_root
         label = "quick-add"
         mode = "--unproved"
+        if not src.is_file():
+            raise SystemExit(f"missing compile target {src}")
+        if warm:
+            prime_build(krait, src, work, selfhost_cache, cwd, mode, label)
+        selfhost = measure_build(
+            krait, src, work, selfhost_cache, cwd, mode, repeats, label
+        )
+        selfhost["source"] = str(src.relative_to(source_root))
     else:
         src = source_root / "selfhost" / "krait.kr"
         cwd = source_root
         label = "selfhost-krait"
         mode = "--unproved"
-    if not src.is_file():
-        raise SystemExit(f"missing compile target {src}")
-    if warm:
-        prime_build(krait, src, work, selfhost_cache, cwd, mode, label)
-    selfhost = measure_build(
-        krait, src, work, selfhost_cache, cwd, mode, repeats, label
-    )
-    selfhost["source"] = str(src.relative_to(source_root))
+        if not src.is_file():
+            raise SystemExit(f"missing compile target {src}")
+        if seed_cache is not None:
+            seed_cache_dir(seed_cache, selfhost_cache)
+            selfhost = measure_build(
+                krait, src, work, selfhost_cache, cwd, mode, repeats, label
+            )
+            primed_out = seed_cache
+        elif warm:
+            # Warm-only: one empty-cache prime, then copy into the measured dir.
+            prime_dir = work / "cache-selfhost-prime"
+            prime_dir.mkdir(parents=True, exist_ok=True)
+            prime_build(krait, src, work, prime_dir, cwd, mode, label)
+            seed_cache_dir(prime_dir, selfhost_cache)
+            selfhost = measure_build(
+                krait, src, work, selfhost_cache, cwd, mode, repeats, label
+            )
+            primed_out = prime_dir
+        else:
+            # Cold: the measured build is the single empty-cache selfhost compile.
+            selfhost_cache.mkdir(parents=True, exist_ok=True)
+            selfhost = measure_build(
+                krait, src, work, selfhost_cache, cwd, mode, repeats, label
+            )
+            primed_out = selfhost_cache
+        selfhost["source"] = str(src.relative_to(source_root))
 
     crate_cache = work / f"cache-crate-{cache_state}"
     crate_cache.mkdir(parents=True, exist_ok=True)
@@ -600,7 +671,12 @@ def measure_compile_block(
     incremental: dict = {"crate": crate}
     if not quick:
         host_cache = work / f"cache-selfhost-edit-{cache_state}"
-        host_cache.mkdir(parents=True, exist_ok=True)
+        if primed_out is not None:
+            seed_cache_dir(primed_out, host_cache)
+            edit_primed = True
+        else:
+            host_cache.mkdir(parents=True, exist_ok=True)
+            edit_primed = False
         incremental["selfhost_edit"] = measure_incremental_selfhost(
             krait,
             source_root,
@@ -608,6 +684,7 @@ def measure_compile_block(
             host_cache,
             repeats,
             warm,
+            primed=edit_primed,
         )
 
     examples = measure_examples(
@@ -619,7 +696,10 @@ def measure_compile_block(
         quick,
         warm,
     )
-    return {"selfhost": selfhost, "incremental": incremental, "examples": examples}
+    return (
+        {"selfhost": selfhost, "incremental": incremental, "examples": examples},
+        primed_out,
+    )
 
 
 def append_jsonl(path: pathlib.Path, row: dict) -> None:
@@ -739,6 +819,7 @@ def main() -> int:
         work = pathlib.Path(td)
         # Cold and warm rows both use isolated TemporaryDirectory caches under
         # `work` — never the checkout .krait-cache restored by CI.
+        # One cold selfhost/krait.kr build is reused via seed_cache_dir copies.
         runtime = measure_runtime(
             krait, source_root, work, args.skip_runtime, args.quick, runtime_repeats
         )
@@ -748,10 +829,19 @@ def main() -> int:
         meta_cc = cc_version()
         meta_date = utc_now()
         meta_link = link_flag()
+        seed_cache: pathlib.Path | None = None
         for state in states:
-            compile_block = measure_compile_block(
-                krait, source_root, work / state, state, args.repeats, args.quick
+            compile_block, produced_seed = measure_compile_block(
+                krait,
+                source_root,
+                work / state,
+                state,
+                args.repeats,
+                args.quick,
+                seed_cache=seed_cache,
             )
+            if seed_cache is None and produced_seed is not None:
+                seed_cache = produced_seed
             row = {
                 "schema_version": SCHEMA,
                 "release_tag": args.release_tag,
