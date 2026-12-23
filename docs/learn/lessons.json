@@ -92,6 +92,15 @@
       "examples": [
         {"file": "examples/learn/greet.kr", "check": "ok", "run": false},
         {"file": "examples/learn/greet_main.kr", "check": "ok", "run": true},
+        {"file": "examples/learn/pair.kr", "check": "ok", "run": false},
+        {"file": "examples/learn/grouped_use.kr", "check": "ok", "run": true},
+        {"file": "examples/learn/exports.kr", "check": "ok", "run": false},
+        {"file": "examples/learn/glob_use.kr", "check": "ok", "run": true},
+        {"file": "examples/learn/glob_private.kr", "check": "K0102", "run": false},
+        {"file": "examples/learn/parity_main.kr", "check": "ok", "run": true},
+        {"file": "examples/learn/ambig_a.kr", "check": "ok", "run": false},
+        {"file": "examples/learn/ambig_b.kr", "check": "ok", "run": false},
+        {"file": "examples/learn/ambiguous_import.kr", "check": "K0103", "run": false},
         {"file": "examples/learn/id.kr", "check": "ok", "run": true},
         {"file": "examples/learn/async_add.kr", "check": "ok", "run": true}
       ]

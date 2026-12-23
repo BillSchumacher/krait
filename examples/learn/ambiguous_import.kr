@@ -1,0 +1,8 @@
+mod ambig_a;
+mod ambig_b;
+use ambig_a::*;
+use ambig_b::*;
+
+fn main() -> i32 {
+    f()
+}

@@ -831,6 +831,26 @@ def test_agents_md_and_claude_md(tmp: pathlib.Path) -> None:
         "python3",
         "selfhost/",
         "fail on main",
+        # #192 / #190 R2 / #194 review lessons (grouped/glob docs PR keeps these current)
+        "hiwater_rss",
+        "rss_measure",
+        "FIFO",
+        "LD_PRELOAD",
+        "is_symlink",
+        "pidfile",
+        "headroom",
+        ".done",
+        "telemetry-out",
+        "diag::q",
+        "uutils",
+        "argv[0]",
+        "/bin/true",
+        "misses",
+        "SIGKILL",
+        "127",
+        "process group",
+        "EINTR",
+        "SA_RESTART",
     ):
         if phrase.lower() not in pitfalls.lower():
             raise AssertionError(f"AGENTS.md pitfalls missing {phrase}")

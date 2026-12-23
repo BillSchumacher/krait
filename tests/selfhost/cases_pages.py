@@ -51,6 +51,21 @@ def test_pages_site_builds_learning_guide(tmp: pathlib.Path) -> None:
         raise AssertionError("Pages site should publish examples/learn/first.kr and its HTML view")
     if not (out / "examples.html").is_file() or not (out / "examples" / "add.kr").is_file():
         raise AssertionError("Pages site should publish the example index and tree examples")
+    # Nested learn directory-module members keep their relative path under examples/.
+    for nested in ("parity/even.kr", "parity/odd.kr"):
+        if not (out / "examples" / nested).is_file() or not (out / "examples" / f"{nested}.html").is_file():
+            raise AssertionError(f"Pages site should publish nested learn example {nested}")
+    modules = (out / "09-modules-generics-async.html").read_text(encoding="utf-8")
+    for href in (
+        'href="examples/grouped_use.kr.html"',
+        'href="examples/glob_use.kr.html"',
+        'href="examples/parity_main.kr.html"',
+        'href="examples/ambiguous_import.kr.html"',
+        'href="examples/parity/even.kr.html"',
+        'href="examples/parity/odd.kr.html"',
+    ):
+        if href not in modules:
+            raise AssertionError(f"modules lesson should link published example {href}")
     if not (out / "train.jsonl").is_file() or not (out / "lessons.json").is_file():
         raise AssertionError("Pages site should publish the training index")
 

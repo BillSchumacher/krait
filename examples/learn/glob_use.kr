@@ -1,0 +1,6 @@
+mod exports;
+use exports::*;
+
+fn main() -> i32 {
+    if visible() == 1 { 0 } else { 1 }
+}
