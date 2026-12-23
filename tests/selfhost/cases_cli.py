@@ -168,6 +168,47 @@ def test_build_statement_if_has_no_unused_value_warning(tmp: pathlib.Path) -> No
         raise AssertionError(f"statement if exited {ran.returncode}\n{ran.stdout}\n{ran.stderr}")
 
 
+def test_build_parallel_object_jobs(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "jobs.kr",
+        "fn add(a: i32, b: i32) -> i32 { a + b }\n"
+        "fn main() -> i32 {\n"
+        "    if add(1, 2) == 3 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    out = tmp / "jobs-bin"
+    cache = tmp / "cache"
+    env = os.environ.copy()
+    env["KRAIT_JOBS"] = "2"
+    built = subprocess.run(
+        [
+            KRAIT,
+            "build",
+            src,
+            "--unproved",
+            "--debug",
+            LINK_FLAG,
+            *TARGET_ARGS,
+            "--cache-dir",
+            str(cache),
+            "-o",
+            str(out),
+        ],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert_ok(built, "parallel object build")
+    objects = list((cache / "obj").glob("*.o"))
+    if len(objects) < 2:
+        raise AssertionError(f"parallel build cached {len(objects)} function objects")
+    ran = subprocess.run([str(out)], capture_output=True, text=True, check=False)
+    if ran.returncode != 0:
+        raise AssertionError(f"parallel build exited {ran.returncode}\n{ran.stderr}")
+
+
 def test_cli_opt_levels(tmp: pathlib.Path) -> None:
     src = write_file(
         tmp / "opt.kr",
@@ -360,6 +401,10 @@ def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
     selfcompile = (ROOT / "scripts" / "selfcompile.sh").read_text(encoding="utf-8")
     if "quiet_build" not in selfcompile or "quiet_build" not in bootstrap:
         raise AssertionError("bootstrap should hide unused-value diagnostics from the release compiler")
+    if "KRAIT_SKIP_RELEASE" not in bootstrap:
+        raise AssertionError("CI bootstrap should be able to skip release packaging")
+    if "KRAIT_JOBS" not in readme:
+        raise AssertionError("README should name KRAIT_JOBS for parallel object compiles")
     if (ROOT / "VERSION").exists():
         raise AssertionError("compiler version should come from the git tag, not a VERSION file")
 

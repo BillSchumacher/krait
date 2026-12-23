@@ -56,6 +56,10 @@ def main() -> int:
         print(f"KRAIT_BIN is not executable: {KRAIT}", file=sys.stderr)
         return 1
 
+    # The suite already runs tests together. One clang job per test keeps
+    # those workers from each starting a full set of compiler processes.
+    os.environ.setdefault("KRAIT_JOBS", "1")
+
     filters = sys.argv[1:]
     selected = [
         (name, fn)

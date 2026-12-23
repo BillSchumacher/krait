@@ -54,6 +54,10 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   KRAIT_BIN="$WORKDIR/stage3" KRAIT_TEST_LINK=--dynamic KRAIT_TARGET="$TARGET" "$ROOT/scripts/test-selfhost.sh"
   echo "measure edit-to-binary latency with stage3"
   KRAIT_BIN="$WORKDIR/stage3" KRAIT_TEST_LINK=--dynamic KRAIT_TARGET="$TARGET" python3 "$ROOT/scripts/bench-edit-latency.py"
+  if [[ "${KRAIT_SKIP_RELEASE:-}" == "1" ]]; then
+    echo "skip release packaging"
+    exit 0
+  fi
   echo "release with stage3"
   KRAIT_BIN="$WORKDIR/stage3" \
     KRAIT_SELFHOST_RELEASE=1 \
@@ -72,6 +76,11 @@ KRAIT_BIN="$STAGE3" "$ROOT/scripts/test-selfhost.sh"
 
 echo "measure edit-to-binary latency with ${STAGE3}"
 KRAIT_BIN="$STAGE3" python3 "$ROOT/scripts/bench-edit-latency.py"
+
+if [[ "${KRAIT_SKIP_RELEASE:-}" == "1" ]]; then
+  echo "skip release packaging"
+  exit 0
+fi
 
 echo "release with ${STAGE3}"
 KRAIT_BIN="$STAGE3" \

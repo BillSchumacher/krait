@@ -87,7 +87,14 @@ RUN_CASES = [
 ]
 
 
-def test_restored_programs_build_and_run(tmp: pathlib.Path) -> None:
-    for name, src in RUN_CASES:
+def _restored_test(name: str, src: str):
+    def test(tmp: pathlib.Path) -> None:
         path = write_file(tmp / f"{name}.kr", src + "\n")
         build_and_run(tmp, name, path, extra=["--unproved"])
+
+    test.__name__ = "test_restored_" + name.replace("-", "_")
+    return test
+
+
+for _name, _src in RUN_CASES:
+    globals()[_restored_test(_name, _src).__name__] = _restored_test(_name, _src)
