@@ -421,28 +421,38 @@ def test_rss_compile_patched_launcher_leaves_source_untouched(tmp: pathlib.Path)
         encoding="utf-8",
     )
     # Concurrent sampler (PR #211 R4): SOURCE must stay identity-stable while
-    # compile runs, not only after it returns.
-    samples: list[bool] = []
+    # compile runs, not only after it returns. Flags stay O(1) so the suite
+    # parent does not grow hiwater_rss (Linux wait4 inherits that into children).
+    saw_sample = False
+    saw_mismatch = False
     stop = threading.Event()
+    started = threading.Event()
 
     def _sample_source() -> None:
+        nonlocal saw_sample, saw_mismatch
+        started.set()
         while not stop.is_set():
-            samples.append(rss.SOURCE is before)
+            saw_sample = True
+            if rss.SOURCE is not before:
+                saw_mismatch = True
+                return
 
     sampler = threading.Thread(target=_sample_source, name="rss-source-guard", daemon=True)
     sampler.start()
+    if not started.wait(timeout=5.0):
+        stop.set()
+        sampler.join(timeout=5.0)
+        raise AssertionError("SOURCE sampler did not start")
     try:
         binary = _compile_patched_launcher(rss, patched_src, build)
     finally:
         stop.set()
         sampler.join(timeout=5.0)
-    if not samples:
+    if not saw_sample:
         raise AssertionError("SOURCE sampler collected no concurrent samples")
-    if not all(samples):
-        bad = sum(1 for ok in samples if not ok)
+    if saw_mismatch:
         raise AssertionError(
-            f"rss.SOURCE mutated transiently during patched compile "
-            f"({bad}/{len(samples)} samples)"
+            "rss.SOURCE mutated transiently during patched compile"
         )
     if rss.SOURCE is not before or rss.SOURCE != RSS_C:
         raise AssertionError(
