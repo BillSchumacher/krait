@@ -78,6 +78,13 @@ fn drop_temp(path: str) {
     let _st: i32 = exec("rm", &args);
 }
 
+// Drop the compiler output and success stamp for one unit. A leftover pair
+// can make a later failed clang look successful and poison the object cache.
+fn drop_compile_temps(cpath: str, i: usize) {
+    drop_temp(unit_path(cpath, i, ".o"));
+    drop_temp(unit_path(cpath, i, ".ok"));
+}
+
 fn move_obj(src: str, dst: str) -> i32 {
     let mut args: Buf = buf_new();
     push_arg(&mut args, "-f");
@@ -140,7 +147,7 @@ fn emit_compile(script: &mut Buf, src: str, dst: str, stamp: str, target: str, l
     emit_str(script, " -Wno-unused-value");
     if str_len(target) != 0 {
         emit_str(script, " -target ");
-        emit_str(script, link::canonical_target(target));
+        emit_str(script, sh_quote(link::canonical_target(target)));
     }
     emit_str(script, " -c ");
     emit_str(script, sh_quote(src));
@@ -166,6 +173,7 @@ fn compile_pending(cpath: str, pending: &Buf, target: str, level: i32, root: str
     let mut i: usize = 0;
     while i < n {
         let unit: usize = read_u32(pending, i);
+        drop_compile_temps(cpath, unit);
         emit_compile(&mut script, unit_path(cpath, unit, ".c"), unit_path(cpath, unit, ".o"), unit_path(cpath, unit, ".ok"), target, level);
         emit_str(&mut script, "n=$((n+1))");
         util::emit_nl(&mut script);
@@ -231,7 +239,7 @@ fn drop_units(cpath: str, total: usize) {
     let mut i: usize = 0;
     while i < total {
         drop_temp(unit_path(cpath, i, ".c"));
-        drop_temp(unit_path(cpath, i, ".ok"));
+        drop_compile_temps(cpath, i);
         i = i + 1;
     }
 }
