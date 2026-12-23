@@ -1,6 +1,6 @@
 # Packages and version ranges
 
-**Goal.** Lock a package with `krait pkg`, pin dependencies by git tag, and use SemVer or CalVer version ranges.
+**Goal.** Lock a package with `krait pkg`, pin dependencies by git tag, and use SemVer version ranges.
 
 ## Manifest and lock
 
@@ -13,7 +13,7 @@ name = "app"
 
 [dependencies]
 util = "deps/util"
-"github.com/example/core" = "^26.12.0"
+"github.com/example/core" = "^1.2.0"
 ```
 
 - A path dependency contains `/` or starts with `.`.
@@ -26,25 +26,24 @@ krait pkg
 
 ## Exact pins and ranges
 
-Constraints accept SemVer (`0.1.11`, `1.2.3`) and CalVer (`26.12.0`, `27.1.0`, `26.12.1rc1`). Tags keep a leading `v`.
+Constraints accept SemVer (`0.1.11`, `1.2.3`, `1.0.0-rc.1`). Tags keep a leading `v`.
 
 | Constraint | Meaning |
 |---|---|
 | `v0.1.11` or `=0.1.11` | Exact pin |
 | `>=0.1.11, <0.2.0` | Inclusive lower and exclusive upper bound |
 | `^0.1.10` | Compatible range (`>=0.1.10, <0.2.0` on `0.x`) |
-| `~26.12.0` | Patch/release window (`>=26.12.0, <26.13.0`) |
-| `>=26.12.1rc1` | Includes prereleases for that bound |
+| `~1.2.0` | Patch window (`>=1.2.0, <1.3.0`) |
+| `>=1.0.0-rc.1, <1.0.0` | Includes prereleases for that bound |
 
-Prereleases order as `26.12.1rc1 < 26.12.1rc2 < 26.12.1`. A requirement without an `rc` does not select prereleases. Malformed versions, malformed ranges, and unsatisfiable constraints fail with a non-zero exit.
+Prereleases order as `1.0.0-rc.1 < 1.0.0-rc.2 < 1.0.0-rc.10 < 1.0.0`. A stable constraint (`^`, `~`, `>=`, `<=`, `<`, `>`, or an exact pin without `-rc.N`) never selects a `-rc.N` tag. Opt into a prerelease with an exact pin (`=1.0.0-rc.1` or `1.0.0-rc.1`) or a bound that names a `-rc.N` on the same major.minor.patch. Malformed versions, malformed ranges, and unsatisfiable constraints fail with a non-zero exit.
 
 ## Release tags
 
-Krait releases accept legacy `v0.x.y` and CalVer `vYY.M.N` or `vYY.M.NrcX`:
+Krait releases use SemVer `vMAJOR.MINOR.PATCH` with optional `-rc.N`:
 
-- `YY` is a two-digit year
-- `M` is month `1`–`12` with no leading zero
-- `N` is the 0-based release counter
-- `rcX` is an optional release candidate with `X >= 1`
+- `MAJOR`, `MINOR`, and `PATCH` are non-negative integers
+- `-rc.N` is an optional release candidate with `N >= 1` and no leading zero
+- `-rc.N` tags are marked prerelease on GitHub Releases
 
-Examples: `v0.1.11`, `v26.12.0`, `v27.1.0`, `v26.12.1rc1`. Tags such as `v27.01.0`, `v26.13.0`, `v26.0.0`, and `v26.12.0rc0` are rejected.
+Examples: `v0.1.11`, `v1.0.0`, `v1.0.0-rc.1`, `v1.0.0-rc.10`. Tags such as `v26.12.1rc1`, `v1.0.0-rc.0`, `v1.0.0-rc.01`, and shell-unsafe strings are rejected.

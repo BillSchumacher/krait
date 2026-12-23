@@ -1,6 +1,6 @@
 // Compiler and package versions come from git tags, not from a committed file.
-// Exact tags are SemVer or CalVer (vYY.M.N[rcX]). An untagged checkout uses
-// the short commit so local and CI builds still have a name.
+// Exact tags are SemVer vMAJOR.MINOR.PATCH with optional -rc.N. An untagged
+// checkout uses the short commit so local and CI builds still have a name.
 mod util;
 mod ver_range;
 use util::emit_str;

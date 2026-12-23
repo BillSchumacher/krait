@@ -4,4 +4,4 @@ name = "app"
 
 [dependencies]
 util = "deps/util"
-"github.com/example/core" = "^26.12.0"
+"github.com/example/core" = "^1.2.0"

@@ -11,15 +11,7 @@ DIST="${KRAIT_DIST:-$ROOT/dist}"
 TARGET="${KRAIT_TARGET:-linux-amd64}"
 VERSION=""
 if TAG="$(git -C "${ROOT}" describe --exact-match --tags HEAD 2>/dev/null)"; then
-  legacy_ok=0
-  calver_ok=0
-  if [[ "${TAG}" =~ ^v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-    legacy_ok=1
-  fi
-  if [[ "${TAG}" =~ ^v[0-9]{2}\.(1[0-2]|[1-9])\.(0|[1-9][0-9]*)(rc[1-9][0-9]*)?$ ]]; then
-    calver_ok=1
-  fi
-  if [[ "${legacy_ok}" -eq 1 || "${calver_ok}" -eq 1 ]]; then
+  if [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]; then
     VERSION="${TAG#v}"
   fi
 fi
