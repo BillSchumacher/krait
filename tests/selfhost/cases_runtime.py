@@ -1,4 +1,4 @@
-"""Runtime I/O, Buf growth, and print allocation tests.
+"""Runtime I/O, Buf growth, print allocation, and spawn tests.
 
 License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
 """
@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import os
 import pathlib
+import platform
+import re
 import subprocess
 import sys
 
@@ -395,3 +397,363 @@ def test_runtime_emitted_c_alloc_and_scratch(tmp: pathlib.Path) -> None:
     guard_at = grow_buf.find("return 1")
     if double_at >= 0 and (guard_at < 0 or guard_at > double_at):
         raise AssertionError("grow_buf doubles capacity before an overflow guard")
+
+
+def push_cstr_helpers() -> str:
+    return (
+        "fn push_cstr(b: &mut Buf, s: str) {\n"
+        "    let mut i: usize = 0;\n"
+        "    while i < str_len(s) {\n"
+        "        buf_push(b, str_byte(s, i));\n"
+        "        i = i + 1;\n"
+        "    }\n"
+        "    buf_push(b, 0);\n"
+        "}\n"
+    )
+
+
+def host_runtime_sources() -> list[pathlib.Path]:
+    """Host-OS/arch runtime files used by the linker (never hardcode amd64 on Darwin)."""
+    mach = platform.machine()
+    if sys.platform == "darwin":
+        return [ROOT / "selfhost" / "rt_darwin.c"]
+    if mach in ("arm64", "aarch64"):
+        return [ROOT / "selfhost" / "rt_arm64.s"]
+    return [ROOT / "selfhost" / "rt_amd64.s"]
+
+
+def asm_or_c_fn_body(text: str, name: str) -> str:
+    """Return the body of `name` from assembly or C runtime sources."""
+    c_sig = f"int {name}("
+    c_at = text.find(c_sig)
+    if c_at >= 0:
+        return extract_fn(text, c_sig)
+    label = f"{name}:"
+    start = text.find(label)
+    if start < 0:
+        raise AssertionError(f"missing {name} in runtime source")
+    rest = text[start + len(label) :]
+    end_markers = [
+        rest.find("\n.globl "),
+        rest.find("\n.bss"),
+        rest.find("\n.data"),
+        rest.find("\n.text"),
+    ]
+    ends = [m for m in end_markers if m >= 0]
+    end = min(ends) if ends else len(rest)
+    return rest[:end]
+
+
+def test_runtime_sys_spawn_path_exit_missing(tmp: pathlib.Path) -> None:
+    src = (
+        push_cstr_helpers()
+        + "fn main() -> i32 {\n"
+        "    let mut empty: Buf = buf_new();\n"
+        '    let st_true: i32 = exec("true", &empty);\n'
+        "    if st_true != 0 { return 10; }\n"
+        "    let mut a42: Buf = buf_new();\n"
+        '    push_cstr(&mut a42, "-c");\n'
+        '    push_cstr(&mut a42, "exit 42");\n'
+        '    let st42: i32 = exec("/bin/sh", &a42);\n'
+        "    if st42 != 42 { return 11; }\n"
+        '    let stmiss: i32 = exec("krait_missing_executable_zzz", &empty);\n'
+        "    if stmiss != 127 { return 12; }\n"
+        "    0\n"
+        "}\n"
+    )
+    bin_path, _ = build_runtime_bin(tmp, "spawn_path_exit", src)
+    ran = run_bin(bin_path)
+    if ran.returncode != 0:
+        raise AssertionError(
+            f"spawn path/exit/missing failed exit={ran.returncode}\n{ran.stderr}"
+        )
+
+
+def test_runtime_sys_spawn_signal_returns_one(tmp: pathlib.Path) -> None:
+    """krait_sys_spawn maps signal death to 1 (unlike test_os__krait_sh)."""
+    src = (
+        push_cstr_helpers()
+        + "fn main() -> i32 {\n"
+        "    let mut args: Buf = buf_new();\n"
+        '    push_cstr(&mut args, "-c");\n'
+        '    push_cstr(&mut args, "kill -TERM $$");\n'
+        '    exec("/bin/sh", &args)\n'
+        "}\n"
+    )
+    bin_path, _ = build_runtime_bin(tmp, "spawn_signal", src)
+    ran = run_bin(bin_path)
+    if ran.returncode != 1:
+        raise AssertionError(
+            f"signal death must map to exit 1, got {ran.returncode}\n{ran.stderr}"
+        )
+
+
+def test_runtime_sys_spawn_inherits_environ(tmp: pathlib.Path) -> None:
+    src = (
+        push_cstr_helpers()
+        + "fn main() -> i32 {\n"
+        "    let mut args: Buf = buf_new();\n"
+        '    push_cstr(&mut args, "-c");\n'
+        '    push_cstr(&mut args, "test x$KRAIT_SPAWN_ENV = xspawn-ok");\n'
+        '    exec("/bin/sh", &args)\n'
+        "}\n"
+    )
+    bin_path, _ = build_runtime_bin(tmp, "spawn_env", src)
+    env = os.environ.copy()
+    env["KRAIT_SPAWN_ENV"] = "spawn-ok"
+    ok = subprocess.run(
+        [str(bin_path)],
+        cwd=tmp,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        check=False,
+    )
+    if ok.returncode != 0:
+        raise AssertionError(
+            f"spawn should inherit environ, got {ok.returncode}\n{ok.stderr}"
+        )
+    env["KRAIT_SPAWN_ENV"] = "wrong"
+    bad = subprocess.run(
+        [str(bin_path)],
+        cwd=tmp,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        check=False,
+    )
+    if bad.returncode == 0:
+        raise AssertionError("spawn child saw unexpected KRAIT_SPAWN_ENV value")
+
+
+def test_runtime_sys_spawn_uses_posix_spawnp(tmp: pathlib.Path) -> None:
+    """Static guard: every backend spawn path uses posix_spawnp, not fork."""
+    _ = tmp
+    paths = [
+        ROOT / "selfhost" / "rt_arm64.s",
+        ROOT / "selfhost" / "rt_amd64.s",
+        ROOT / "selfhost" / "rt_darwin.c",
+    ]
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        if "posix_spawnp" not in text:
+            raise AssertionError(f"{path.name} must reference posix_spawnp")
+        body = asm_or_c_fn_body(text, "krait_sys_spawn")
+        if "posix_spawnp" not in body:
+            raise AssertionError(f"{path.name} krait_sys_spawn must call posix_spawnp")
+        # Reject fork in the spawn body (C fork(), asm bl fork / call fork).
+        if re.search(r"\bfork\b", body):
+            raise AssertionError(f"{path.name} krait_sys_spawn must not call fork")
+        # Linux amd64 raw fork is syscall 57; keep the check scoped to spawn.
+        if path.name == "rt_amd64.s":
+            if re.search(r"\$57\b", body) or re.search(r"\b57,\s*%eax\b", body):
+                raise AssertionError(
+                    "rt_amd64.s krait_sys_spawn must not use syscall 57 (fork)"
+                )
+        # Header comments on the asm backends should match the implementation.
+        if path.suffix == ".s" and "posix_spawnp" not in text.splitlines()[2]:
+            raise AssertionError(
+                f"{path.name} header comment should say posix_spawnp, not fork/exec"
+            )
+
+
+def test_runtime_sys_spawn_shared_pic_links(tmp: pathlib.Path) -> None:
+    """posix_spawnp + environ must link under -shared -fPIC on the host."""
+    runtime = host_runtime_sources()[0]
+    src = tmp / "spawn_pic.c"
+    src.write_text(
+        "int krait_sys_spawn(unsigned long, unsigned long);\n"
+        "int spawn_probe(unsigned long path, unsigned long argv) {\n"
+        "    return krait_sys_spawn(path, argv);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    out = tmp / "spawn_pic.so"
+    cmd = ["clang", "-shared", "-fPIC", str(src), str(runtime), "-o", str(out)]
+    linked = subprocess.run(
+        cmd,
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if linked.returncode != 0:
+        raise AssertionError(
+            f"shared -fPIC link with {runtime.name} failed\n"
+            f"stdout={linked.stdout}\nstderr={linked.stderr}"
+        )
+    if not out.is_file():
+        raise AssertionError(f"missing shared object {out}")
+
+
+def write_exec(path: pathlib.Path, body: str) -> None:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def spawn_exit_src(path: str, extra_args: list[str] | None = None) -> str:
+    """Krait program that execs `path` and returns the spawn status."""
+    lines = [
+        push_cstr_helpers(),
+        "fn main() -> i32 {",
+        "    let mut args: Buf = buf_new();",
+    ]
+    for arg in extra_args or []:
+        if '"' in arg or "\\" in arg:
+            raise AssertionError(f"arg is not a safe Krait string: {arg}")
+        lines.append(f'    push_cstr(&mut args, "{arg}");')
+    if '"' in path or "\\" in path:
+        raise AssertionError(f"path is not a safe Krait string: {path}")
+    lines.append(f'    exec("{path}", &args)')
+    lines.append("}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def run_spawn_expect(
+    tmp: pathlib.Path,
+    name: str,
+    path: str,
+    expect: int,
+    extra_args: list[str] | None = None,
+    cwd: pathlib.Path | None = None,
+    env: dict[str, str] | None = None,
+) -> None:
+    src = spawn_exit_src(path, extra_args)
+    bin_path, _ = build_runtime_bin(tmp, name, src)
+    ran = subprocess.run(
+        [str(bin_path)],
+        cwd=cwd if cwd is not None else tmp,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        check=False,
+    )
+    if ran.returncode != expect:
+        raise AssertionError(
+            f"{name}: exec({path!r}) expected {expect}, got {ran.returncode}\n"
+            f"stderr={ran.stderr}"
+        )
+
+
+def test_runtime_sys_spawn_noshebang_enoexec(tmp: pathlib.Path) -> None:
+    """posix_spawnp ENOEXEC must fall back to /bin/sh like execvp (main ABI)."""
+    noshebang = tmp / "noshebang.sh"
+    write_exec(noshebang, "exit 31\n")
+    text_args = tmp / "text_args.sh"
+    write_exec(text_args, "exit $1\n")
+    empty = tmp / "empty_exec"
+    empty.write_bytes(b"")
+    empty.chmod(0o755)
+    shebang = tmp / "shebang.sh"
+    write_exec(shebang, "#!/bin/sh\nexit 33\n")
+
+    run_spawn_expect(tmp, "enoexec_abs", krait_path(noshebang), 31)
+    run_spawn_expect(
+        tmp, "enoexec_dot", "./noshebang.sh", 31, cwd=tmp
+    )
+    run_spawn_expect(
+        tmp, "enoexec_args", krait_path(text_args), 44, extra_args=["44"]
+    )
+    run_spawn_expect(tmp, "enoexec_empty", krait_path(empty), 0)
+    run_spawn_expect(tmp, "enoexec_shebang", krait_path(shebang), 33)
+
+    # Directory and non-executable paths stay 127.
+    run_spawn_expect(tmp, "enoexec_dir", krait_path(tmp), 127)
+    noexec = tmp / "not_exec.sh"
+    noexec.write_text("exit 9\n", encoding="utf-8")
+    noexec.chmod(0o644)
+    run_spawn_expect(tmp, "enoexec_eacces", krait_path(noexec), 127)
+
+
+def test_runtime_sys_spawn_noshebang_path_lookup(tmp: pathlib.Path) -> None:
+    """Bare PATH name without #! must resolve and pass the script path to /bin/sh."""
+    bindir = tmp / "pathbin"
+    bindir.mkdir()
+    script = bindir / "krait_noshebang_path"
+    write_exec(script, "exit $1\n")
+    env = os.environ.copy()
+    env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
+    run_spawn_expect(
+        tmp,
+        "enoexec_path",
+        "krait_noshebang_path",
+        44,
+        extra_args=["44"],
+        env=env,
+    )
+
+    # A directory with the same name earlier on PATH must be skipped.
+    dir1 = tmp / "pathdir1"
+    dir2 = tmp / "pathdir2"
+    dir1.mkdir()
+    dir2.mkdir()
+    shadow = dir1 / "krait_noshebang_shadow"
+    shadow.mkdir()
+    shadow.chmod(0o755)
+    write_exec(dir2 / "krait_noshebang_shadow", "exit $1\n")
+    env_shadow = os.environ.copy()
+    env_shadow["PATH"] = (
+        str(dir1) + os.pathsep + str(dir2) + os.pathsep + env_shadow.get("PATH", "")
+    )
+    run_spawn_expect(
+        tmp,
+        "enoexec_path_dir_shadow",
+        "krait_noshebang_shadow",
+        44,
+        extra_args=["44"],
+        env=env_shadow,
+    )
+
+
+def test_runtime_sys_spawn_noshebang_empty_path(tmp: pathlib.Path) -> None:
+    """PATH='' and empty ':' components mean '.'; only unset PATH uses /bin:/usr/bin."""
+    cwd = tmp / "empty_path_cwd"
+    cwd.mkdir()
+    write_exec(cwd / "krait_empty_path_script", "exit $1\n")
+    missing = tmp / "empty_path_missing"
+    missing.mkdir()
+
+    env_empty = os.environ.copy()
+    env_empty["PATH"] = ""
+    run_spawn_expect(
+        tmp,
+        "enoexec_path_empty",
+        "krait_empty_path_script",
+        44,
+        extra_args=["44"],
+        cwd=cwd,
+        env=env_empty,
+    )
+
+    env_unset = os.environ.copy()
+    env_unset.pop("PATH", None)
+    run_spawn_expect(
+        tmp,
+        "enoexec_path_unset",
+        "krait_empty_path_script",
+        127,
+        extra_args=["44"],
+        cwd=cwd,
+        env=env_unset,
+    )
+
+    for name, path_value in (
+        ("enoexec_path_lead_colon", f":{missing}"),
+        ("enoexec_path_trail_colon", f"{missing}:"),
+        ("enoexec_path_mid_colon", f"{missing}::{missing}"),
+    ):
+        env_colon = os.environ.copy()
+        env_colon["PATH"] = path_value
+        run_spawn_expect(
+            tmp,
+            name,
+            "krait_empty_path_script",
+            44,
+            extra_args=["44"],
+            cwd=cwd,
+            env=env_colon,
+        )
