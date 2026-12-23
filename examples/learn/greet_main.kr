@@ -1,0 +1,5 @@
+mod greet;
+
+fn main() -> i32 {
+    if str_len(greet::message()) == 5 { 0 } else { 1 }
+}

@@ -18,6 +18,10 @@ krait build examples/add.kr --target linux-amd64 --static -o /tmp/add
 /tmp/add
 ```
 
+## Learn
+
+The how-to guide is [docs/learn/README.md](docs/learn/README.md). It teaches the language from complete programs under `examples/learn/`, including the diagnostics a failed check reports. [docs/learn/train.jsonl](docs/learn/train.jsonl) stores the same programs as instruction and completion pairs for training a model that writes Krait.
+
 ## License
 
 Krait is licensed under the **MIT + NO CLAUDE License (MITNC-1.0)**, SPDX identifier `LicenseRef-MITNC-1.0`. MITNC means **MIT No Claude**: MIT-style terms for everyone except Anthropic, PBC, its affiliates, crawlers, training and evaluation pipelines, products, and models including Claude and Claude Code.
@@ -124,6 +128,8 @@ CI downloads the `v0.1.10` self-hosted binary across `linux-amd64`, `linux-arm64
 - `scripts/ci-bootstrap.sh` — download the pinned release binary, bootstrap, test, and package
 - `tests/selfhost/` — the standalone compiler suite
 - `examples/` — sample programs
+- `examples/learn/` — programs used by the learning guide
+- `docs/learn/` — how-to lessons and the training corpus
 - `python/krait_runtime` — a thin ctypes wrapper over the proved C ABI
 - `docs/REMAINING.md` — planned compiler work that is still open, in implementation order
 - `plugins/krait/` — Grok Build plugin with `.lsp.json` and the diagnostic skill

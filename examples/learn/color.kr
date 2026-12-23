@@ -1,0 +1,13 @@
+enum Color { Red, Green, Blue }
+
+fn code(c: Color) -> i32 {
+    match c {
+        Color::Red => 1,
+        Color::Green => 2,
+        _ => 3,
+    }
+}
+
+fn main() -> i32 {
+    if code(Color::Green) == 2 { 0 } else { 1 }
+}

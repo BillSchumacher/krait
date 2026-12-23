@@ -1,0 +1,5 @@
+fn main() -> i32 {
+    let mut b: Buf = buf_new();
+    buf_push(&mut b, 7);
+    if buf_len(&b) == 1 { 0 } else { 1 }
+}

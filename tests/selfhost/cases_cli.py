@@ -306,7 +306,7 @@ def test_edit_latency_benchmark_reports_measurement(tmp: pathlib.Path) -> None:
 
 def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
     _ = tmp
-    for name in ["README.md", "docs/SPEC.md", "docs/RETIRING_RUST.md"]:
+    for name in ["README.md", "docs/SPEC.md", "docs/RETIRING_RUST.md", "docs/learn/README.md"]:
         text = (ROOT / name).read_text(encoding="utf-8")
         for phrase in ["krait check", "krait build", "krait test", "krait axioms"]:
             if phrase not in text:
@@ -316,6 +316,8 @@ def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     if "v0.1.10" not in readme:
         raise AssertionError("README should name the v0.1.10 release binary used to bootstrap")
+    if "docs/learn/README.md" not in readme:
+        raise AssertionError("README should point at the learning guide")
     remaining = (ROOT / "docs" / "REMAINING.md").read_text(encoding="utf-8")
     if "JSON diagnostics" not in remaining:
         raise AssertionError("REMAINING.md should name JSON diagnostics")

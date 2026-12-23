@@ -10,5 +10,8 @@ __pycache__/
 !selfhost/rt_amd64.s
 !selfhost/rt_arm64.s
 *.axioms.json
+*.smt2
+*.smt2.out
+*.smt2.sha
 .DS_Store
 Cargo.lock.bak

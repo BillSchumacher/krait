@@ -1,0 +1,8 @@
+fn widen(x: bf16) -> f32 {
+    x.to::<f32>()
+}
+
+fn main() -> i32 {
+    let x: bf16 = 1.5;
+    if widen(x) == 1.5 { 0 } else { 1 }
+}

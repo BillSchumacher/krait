@@ -1,0 +1,12 @@
+async fn add(a: i32, b: i32) -> i32
+    requires { a >= 0 && a <= 1000 && b >= 0 && b <= 1000 }
+{
+    a + b
+}
+
+fn main() -> i32 {
+    let f: Future = add(2, 3);
+    let p: PinnedFuture = pin(f);
+    let s: i32 = block_on(p);
+    if s == 5 { 0 } else { 1 }
+}
