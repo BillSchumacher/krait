@@ -34,7 +34,7 @@ jobs:
             require_static: "0"
     steps:
       - uses: actions/checkout@v4
-      - name: Check tag matches VERSION
+      - name: Check release tag
         run: |
           chmod +x scripts/check-release-tag.sh scripts/ci-bootstrap.sh scripts/release.sh scripts/selfcompile.sh scripts/verify-selfhost-bootstrap.sh scripts/test-selfhost.sh
           ./scripts/check-release-tag.sh

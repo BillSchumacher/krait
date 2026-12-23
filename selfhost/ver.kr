@@ -1,0 +1,195 @@
+// Compiler and package versions come from git tags, not from a committed file.
+// An exact vMAJOR.MINOR.PATCH tag is the version. An untagged checkout uses
+// the short commit so local and CI builds still have a name.
+mod util;
+use util::emit_str;
+
+fn push_arg(args: &mut Buf, s: str) {
+    let mut i: usize = 0;
+    while i < str_len(s) {
+        buf_push(args, str_byte(s, i));
+        i = i + 1;
+    }
+    buf_push(args, 0);
+}
+
+fn quote(path: str) -> str {
+    let mut b: Buf = buf_new();
+    buf_push(&mut b, 39);
+    let mut i: usize = 0;
+    while i < str_len(path) {
+        let ch: u8 = str_byte(path, i);
+        if ch != 39 { buf_push(&mut b, ch); }
+        i = i + 1;
+    }
+    buf_push(&mut b, 39);
+    buf_str(&b)
+}
+
+fn trim_line(s: str) -> str {
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < str_len(s) {
+        let ch: u8 = str_byte(s, i);
+        if ch == 10 || ch == 13 { return buf_str(&b); }
+        buf_push(&mut b, ch);
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn capture(cmd: str, outp: str) -> str {
+    let mut full: Buf = buf_new();
+    emit_str(&mut full, "( ");
+    emit_str(&mut full, cmd);
+    emit_str(&mut full, " ) > ");
+    emit_str(&mut full, quote(outp));
+    emit_str(&mut full, " 2>/dev/null");
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-c");
+    push_arg(&mut args, buf_str(&full));
+    let st: i32 = exec("/bin/sh", &args);
+    if st != 0 { return ""; }
+    if file_ok(outp) == 0 { return ""; }
+    trim_line(read_file(outp))
+}
+
+fn is_digit(ch: u8) -> i32 {
+    if ch >= 48 && ch <= 57 { return 1; }
+    0
+}
+
+fn is_tag(tag: str) -> i32 {
+    if str_len(tag) < 6 { return 0; }
+    if str_byte(tag, 0) != 118 { return 0; }
+    let mut i: usize = 1;
+    let mut dots: usize = 0;
+    let mut digits: usize = 0;
+    while i < str_len(tag) {
+        let ch: u8 = str_byte(tag, i);
+        if ch == 46 {
+            if digits == 0 { return 0; }
+            dots = dots + 1;
+            digits = 0;
+        } else if is_digit(ch) == 1 {
+            digits = digits + 1;
+        } else {
+            return 0;
+        }
+        i = i + 1;
+    }
+    if dots != 2 || digits == 0 { return 0; }
+    1
+}
+
+fn strip_v(tag: str) -> str {
+    if str_len(tag) == 0 || str_byte(tag, 0) != 118 { return tag; }
+    let mut b: Buf = buf_new();
+    let mut i: usize = 1;
+    while i < str_len(tag) {
+        buf_push(&mut b, str_byte(tag, i));
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn exact_tag_in(dir: str) -> str {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "git -C ");
+    emit_str(&mut cmd, quote(dir));
+    emit_str(&mut cmd, " describe --exact-match --tags HEAD");
+    let tag: str = capture(buf_str(&cmd), ".krait-cache/git-tag.txt");
+    if is_tag(tag) == 0 { return ""; }
+    tag
+}
+
+fn commit_in(dir: str) -> str {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "git -C ");
+    emit_str(&mut cmd, quote(dir));
+    emit_str(&mut cmd, " rev-parse HEAD");
+    let got: str = capture(buf_str(&cmd), ".krait-cache/git-commit.txt");
+    if str_len(got) != 40 { return ""; }
+    got
+}
+
+fn short_commit_in(dir: str) -> str {
+    let full: str = commit_in(dir);
+    if str_len(full) < 12 { return ""; }
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < 12 {
+        buf_push(&mut b, str_byte(full, i));
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn hex64(text: str) -> str {
+    if str_len(text) < 64 { return ""; }
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < 64 {
+        let ch: u8 = str_byte(text, i);
+        let digit: i32 = if ch >= 48 && ch <= 57 { 1 } else { 0 };
+        let lower: i32 = if ch >= 97 && ch <= 102 { 1 } else { 0 };
+        if digit == 0 && lower == 0 { return ""; }
+        buf_push(&mut b, ch);
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn git_clean(dir: str) -> i32 {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "git -C ");
+    emit_str(&mut cmd, quote(dir));
+    emit_str(&mut cmd, " status --porcelain");
+    let mut full: Buf = buf_new();
+    emit_str(&mut full, "( ");
+    emit_str(&mut full, buf_str(&cmd));
+    emit_str(&mut full, " ) > ");
+    emit_str(&mut full, quote(".krait-cache/git-status.txt"));
+    emit_str(&mut full, " 2>/dev/null");
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-c");
+    push_arg(&mut args, buf_str(&full));
+    if exec("/bin/sh", &args) != 0 { return 0; }
+    if file_ok(".krait-cache/git-status.txt") == 0 { return 0; }
+    if str_len(trim_line(read_file(".krait-cache/git-status.txt"))) != 0 { return 0; }
+    1
+}
+
+fn tree_sha256(dir: str) -> str {
+    if git_clean(dir) == 0 { return ""; }
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "git -C ");
+    emit_str(&mut cmd, quote(dir));
+    emit_str(&mut cmd, " archive --format=tar HEAD | if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi");
+    hex64(capture(buf_str(&cmd), ".krait-cache/pkg-sha.txt"))
+}
+
+fn ensure_cache() -> i32 {
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-p");
+    push_arg(&mut args, ".krait-cache");
+    exec("mkdir", &args)
+}
+
+fn release_version() -> str {
+    let _ready: i32 = ensure_cache();
+    let tag: str = exact_tag_in(".");
+    if str_len(tag) != 0 { return strip_v(tag); }
+    short_commit_in(".")
+}
+
+fn compiler_version() -> str {
+    let _ready: i32 = ensure_cache();
+    if file_ok("selfhost/krait.kr") == 1 {
+        let tag: str = exact_tag_in(".");
+        if str_len(tag) != 0 { return strip_v(tag); }
+        let commit: str = short_commit_in(".");
+        if str_len(commit) != 0 { return commit; }
+    }
+    "unknown"
+}
