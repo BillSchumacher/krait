@@ -1,0 +1,6 @@
+// expect-error K0201
+fn add(a: i32, b: i32) -> i32 { a + b }
+fn main() -> i32 {
+    let s: bool = add(2, 3);
+    if s { 0 } else { 1 }
+}

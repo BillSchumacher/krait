@@ -1,0 +1,401 @@
+// Host helpers for the native test runner: quoting, temp dirs, clocks, and walks.
+// Every interpolated path is POSIX-quoted before it reaches /bin/sh.
+mod util;
+use util::emit_byte;
+use util::emit_str;
+use util::emit_usize;
+
+fn str_eq(a: str, b: str) -> bool {
+    if str_len(a) != str_len(b) { return false; }
+    let mut i: usize = 0;
+    while i < str_len(a) {
+        if str_byte(a, i) != str_byte(b, i) { return false; }
+        i = i + 1;
+    }
+    true
+}
+
+fn has_sub(s: str, pat: str) -> bool {
+    let sn: usize = str_len(s);
+    let pn: usize = str_len(pat);
+    if pn == 0 { return true; }
+    if pn > sn { return false; }
+    let mut i: usize = 0;
+    while i + pn <= sn {
+        let mut ok: i32 = 1;
+        let mut j: usize = 0;
+        while j < pn {
+            if str_byte(s, i + j) != str_byte(pat, j) { ok = 0; }
+            j = j + 1;
+        }
+        if ok == 1 { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn starts_with(s: str, pref: str) -> bool {
+    let n: usize = str_len(pref);
+    if n > str_len(s) { return false; }
+    let mut i: usize = 0;
+    while i < n {
+        if str_byte(s, i) != str_byte(pref, i) { return false; }
+        i = i + 1;
+    }
+    true
+}
+
+fn ends_with(s: str, suf: str) -> bool {
+    let n: usize = str_len(s);
+    let m: usize = str_len(suf);
+    if m > n { return false; }
+    let mut i: usize = 0;
+    while i < m {
+        if str_byte(s, n - m + i) != str_byte(suf, i) { return false; }
+        i = i + 1;
+    }
+    true
+}
+
+fn join2(a: str, b: str) -> str {
+    let mut out: Buf = buf_new();
+    emit_str(&mut out, a);
+    if str_len(a) > 0 && str_byte(a, str_len(a) - 1) != 47 { emit_byte(&mut out, 47); }
+    emit_str(&mut out, b);
+    buf_str(&out)
+}
+
+fn basename(path: str) -> str {
+    let n: usize = str_len(path);
+    let mut last: usize = 0;
+    let mut i: usize = 0;
+    while i < n {
+        if str_byte(path, i) == 47 { last = i + 1; }
+        i = i + 1;
+    }
+    slice(path, last, n)
+}
+
+fn dirname(path: str) -> str {
+    let n: usize = str_len(path);
+    let mut last: usize = n;
+    let mut i: usize = 0;
+    while i < n {
+        if str_byte(path, i) == 47 { last = i; }
+        i = i + 1;
+    }
+    if last == n { return "."; }
+    if last == 0 { return "/"; }
+    slice(path, 0, last)
+}
+
+fn slice(s: str, a: usize, b: usize) -> str {
+    let mut out: Buf = buf_new();
+    let mut i: usize = a;
+    while i < b && i < str_len(s) {
+        buf_push(&mut out, str_byte(s, i));
+        i = i + 1;
+    }
+    buf_str(&out)
+}
+
+fn push_arg(args: &mut Buf, s: str) {
+    let mut i: usize = 0;
+    while i < str_len(s) {
+        buf_push(args, str_byte(s, i));
+        i = i + 1;
+    }
+    buf_push(args, 0);
+}
+
+fn sh_quote(path: str) -> str {
+    let mut b: Buf = buf_new();
+    buf_push(&mut b, 39);
+    let mut i: usize = 0;
+    while i < str_len(path) {
+        let ch: u8 = str_byte(path, i);
+        if ch == 39 {
+            buf_push(&mut b, 39);
+            buf_push(&mut b, 92);
+            buf_push(&mut b, 39);
+            buf_push(&mut b, 39);
+        } else {
+            buf_push(&mut b, ch);
+        }
+        i = i + 1;
+    }
+    buf_push(&mut b, 39);
+    buf_str(&b)
+}
+
+fn sh(cmd: str) -> i32 {
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-c");
+    push_arg(&mut args, cmd);
+    exec("/bin/sh", &args)
+}
+
+fn capture(cmd: str, outp: str) -> str {
+    let mut full: Buf = buf_new();
+    emit_str(&mut full, "( ");
+    emit_str(&mut full, cmd);
+    emit_str(&mut full, " ) > ");
+    emit_str(&mut full, sh_quote(outp));
+    if sh(buf_str(&full)) != 0 { return ""; }
+    if file_ok(outp) == 0 { return ""; }
+    read_file(outp)
+}
+
+fn trim_nl(s: str) -> str {
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < str_len(s) {
+        let ch: u8 = str_byte(s, i);
+        if ch == 10 || ch == 13 { return buf_str(&b); }
+        buf_push(&mut b, ch);
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn parse_usize(s: str) -> usize {
+    let mut n: usize = 0;
+    let mut i: usize = 0;
+    let t: str = trim_nl(s);
+    while i < str_len(t) {
+        let ch: u8 = str_byte(t, i);
+        if ch < 48 || ch > 57 { return n; }
+        n = n * 10 + ((ch - 48) as usize);
+        i = i + 1;
+    }
+    n
+}
+
+fn is_dir(path: str) -> i32 {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "test -d ");
+    emit_str(&mut cmd, sh_quote(path));
+    if sh(buf_str(&cmd)) == 0 { 1 } else { 0 }
+}
+
+fn is_file(path: str) -> i32 {
+    if file_ok(path) == 1 && is_dir(path) == 0 { 1 } else { 0 }
+}
+
+fn mkdir_p(path: str) -> i32 {
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-p");
+    push_arg(&mut args, path);
+    exec("mkdir", &args)
+}
+
+fn mkdir_ex(path: str) -> i32 {
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, path);
+    exec("mkdir", &args)
+}
+
+fn alloc_run_dir() -> str {
+    let root: str = tmp_root();
+    if str_len(root) == 0 { return ""; }
+    let mut i: usize = 0;
+    while i < 10000 {
+        let mut b: Buf = buf_new();
+        emit_str(&mut b, root);
+        emit_str(&mut b, "/krait-test-run-");
+        emit_usize(&mut b, i);
+        let dir: str = buf_str(&b);
+        if mkdir_ex(dir) == 0 { return dir; }
+        i = i + 1;
+    }
+    ""
+}
+
+fn rm_rf(path: str) -> i32 {
+    if str_len(path) == 0 { return 1; }
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-rf");
+    push_arg(&mut args, path);
+    exec("rm", &args)
+}
+
+fn cp_file(src: str, dst: str) -> i32 {
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, src);
+    push_arg(&mut args, dst);
+    exec("cp", &args)
+}
+
+fn tmp_root() -> str {
+    let mut i: usize = 0;
+    while i < 10000 {
+        let mut b: Buf = buf_new();
+        emit_str(&mut b, "/tmp/krait-env-");
+        emit_usize(&mut b, i);
+        let dir: str = buf_str(&b);
+        if mkdir_ex(dir) == 0 {
+            let got: str = trim_nl(capture("printenv TMPDIR", join2(dir, "tmpdir.txt")));
+            let drop_env: i32 = rm_rf(dir);
+            if str_len(got) == 0 { return "/tmp"; }
+            return got;
+        }
+        i = i + 1;
+    }
+    ""
+}
+
+fn pid_str(scratch: str) -> str {
+    let got: str = trim_nl(capture("echo $$", scratch));
+    if str_len(got) == 0 { return "0"; }
+    got
+}
+
+fn now_us(scratch: str) -> usize {
+    let cmd: str = "python3 -c 'import time; print(time.monotonic_ns() // 1000)'";
+    let got: str = capture(cmd, scratch);
+    parse_usize(got)
+}
+
+fn sanitize(id: str) -> str {
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < str_len(id) {
+        let ch: u8 = str_byte(id, i);
+        let ok: i32 = if (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) { 1 } else { 0 };
+        if ok == 1 { buf_push(&mut b, ch); }
+        else { buf_push(&mut b, 95); }
+        i = i + 1;
+    }
+    if buf_len(&b) == 0 { return "case"; }
+    buf_str(&b)
+}
+
+fn json_escape(s: str) -> str {
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < str_len(s) {
+        let ch: u8 = str_byte(s, i);
+        if ch == 34 || ch == 92 {
+            buf_push(&mut b, 92);
+            buf_push(&mut b, ch);
+        } else if ch == 10 {
+            buf_push(&mut b, 92);
+            buf_push(&mut b, 110);
+        } else if ch == 13 {
+            buf_push(&mut b, 92);
+            buf_push(&mut b, 114);
+        } else if ch == 9 {
+            buf_push(&mut b, 92);
+            buf_push(&mut b, 116);
+        } else if ch < 32 {
+            buf_push(&mut b, 32);
+        } else {
+            buf_push(&mut b, ch);
+        }
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn skip_walk_name(name: str) -> i32 {
+    if str_len(name) == 0 { return 1; }
+    if str_byte(name, 0) == 46 { return 1; }
+    if str_eq(name, "target") { return 1; }
+    if str_eq(name, "dist") { return 1; }
+    if str_eq(name, "node_modules") { return 1; }
+    0
+}
+
+fn path_skipped(path: str) -> i32 {
+    let n: usize = str_len(path);
+    let mut start: usize = 0;
+    let mut i: usize = 0;
+    while i <= n {
+        if i == n || str_byte(path, i) == 47 {
+            if i > start {
+                let part: str = slice(path, start, i);
+                if skip_walk_name(part) == 1 && str_eq(part, ".") == false && str_eq(part, "..") == false {
+                    if str_byte(part, 0) == 46 || str_eq(part, "target") || str_eq(part, "dist") || str_eq(part, "node_modules") || str_eq(part, ".krait-cache") {
+                        return 1;
+                    }
+                }
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    0
+}
+
+fn list_kr(root: str, outp: str) -> i32 {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "find ");
+    emit_str(&mut cmd, sh_quote(root));
+    emit_str(&mut cmd, " -type f -name ");
+    emit_str(&mut cmd, sh_quote("*.kr"));
+    emit_str(&mut cmd, " | sort");
+    if sh_to(buf_str(&cmd), outp) != 0 { return 1; }
+    0
+}
+
+fn sh_to(cmd: str, outp: str) -> i32 {
+    let mut full: Buf = buf_new();
+    emit_str(&mut full, cmd);
+    emit_str(&mut full, " > ");
+    emit_str(&mut full, sh_quote(outp));
+    sh(buf_str(&full))
+}
+
+fn rel_from(root: str, path: str) -> str {
+    if str_eq(root, path) { return basename(path); }
+    let n: usize = str_len(root);
+    if starts_with(path, root) && str_len(path) > n && str_byte(path, n) == 47 {
+        return slice(path, n + 1, str_len(path));
+    }
+    path
+}
+
+fn nth_line(text: str, want: usize) -> str {
+    let mut i: usize = 0;
+    let mut seen: usize = 0;
+    let mut start: usize = 0;
+    while i <= str_len(text) {
+        if i == str_len(text) || str_byte(text, i) == 10 {
+            if seen == want {
+                if i > start { return slice(text, start, i); }
+                return "";
+            }
+            seen = seen + 1;
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    ""
+}
+
+fn line_count(text: str) -> usize {
+    if str_len(text) == 0 { return 0; }
+    let mut n: usize = 0;
+    let mut i: usize = 0;
+    while i < str_len(text) {
+        if str_byte(text, i) == 10 { n = n + 1; }
+        i = i + 1;
+    }
+    if str_byte(text, str_len(text) - 1) != 10 { n = n + 1; }
+    n
+}
+
+fn push_line(buf: &mut Buf, s: str) {
+    emit_str(buf, s);
+    buf_push(buf, 10);
+}
+
+fn text_has_line(text: str, line: str) -> i32 {
+    let n: usize = line_count(text);
+    let mut i: usize = 0;
+    while i < n {
+        if str_eq(nth_line(text, i), line) { return 1; }
+        i = i + 1;
+    }
+    0
+}

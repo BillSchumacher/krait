@@ -1,0 +1,172 @@
+// Human and JSON reporting for krait.test.v1.
+mod test_os;
+mod util;
+use test_os::json_escape;
+use test_os::str_eq;
+use util::emit_byte;
+use util::emit_str;
+use util::emit_usize;
+
+fn emit_nl(b: &mut Buf) {
+    emit_byte(b, 10);
+}
+
+fn q(b: &mut Buf, s: str) {
+    emit_byte(b, 34);
+    emit_str(b, json_escape(s));
+    emit_byte(b, 34);
+}
+
+fn print_line(s: str) {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, s);
+    emit_nl(&mut b);
+    print_str(buf_str(&b));
+}
+
+fn eprint_line(s: str) {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, s);
+    emit_nl(&mut b);
+    eprint_str(buf_str(&b));
+}
+
+fn human_row(json: i32, status: str, id: str, duration_ms: usize, message: str) {
+    let mut b: Buf = buf_new();
+    if str_eq(status, "passed") { emit_str(&mut b, "ok   "); }
+    else { emit_str(&mut b, "FAIL "); }
+    emit_str(&mut b, id);
+    emit_str(&mut b, " (");
+    emit_usize(&mut b, duration_ms);
+    emit_str(&mut b, "ms)");
+    if json == 1 { eprint_line(buf_str(&b)); }
+    else { print_line(buf_str(&b)); }
+    if str_eq(status, "passed") == false && str_len(message) > 0 {
+        let mut m: Buf = buf_new();
+        emit_str(&mut m, "     ");
+        emit_str(&mut m, message);
+        if json == 1 { eprint_line(buf_str(&m)); }
+        else { print_line(buf_str(&m)); }
+    }
+}
+
+fn human_summary(json: i32, passed: usize, total: usize, duration_ms: usize) {
+    let mut b: Buf = buf_new();
+    emit_usize(&mut b, passed);
+    emit_byte(&mut b, 47);
+    emit_usize(&mut b, total);
+    emit_str(&mut b, " passed in ");
+    emit_usize(&mut b, duration_ms);
+    emit_str(&mut b, "ms");
+    if json == 1 { eprint_line(buf_str(&b)); }
+    else { print_line(buf_str(&b)); }
+}
+
+fn json_row(id: str, kind: str, status: str, duration_us: usize, exit_code: i32, message: str, diags: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "    {");
+    emit_nl(&mut b);
+    field_str(&mut b, "id", id, 1);
+    field_str(&mut b, "kind", kind, 1);
+    field_str(&mut b, "status", status, 1);
+    field_num(&mut b, "duration_ms", duration_us / 1000, 1);
+    field_num(&mut b, "duration_us", duration_us, 1);
+    field_int(&mut b, "exit_code", exit_code, 1);
+    field_str(&mut b, "message", message, 1);
+    emit_str(&mut b, "      ");
+    q(&mut b, "diagnostics");
+    emit_str(&mut b, ": ");
+    if str_len(diags) == 0 { emit_str(&mut b, "[]"); }
+    else { emit_str(&mut b, diags); }
+    emit_nl(&mut b);
+    emit_str(&mut b, "    }");
+    buf_str(&b)
+}
+
+fn field_str(b: &mut Buf, key: str, val: str, comma: i32) {
+    emit_str(b, "      ");
+    q(b, key);
+    emit_str(b, ": ");
+    q(b, val);
+    if comma == 1 { emit_byte(b, 44); }
+    emit_nl(b);
+}
+
+fn field_num(b: &mut Buf, key: str, val: usize, comma: i32) {
+    emit_str(b, "      ");
+    q(b, key);
+    emit_str(b, ": ");
+    emit_usize(b, val);
+    if comma == 1 { emit_byte(b, 44); }
+    emit_nl(b);
+}
+
+fn field_int(b: &mut Buf, key: str, val: i32, comma: i32) {
+    emit_str(b, "      ");
+    q(b, key);
+    emit_str(b, ": ");
+    if val < 0 {
+        emit_byte(b, 45);
+        emit_usize(b, (0 - val) as usize);
+    } else {
+        emit_usize(b, val as usize);
+    }
+    if comma == 1 { emit_byte(b, 44); }
+    emit_nl(b);
+}
+
+fn json_report(rows: str, total: usize, passed: usize, failed: usize, skipped: usize, filtered: usize, duration_us: usize) -> str {
+    let mut b: Buf = buf_new();
+    emit_byte(&mut b, 123);
+    emit_nl(&mut b);
+    emit_str(&mut b, "  ");
+    q(&mut b, "schema");
+    emit_str(&mut b, ": ");
+    q(&mut b, "krait.test.v1");
+    emit_byte(&mut b, 44);
+    emit_nl(&mut b);
+    emit_str(&mut b, "  ");
+    q(&mut b, "summary");
+    emit_str(&mut b, ": {");
+    emit_nl(&mut b);
+    sum_num(&mut b, "total", total, 1);
+    sum_num(&mut b, "passed", passed, 1);
+    sum_num(&mut b, "failed", failed, 1);
+    sum_num(&mut b, "skipped", skipped, 1);
+    sum_num(&mut b, "filtered", filtered, 1);
+    sum_num(&mut b, "duration_ms", duration_us / 1000, 1);
+    sum_num(&mut b, "duration_us", duration_us, 0);
+    emit_str(&mut b, "  },");
+    emit_nl(&mut b);
+    emit_str(&mut b, "  ");
+    q(&mut b, "tests");
+    emit_str(&mut b, ": [");
+    emit_nl(&mut b);
+    emit_str(&mut b, rows);
+    emit_nl(&mut b);
+    emit_str(&mut b, "  ]");
+    emit_nl(&mut b);
+    emit_byte(&mut b, 125);
+    emit_nl(&mut b);
+    buf_str(&b)
+}
+
+fn sum_num(b: &mut Buf, key: str, val: usize, comma: i32) {
+    emit_str(b, "    ");
+    q(b, key);
+    emit_str(b, ": ");
+    emit_usize(b, val);
+    if comma == 1 { emit_byte(b, 44); }
+    emit_nl(b);
+}
+
+fn append_row(rows: str, row: str) -> str {
+    let mut b: Buf = buf_new();
+    if str_len(rows) > 0 {
+        emit_str(&mut b, rows);
+        emit_byte(&mut b, 44);
+        emit_nl(&mut b);
+    }
+    emit_str(&mut b, row);
+    buf_str(&b)
+}
