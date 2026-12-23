@@ -1,0 +1,5 @@
+// expect-prove-fail K0303
+fn main() -> i32 {
+    let n: i32 = 0;
+    1 / n
+}
