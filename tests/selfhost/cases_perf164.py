@@ -12,6 +12,7 @@ import pathlib
 import signal
 import subprocess
 import sys
+import time
 
 from harness import KRAIT, LINK_FLAG, ROOT, TARGET_ARGS
 
@@ -277,6 +278,62 @@ def test_rss_launcher_retries_exec_pipe_eintr(tmp: pathlib.Path) -> None:
             raise AssertionError(f"repeat {i} failed: {data}")
 
 
+def test_rss_exec_error_has_distinct_surface(tmp: pathlib.Path) -> None:
+    """Exec-pipe failures must not collapse into bare exit 127 / dropped stderr."""
+    rss = _load_rss()
+    launcher = rss.compile_launcher(tmp / "rss-build")
+    missing = tmp / "no-such-rss-child-bin"
+    if missing.exists():
+        missing.unlink()
+    out = tmp / "exec-miss.json"
+    ran = subprocess.run(
+        [
+            str(launcher),
+            "--out",
+            str(out),
+            "--stdout",
+            "/dev/null",
+            "--stderr",
+            "/dev/null",
+            "--",
+            str(missing),
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=15,
+    )
+    if not out.is_file():
+        raise AssertionError("launcher must still write JSON on exec failure")
+    data = json.loads(out.read_text(encoding="utf-8"))
+    exec_errno = data.get("exec_errno")
+    if not isinstance(exec_errno, int) or exec_errno <= 0:
+        raise AssertionError(
+            f"exec failure must set positive exec_errno in JSON, got {data}"
+        )
+    if data.get("exit_code") != 126:
+        raise AssertionError(
+            f"exec failure must use exit_code 126 (not 127), got {data}"
+        )
+    if ran.returncode not in (0, 126):
+        raise AssertionError(f"launcher process exit unexpected: {ran.returncode}")
+    # Python wrapper must surface the same distinct exec_errno, not only stderr.
+    try:
+        rss.run_measured([str(missing)], timeout=10.0, check=True, launcher=launcher)
+    except rss.RssMeasureError as exc:
+        detail = str(exc)
+        if "exec_errno" not in detail and str(exec_errno) not in detail:
+            raise AssertionError(
+                f"RssMeasureError must name exec_errno, got {detail!r}"
+            ) from exc
+        if "126" not in detail and "exec" not in detail.lower():
+            raise AssertionError(
+                f"RssMeasureError must distinguish exec failure, got {detail!r}"
+            ) from exc
+    else:
+        raise AssertionError("run_measured must raise on missing executable")
+
+
 def test_rss_timeout_reaps_grandchild(tmp: pathlib.Path) -> None:
     rss = _load_rss()
     launcher = rss.compile_launcher(tmp / "rss-build")
@@ -305,10 +362,16 @@ def test_rss_timeout_reaps_grandchild(tmp: pathlib.Path) -> None:
     if not pidfile.is_file():
         raise AssertionError("grandchild pid file was not written")
     gpid = int(pidfile.read_text(encoding="utf-8").strip())
-    try:
-        os.kill(gpid, 0)
-    except OSError:
-        return
+    # Bounded wait-for-exit poll: killpg can race with the grandchild exiting.
+    deadline = time.monotonic() + 1.0
+    while True:
+        try:
+            os.kill(gpid, 0)
+        except OSError:
+            return
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.02)
     raise AssertionError(f"timeout left grandchild {gpid} running")
 
 
