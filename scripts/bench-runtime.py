@@ -11,6 +11,7 @@ License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import pathlib
@@ -20,10 +21,17 @@ import statistics
 import subprocess
 import sys
 import tempfile
-import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import rss_measure
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 KERNELS = ("sum_loop", "buf_grow", "f32_acc")
+BUILD_TIMEOUT_S = 120.0
+RUN_TIMEOUT_S = 120.0
 
 
 def kernel_n(quick: bool) -> dict[str, int]:
@@ -138,23 +146,33 @@ def which_krait() -> str:
     raise SystemExit("KRAIT_BIN must point to an executable krait compiler")
 
 
+def cc_version() -> str:
+    cc = rss_measure.cc_bin()
+    try:
+        probed = subprocess.run(
+            [cc, "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return cc
+    line = (probed.stdout or probed.stderr or cc).splitlines()
+    return line[0].strip() if line else cc
+
+
 def run_measured(cmd: list[str], cwd: pathlib.Path | None = None) -> tuple[float, int, int]:
-    t0 = time.perf_counter()
-    proc = subprocess.Popen(
-        cmd,
-        cwd=cwd,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    _pid, status, usage = os.wait4(proc.pid, 0)
-    wall_ms = (time.perf_counter() - t0) * 1000.0
-    proc.returncode = os.waitstatus_to_exitcode(status)
-    if proc.returncode != 0:
-        raise SystemExit(f"{cmd[0]} exited {proc.returncode}")
-    maxrss = int(usage.ru_maxrss)
-    if sys.platform == "darwin":
-        maxrss = maxrss // 1024
-    return wall_ms, maxrss, proc.returncode
+    try:
+        wall_ms, maxrss, rc = rss_measure.run_measured(
+            cmd,
+            cwd=cwd,
+            timeout=RUN_TIMEOUT_S,
+            check=True,
+        )
+    except rss_measure.RssMeasureError as exc:
+        raise SystemExit(str(exc)) from exc
+    return wall_ms, maxrss, rc
 
 
 def median_run(cmd: list[str], repeats: int, cwd: pathlib.Path) -> tuple[float, int]:
@@ -173,6 +191,8 @@ def write_input(work: pathlib.Path, n: int) -> None:
 
 
 def build_krait(krait: str, src: pathlib.Path, out: pathlib.Path) -> None:
+    cache = out.parent / "krait-cache"
+    cache.mkdir(parents=True, exist_ok=True)
     cmd = [
         krait,
         "build",
@@ -180,11 +200,20 @@ def build_krait(krait: str, src: pathlib.Path, out: pathlib.Path) -> None:
         "--release",
         "--unproved",
         link_flag(),
+        "--cache-dir",
+        str(cache),
         "-o",
         str(out),
     ]
     cmd.extend(target_args())
-    built = subprocess.run(cmd, cwd=ROOT, text=True, capture_output=True, check=False)
+    built = subprocess.run(
+        cmd,
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=BUILD_TIMEOUT_S,
+    )
     if built.returncode != 0:
         raise SystemExit(f"krait build failed\n{built.stderr or built.stdout}")
 
@@ -216,6 +245,7 @@ def measure_rust(work: pathlib.Path, kernel: str, n: int, repeats: int) -> dict:
         text=True,
         capture_output=True,
         check=False,
+        timeout=BUILD_TIMEOUT_S,
     )
     if built.returncode != 0:
         raise SystemExit(f"rustc failed\n{built.stderr or built.stdout}")
@@ -298,10 +328,22 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="print a JSON report")
     parser.add_argument("--repeats", type=int, default=0, help="timed runs after one warmup")
     parser.add_argument("--out-dir", default="", help="directory for generated kernels and binaries")
+    parser.add_argument(
+        "--source-root",
+        default="",
+        help="compiler tree that provides selfhost/runtime.kr (defaults to this repo)",
+    )
     args = parser.parse_args()
     repeats = args.repeats if args.repeats > 0 else (1 if args.quick else 5)
     sizes = kernel_n(args.quick)
     krait = which_krait()
+    global ROOT
+    if args.source_root:
+        ROOT = pathlib.Path(args.source_root).resolve()
+        if not (ROOT / "selfhost" / "runtime.kr").is_file():
+            raise SystemExit(f"--source-root missing selfhost/runtime.kr: {ROOT}")
+    launcher = rss_measure.default_launcher()
+    rss_floor_kb = rss_measure.measure_floor_kb(launcher)
 
     skipped: list[dict[str, str]] = []
     rust_skip = skip_reason_rust()
@@ -338,6 +380,14 @@ def main() -> int:
         "repeats": repeats,
         "results": results,
         "skipped": skipped,
+        "os": platform.system().lower(),
+        "arch": platform.machine(),
+        "cc": cc_version(),
+        "date_utc": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "link": link_flag(),
+        "rss_method": "c-wait4-launcher",
+        "rss_floor_kb": rss_floor_kb,
+        "n": sizes,
     }
     emit(report, args.json)
     if args.json:
