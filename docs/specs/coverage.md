@@ -39,6 +39,7 @@ Verified on `1a9d8b57`:
 | Type / proof codes include `K0201`, `K0301`–`K0304`, `K0310`, `K0320`. Build/link wrapper is `K0901`. Proposed glob skip is `K0104`. No `K07xx` code is in use. | `selfhost/diag.kr:182`, `:425-430`; `selfhost/cli.kr:242-247` |
 | Unproved overflow / bounds panics call `krait_panic_overflow` / `krait_panic_bounds`, then `abort()`. | `selfhost/ovf.kr:18-19`; LLVM twins at `selfhost/ll_ops.kr:164-178` |
 | Generated C `main` returns through `emit_main_wrapper`. | `selfhost/emit_ty.kr:556-570` |
+| Direct LLVM emission writes `define … @main` for `fn main`. There is no `emit_main_wrapper` twin. `--emit-llvm` tries the direct emitter first, then falls back to C plus `clang -S -emit-llvm`. | `selfhost/ll_mod.kr:178-181`; `selfhost/cli.kr:133-141`, `:253-262`; `selfhost/link.kr:227-241` |
 | Mapped-file faults call `_exit(128 + SIGBUS)` and skip `atexit`. The same handler is installed for `SIGSEGV`. | `selfhost/rt_map.c:48-57`, `:182`, `:185-190` |
 | Process-group helpers `test_os__krait_*` live in `selfhost/rt_map.c`. #188 plans to extract them into `selfhost/rt_proc.c`. `test_os__krait_exit` calls `_exit`. | `selfhost/rt_map.c:528-635`, `:592-594`; `selfhost/test_os.kr:436` |
 | Timeout reaping today sends `SIGTERM` (15), waits `50` ms, then `SIGKILL` (9). `killpg` treats `ESRCH` and `EPERM` as already-gone. | `selfhost/test_os.kr:419-424`; `selfhost/rt_map.c:571-578` |
@@ -103,20 +104,20 @@ Proved builds may elide discharged overflow / bounds checks (`selfhost/krait.kr:
 The instrumented binary flushes counters with a small C helper compiled into that binary. The helper:
 
 - **MUST NOT** call `runtime.kr` `alloc`, `Buf` / `buf_new`, `read_file`, or `write_file` (`selfhost/runtime.kr:23`, `:188`, `:226`, `:290`). Those helpers bump-allocate and never free (`selfhost/runtime.kr:11`).
-- Uses direct C/POSIX: `open` / `openat`, `write`, optional `fsync` (see below), `close`, `rename`, `unlink`.
+- Uses direct C/POSIX: `open` / `openat`, `write`, optional `fsync` (see below), `close`, and exclusive publish (`linkat` + `unlinkat` / `unlink`). Replacing `rename` is forbidden. `renameat2(..., RENAME_NOREPLACE)` is Linux-only; Darwin uses `renamex_np(..., RENAME_EXCL)`. The portable exclusive path is `linkat` + `unlinkat` / `unlink`.
 - Formats JSON into **bounded static or stack buffers**. A payload that would exceed the bound is a flush failure (non-zero process status contribution and a stderr diagnostic), never a truncated success.
 - Loops on partial `write` until every byte is out or a hard error occurs. A short write that cannot be completed is a flush failure.
-- Retries `EINTR` on every blocking syscall (`open`, `openat`, `write`, `fsync`, `close`, `rename`, `unlink`).
+- Retries `EINTR` on every blocking syscall (`open`, `openat`, `write`, `fsync`, `close`, `linkat`, `unlinkat`, `unlink`).
 - If the helper installs a signal handler without `SA_RESTART`, that handler MUST save and restore `errno`.
 - Pulls `O_CREAT`, `O_EXCL`, `O_NOFOLLOW`, `O_CLOEXEC`, and `O_DIRECTORY` from the host C headers. Hard-coded Linux values such as `0x20000` (`selfhost/rt_darwin.c:59`) are forbidden in the coverage helper.
 
 **Startup pre-format (normative):** before `main` runs user code, an instrumented process MUST record `getpid()`, open the coverage directory with `O_DIRECTORY | O_CLOEXEC`, draw the 16-byte / 32-hex nonce, format the temp path and final path, and fill any static metadata JSON prefix buffer (including the compile-time `sha256` values). `SIGTERM` and panic flush reuse those precomputed buffers. They MUST NOT call `getrandom` / `arc4random_buf` or re-format paths.
 
-**Normal-exit hook (normative):** generated C `main` (`selfhost/emit_ty.kr:556-570`) MUST call the coverage flush **explicitly** immediately before `return 0` / `return krait_user_main()`. The LLVM backend MUST emit the same explicit call on its `main` return. Relying solely on `atexit` is forbidden: `_exit(128 + SIGBUS)` (`selfhost/rt_map.c:57`, `:182`), a `SIGSEGV` death, and `test_os__krait_exit` → `_exit` (`selfhost/rt_map.c:592-594`, invoked from `selfhost/test_os.kr:436`) all skip `atexit`. Those paths surface as `"signal"` / incomplete through the parent's manifest check (§7.5, §10.3).
+**Normal-exit hook (normative):** generated C `main` (`selfhost/emit_ty.kr:556-570`) MUST call the coverage flush **explicitly** immediately before `return 0` / `return krait_user_main()`. On `1a9d8b57`, direct LLVM emission (`--emit-llvm-direct`, and `--emit-llvm` when the direct emitter succeeds) writes `@main` directly (`selfhost/ll_mod.kr:178-181`); there is no `emit_main_wrapper` twin. `--emit-llvm` goes through C/clang when the direct emitter declines (`selfhost/cli.kr:133-141`, `:253-262`; `selfhost/link.kr:227-241`). The LLVM backend MUST emit the same explicit flush on `@main` lowering, immediately before that function returns. Relying solely on `atexit` is forbidden: `_exit(128 + SIGBUS)` (`selfhost/rt_map.c:57`, `:182`), a `SIGSEGV` death, and `test_os__krait_exit` → `_exit` (`selfhost/rt_map.c:592-594`, invoked from `selfhost/test_os.kr:436`) all skip `atexit`. Those paths surface as `"signal"` / incomplete through the parent's manifest check (§7.5, §10.3).
 
-**`fsync`:** required on the normal-exit flush path before `close` + `rename`. Panic and `SIGTERM` flush paths MAY skip `fsync` (it is not on the POSIX async-signal-safe list) but MUST still complete `write`, check `close`, and `rename`.
+**`fsync`:** required on the normal-exit flush path before `close` + exclusive publish (`linkat` + `unlinkat` / `unlink`). Panic and `SIGTERM` flush paths MAY skip `fsync` (it is not on the POSIX async-signal-safe list) but MUST still complete `write`, check `close`, and exclusive-publish.
 
-**PID guard:** coverage init records the pid. After an `extern "C"` `fork()`, a child whose pid differs from that recorded value MUST skip flush on normal return so the parent and child cannot both publish counters for one invocation.
+**PID guard:** coverage init records `getpid()`. After an `extern "C"` `fork()`, a child whose `getpid()` differs from that recorded value MUST skip flush on **normal return, panic (§10.1), and `SIGTERM` (§10.2)** so the parent and child cannot both publish counters for one invocation, and so a child cannot overwrite the parent's already-published raw file. On `SIGTERM` the child still calls `_exit(143)` after skipping flush.
 
 **Fail loud:** any I/O error prints an explicit diagnostic on stderr and causes the instrumented process (or the runner that observes a missing/corrupt raw file) to treat coverage as failed. Silent success after a failed flush is forbidden.
 
@@ -173,7 +174,7 @@ Today `coverage` is an unknown command (`selfhost/cli.kr:63-65`, exit `2`). Impl
 Argument rules (normative):
 
 1. At least one `<input>` is required. Each input is a `.cov.json` file, a raw per-invocation file, or a directory. A directory contributes every `*.cov.json` file **directly** inside it (non-recursive), sorted lexicographically by basename. `krait coverage merge` MUST reject a symlinked `*.cov.json` inside a directory input (`lstat` / `O_NOFOLLOW`); following that symlink exits `2` (`K0705`).
-2. **Manifest consumption (fail closed):** `--manifest <path>` is repeatable. A directory input also auto-detects `krait.coverage.manifest.v1.json` directly inside it. Manifest files are completeness evidence only; they are excluded from raw `*.cov.json` parsing. At least one manifest MUST be consumed (via `--manifest` or directory auto-detect). Merging raw files with no manifest exits `1` (`K0702`). A directory that expands to zero `*.cov.json` files exits `1` (`K0702`). A merge whose consumed inputs contain zero instrumented sites and no manifest exits `1` (`K0702`).
+2. **Manifest consumption (fail closed):** `--manifest <path>` is repeatable. A directory input also auto-detects `krait.coverage.manifest.v1.json` directly inside it. When both `--manifest` and an auto-detected directory manifest exist, merge **unions** them, deduplicating identical files by `realpath` / inode so passing the same manifest twice does not duplicate entries. Manifest files are completeness evidence only; they are excluded from raw `*.cov.json` parsing. At least one manifest MUST be consumed (via `--manifest` or directory auto-detect). Merging raw files with no manifest exits `1` (`K0702`). MVP does **not** support manifest-less merge-of-merges: combining shards consumes the raw shard directories/files plus their manifests. Merging already-merged `krait.coverage.v1` JSON without a consumed manifest exits `1` (`K0702`). A directory that expands to zero `*.cov.json` files exits `1` (`K0702`) only when no manifest was consumed, or when every consumed manifest has an empty `expected` list. When a directory expands to zero `*.cov.json` files and a valid consumed manifest has a non-empty `expected` list, merge MUST apply the missing-id rule: emit `incomplete_runs` with reason `"missing_file"` for every expected entry, set `complete: false`, write the canonical output, and exit `1` (`K0706`) unless `--allow-incomplete` is passed (exit `0`).
 3. `-o <out>` is required. Missing `-o`, missing `<out>`, or `-o` without a value exits `2` (`K0701`).
 4. `--format` defaults to `json`. Any other value exits `2` (`K0701`).
 5. `--allow-incomplete` is a boolean flag. Unknown options exit `2` (`K0701`).
@@ -184,18 +185,21 @@ Argument rules (normative):
 
 Manifest fail-closed rules:
 
-- An explicitly supplied `--manifest` that is missing or unreadable exits `1` (`K0702`).
-- A malformed `--manifest` (invalid JSON, wrong `schema`, missing required fields, duplicate keys) exits `2` (`K0703`).
-- Any expected id listed in a consumed manifest with no corresponding well-formed raw file, or whose raw file is truncated/corrupt, is recorded in `incomplete_runs` with reason `"missing_file"` or `"truncated"`, sets `complete: false`, and causes merge to exit `1` (`K0706`) unless `--allow-incomplete` is passed.
-- A directory input that contains `krait-cov-*.cov.json` files but no auto-detected manifest exits `1` (`K0702`).
+- An explicitly supplied `--manifest`, or an auto-detected `krait.coverage.manifest.v1.json`, that is missing or unreadable exits `1` (`K0702`).
+- A malformed `--manifest` or auto-detected manifest (invalid JSON, wrong `schema`, missing required fields, duplicate keys) exits `2` (`K0703`).
+- Duplicate expected `id` entries within or across consumed manifests exit `2` (`K0703`).
+- Matching pairs each manifest `expected[]` entry to a raw file by the `expected[].raw` basename within the input directory or file arguments.
+- An unexpected `*.cov.json` raw file not listed in any consumed manifest exits `2` (`K0703`).
+- Any expected id listed in a consumed manifest with no corresponding well-formed raw file, or whose raw file is truncated/corrupt, is recorded in `incomplete_runs` with reason `"missing_file"` or `"truncated"`, sets `complete: false`, writes the canonical output, and causes merge to exit `1` (`K0706`) unless `--allow-incomplete` is passed.
+- A directory input that contains raw `*.cov.json` files but for which no manifest was consumed exits `1` (`K0702`).
 
 Merge semantics: parse every raw input as §8, reject schema / `sha256` / duplicate-site / path / duplicate-key problems with exit `2`, saturating-sum `hits` per `(rel_path, line, kind)`, union `incomplete_runs`, apply the manifest expected-id check, set `complete` to false if any input is incomplete or any expected run is missing, then write canonical JSON or LCOV to a sibling temp file and atomically publish onto `-o` (same directory / same filesystem).
 
 | Exit | When |
 |---|---|
 | `0` | Merge succeeded and (`complete` is true, or `--allow-incomplete` was passed) |
-| `1` | Missing/unreadable input or `--manifest` (`K0702`); I/O or runtime error while reading/writing (`K0702`); empty directory expansion (`K0702`); **or** merged `complete` is false and `--allow-incomplete` was omitted (`K0706`) |
-| `2` | Usage / bad syntax (`K0701`); malformed JSON or schema mismatch, including a malformed manifest (`K0703`); `sha256` mismatch (`K0704`); duplicate input; colliding `-o`; path escape; unsafe symlink (`K0705`) |
+| `1` | Missing/unreadable input or manifest, including an auto-detected directory manifest (`K0702`); I/O or runtime error while reading/writing (`K0702`); empty directory expansion when no manifest was consumed or every consumed manifest has an empty `expected` list (`K0702`); merge with no consumed manifest, including merge-of-merges of already-merged JSON (`K0702`); **or** merged `complete` is false and `--allow-incomplete` was omitted (`K0706`) |
+| `2` | Usage / bad syntax (`K0701`); malformed JSON or schema mismatch, including a malformed manifest, duplicate expected `id`, or an unexpected raw `*.cov.json` (`K0703`); `sha256` mismatch (`K0704`); duplicate input; colliding `-o`; path escape; unsafe symlink (`K0705`) |
 
 When exit is `1` because coverage is incomplete, merge still writes the canonical output (with `"complete": false`) so CI can inspect `incomplete_runs`, then exits `1`. `--allow-incomplete` writes the same document and exits `0`. A `K0702` missing-input failure writes nothing.
 
@@ -223,12 +227,12 @@ Each started instrumented process writes one final file inside `coverage_dir`:
 
 Predictable names in `/tmp` (or any directory outside `coverage_dir`) are forbidden. Two workers never share a final name.
 
-### 7.2 Create, write, rename
+### 7.2 Create, write, exclusive publish
 
 1. Create a sibling temp file in **`coverage_dir`** (same filesystem as the final name) with `O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC` and mode `0600`. `O_EXCL` refuses a pre-existing name, including a FIFO or symlink. If any existing path is opened, the helper MUST `fstat` and require `S_ISREG`; a FIFO, directory, or device is a flush failure.
 2. Write the complete `krait.coverage.v1` payload (§8), looping on partial writes, retrying `EINTR`.
 3. `close` and check the return code. A failed `close` is a flush failure.
-4. Publish the temp onto the final `.cov.json` name without replacing an existing final file: use `linkat` + `unlink` of the temp, or `rename` with `RENAME_NOREPLACE` when the host supports it. If neither exclusive publish is available, the uniqueness guarantee in §7.1 plus an `lstat` that the final name does not already exist is required before `rename`. Cross-mount publish is forbidden; temp and final always share `coverage_dir`.
+4. Publish the temp onto the final `.cov.json` name without replacing an existing final file. The portable exclusive path is `linkat` of the temp onto the final name, then `unlinkat` / `unlink` of the temp. `linkat` and `unlinkat` / `unlink` are POSIX-portable and async-signal-safe. `renameat2(..., RENAME_NOREPLACE)` is Linux-only; Darwin uses `renamex_np(..., RENAME_EXCL)`. Replacing `rename` is forbidden on every flush path, including panic and `SIGTERM`. `EINTR` retries cover `linkat`, `unlinkat`, and `unlink`. Cross-mount publish is forbidden; temp and final always share `coverage_dir`.
 5. On any failure, `unlink` the temp (best-effort, still checking errors for the diagnostic) and fail loud. Stale temps from a previous crash MUST be ignored by merge (merge reads `*.cov.json` only) and SHOULD be removed at the start of a new `--coverage` run in that directory.
 
 `O_NOFOLLOW` makes a symlink at the temp path fail the open (`ELOOP` / `EEXIST`), which is a flush failure.
@@ -259,7 +263,7 @@ After a `--coverage` run, `krait test` writes:
 <coverage_dir>/krait.coverage.manifest.v1.json
 ```
 
-using the same temp + `O_EXCL` + `rename` rules. The manifest lists every **expected** invocation (started `unit` / `main` / `expect-exit` cases) and the raw file **received** for it:
+using the same temp + `O_EXCL` + exclusive-publish rules (`linkat` + `unlinkat` / `unlink`). The manifest lists every **expected** invocation (started `unit` / `main` / `expect-exit` cases) and the raw file **received** for it:
 
 ```json
 {
@@ -445,7 +449,7 @@ Rules:
 
 Before `abort()` in `krait_panic_overflow` and `krait_panic_bounds` (`selfhost/ovf.kr:18-19`; LLVM `selfhost/ll_ops.kr:164-178`) and at every other runtime panic site that terminates the process, an instrumented `--coverage` binary MUST attempt a counter flush.
 
-Panic flush uses async-signal-safe operations only: the §5 preformatted static buffers, `openat` / `open`, `write`, `close`, `rename`. Forbidden on this path: `stdio`, locks, `malloc`, `runtime.kr` bump heap, `fsync`, and `getrandom` / `arc4random_buf`. If panic flush fails, the process still panics; the runner then records the invocation as incomplete (`"io_error"` or `"missing_file"`).
+Panic flush uses async-signal-safe operations only: the §5 preformatted static buffers, an async-signal-safe decimal formatter for hit counts and any other numeric fields, `openat` / `open`, `write`, `close`, and exclusive publish (`linkat` + `unlinkat` / `unlink`). Hit counts MUST NOT be formatted with `snprintf` / `printf`. Forbidden on this path: `stdio` (including `snprintf` / `printf`), locks, `malloc`, `runtime.kr` bump heap, `fsync`, replacing `rename`, and `getrandom` / `arc4random_buf`. A child whose `getpid()` differs from the startup-recorded pid MUST skip panic flush (§5). If panic flush fails, the process still panics; the runner then records the invocation as incomplete (`"io_error"` or `"missing_file"`).
 
 When `--coverage` is off, panic helpers stay exactly as today (write the panic message, `abort()`), with zero coverage symbols.
 
@@ -459,11 +463,11 @@ When a case exceeds `--timeout-ms` (`0` still means no timeout):
 
 1. Send `SIGTERM` to the child **process group** (`test_os__krait_killpg`, `selfhost/rt_map.c:571-578`).
 2. Wait a bounded grace window of **`250` ms** (monotonic clock).
-3. Inside the `SIGTERM` handler the child MUST: save `errno`; test a `sig_atomic_t` single-flight re-entrancy guard and skip flush when a normal-exit or panic flush is already in flight or complete; otherwise run the §10.1 async-signal-safe flush directly (`openat` / `open`, `write`, `close`, `rename` only); restore `errno`; then call `_exit(128 + SIGTERM)` (`_exit(143)`). Setting a flag for the main thread to notice later is not sufficient: a tight compute loop or blocking syscall may never return before `SIGKILL`.
+3. Inside the `SIGTERM` handler the child MUST: save `errno`; if `getpid()` differs from the startup-recorded pid, skip flush and still call `_exit(143)` (§5 PID guard); otherwise test a `sig_atomic_t` single-flight re-entrancy guard and skip flush when a normal-exit or panic flush is already in flight or complete; otherwise run the §10.1 async-signal-safe flush directly (`openat` / `open`, `write`, `close`, exclusive publish via `linkat` + `unlinkat` / `unlink`, and the async-signal-safe decimal formatter — never `snprintf` / `printf` or replacing `rename`); restore `errno`; then call `_exit(128 + SIGTERM)` (`_exit(143)`). Setting a flag for the main thread to notice later is not sufficient: a tight compute loop or blocking syscall may never return before `SIGKILL`.
 4. If the child has not exited, send `SIGKILL` to the same process group.
 5. `killpg` / wait handling MUST treat `ESRCH` as already-gone. On Darwin, `EPERM` from `killpg` on a zombie-only process group is also already-gone (`selfhost/rt_map.c:528-530`, `:575-577`; #190). Linux MUST NOT mask a real `EPERM` once #188 scopes that tolerance to Darwin.
 
-The `SIGTERM` handler MUST NOT call `stdio`, take locks, `malloc`, use the `runtime.kr` bump heap, or draw a new nonce with `getrandom` / `arc4random_buf`.
+The `SIGTERM` handler MUST NOT call `stdio` (including `snprintf` / `printf`), take locks, `malloc`, use the `runtime.kr` bump heap, publish with replacing `rename`, or draw a new nonce with `getrandom` / `arc4random_buf`.
 
 `--timeout-ms` without `--coverage` may keep the current `50` ms reap until a dedicated runner change unifies the grace window. Coverage implementation MUST use `250` ms.
 
@@ -488,8 +492,8 @@ No `K07xx` code exists on `1a9d8b57`. `K0601`–`K0603` belong to the test runne
 | Code | Status | Meaning | Exit |
 |---|---|---|---|
 | `K0701` | *proposed* | CLI / flag conflict or bad syntax: `--coverage-dir` without `--coverage`; missing `--coverage-dir` value; empty / NUL / non-directory `--coverage-dir`; unknown `krait coverage` option; `--format` other than `json`/`lcov`; missing `-o` | `2` |
-| `K0702` | *proposed* | Missing or unreadable coverage input or `--manifest`; `coverage_dir` could not be created / read; directory input expands to zero `*.cov.json` files; merge with no consumed manifest | `1` |
-| `K0703` | *proposed* | Malformed JSON, unknown `schema`, missing required field, duplicate JSON keys, duplicate `(rel_path, line, kind)`, illegal `hits`/`line` type or range, malformed manifest | `2` |
+| `K0702` | *proposed* | Missing or unreadable coverage input or manifest (including an auto-detected directory manifest); `coverage_dir` could not be created / read; directory input expands to zero `*.cov.json` files when no manifest was consumed or every consumed manifest has an empty `expected` list; merge with no consumed manifest; merge-of-merges of already-merged JSON without a consumed manifest | `1` |
+| `K0703` | *proposed* | Malformed JSON, unknown `schema`, missing required field, duplicate JSON keys, duplicate `(rel_path, line, kind)`, illegal `hits`/`line` type or range, malformed manifest, duplicate expected `id` within or across consumed manifests, or an unexpected raw `*.cov.json` not listed in any consumed manifest | `2` |
 | `K0704` | *proposed* | `sha256` mismatch for the same `rel_path`, or `sha256` not 64 lowercase hex chars | `2` |
 | `K0705` | *proposed* | Path escape, unsafe symlink (including `--coverage-dir` and a symlinked `*.cov.json` in a directory input), duplicate merge input, `-o` colliding with an input, or LCOV-unsafe `rel_path` | `2` |
 | `K0706` | *proposed* | Incomplete coverage rejected because `--allow-incomplete` was omitted | `1` |
@@ -524,19 +528,24 @@ Each row is a failing test before production code. Prefer `tests/selfhost/` driv
 | `cov_u64_saturate` | merge two inputs whose hits sum past `UINT64_MAX` | stored hits `18446744073709551615`, `"saturated": true` |
 | `cov_panic_overflow` | `--unproved` program that calls `krait_panic_overflow` | raw file present with hits up to the panic site |
 | `cov_panic_bounds` | `--unproved` out-of-range index (`krait_panic_bounds`) | same flush requirement |
-| `cov_main_return_flush` | normal `main` return under `--coverage` | raw file present; flush is the explicit `emit_main_wrapper` call, not `atexit` alone |
+| `cov_main_return_flush` | normal `main` return under `--coverage` | raw file present; C flush is the explicit `emit_main_wrapper` call; LLVM flush attaches to `@main` lowering; neither path relies on `atexit` alone |
 | `cov_sigterm_grace` | `--timeout-ms` with a child that receives `SIGTERM` | handler flushes and `_exit(143)`; raw file well-formed |
 | `cov_sigterm_tight_loop` | `--timeout-ms` on a tight compute loop with `--coverage` | handler flush still writes a well-formed raw file within the `250` ms grace |
 | `cov_sigkill_incomplete` | child ignores `SIGTERM` until `SIGKILL` | merge of the coverage dir sees the manifest; `incomplete_runs` contains `"timeout_sigkill"`; `complete: false`; run never silently dropped |
 | `cov_exit_sigbus_manifest` | mapped-file fault that `_exit(128 + SIGBUS)` | no reliance on `atexit`; merge records `"signal"` or `"missing_file"` from the manifest |
 | `cov_allow_incomplete` | merge the `cov_sigkill_incomplete` output with `--allow-incomplete` | exit `0`; without the flag, exit `1`, `K0706` |
 | `cov_manifest_missing_id` | directory with a manifest expected id and no matching raw file | `incomplete_runs` reason `"missing_file"`; `complete: false`; exit `1` without `--allow-incomplete` |
-| `cov_manifest_unreadable` | `--manifest` path missing or unreadable | exit `1`, `K0702` |
-| `cov_manifest_malformed` | `--manifest` file with invalid JSON | exit `2`, `K0703` |
-| `cov_empty_dir_merge` | `krait coverage merge` of an empty directory | exit `1`, `K0702` |
+| `cov_manifest_unreadable` | `--manifest` path missing or unreadable, or auto-detected `krait.coverage.manifest.v1.json` unreadable | exit `1`, `K0702` |
+| `cov_manifest_malformed` | `--manifest` or auto-detected manifest with invalid JSON | exit `2`, `K0703` |
+| `cov_empty_dir_merge` | empty directory with no consumed manifest, or every consumed manifest has an empty `expected` list | exit `1`, `K0702` |
+| `cov_all_sigkill_shard` | valid manifest with non-empty `expected` and zero raw `*.cov.json` files | writes `complete: false` with `"missing_file"` entries; exit `1`, `K0706` without `--allow-incomplete`; exit `0` with `--allow-incomplete` |
 | `cov_merge_no_manifest` | merge raw `.cov.json` files with no `--manifest` and no directory manifest | exit `1`, `K0702` |
+| `cov_merge_of_merges` | merge already-merged `krait.coverage.v1` JSON with no consumed manifest | exit `1`, `K0702` |
+| `cov_manifest_union` | `--manifest` plus an auto-detected directory manifest, including the same file passed twice | union of expected ids; identical files deduped by `realpath` / inode |
+| `cov_dup_expected_id` | duplicate expected `id` within or across consumed manifests | exit `2`, `K0703` |
+| `cov_unexpected_raw` | raw `*.cov.json` not listed in any consumed manifest | exit `2`, `K0703` |
 | `cov_dir_symlink_covjson` | directory input containing a symlink named `*.cov.json` | exit `2`, `K0705` |
-| `cov_fork_child_guard` | instrumented process `fork()`s; child returns normally | only the recorded pid flushes; no duplicate raw file from the child |
+| `cov_fork_child_guard` | instrumented process `fork()`s; child returns normally, panics, or receives `SIGTERM` | only the recorded pid flushes; child skips flush on all three paths; `SIGTERM` child still `_exit(143)`; no duplicate or overwritten raw file |
 | `cov_short_write` | inject a short `write` that cannot complete | flush fails loud; no truncated success file |
 | `cov_fifo_temp` | pre-place a FIFO at the temp name | `O_EXCL` / `S_ISREG` rejects it; open does not block |
 | `cov_final_collision` | pre-place a file at the final `.cov.json` name | exclusive publish refuses to overwrite |
@@ -578,7 +587,7 @@ Do not combine these phases into one `selfhost/` PR. Do not edit `docs/REMAINING
 | Area | Files (indicative) |
 |---|---|
 | CLI parse | `selfhost/cli.kr`, `selfhost/test_run.kr` |
-| Instrumentation | `selfhost/emit.kr`, `selfhost/codegen.kr`, `selfhost/emit_ty.kr` (`emit_main_wrapper`), LLVM `selfhost/ll_*.kr` |
+| Instrumentation | `selfhost/emit.kr`, `selfhost/codegen.kr`, `selfhost/emit_ty.kr` (`emit_main_wrapper`), LLVM `selfhost/ll_mod.kr` (`@main` lowering) and other `selfhost/ll_*.kr` |
 | Panic hooks | `selfhost/ovf.kr`, `selfhost/ll_ops.kr`, `selfhost/arr.kr` |
 | Flush helper | new C file linked like `selfhost/rt_map.c`, kept off `link_shared` |
 | Timeouts | `selfhost/test_os.kr` `reap_group`, `selfhost/rt_map.c` `test_os__krait_killpg` |
@@ -594,12 +603,12 @@ This spec PR adds only `docs/specs/coverage.md`.
 - [x] Header, license, grounding commit `1a9d8b57`, spec-only scope
 - [x] Goals: cross-platform native tables, zero overhead when off, C and LLVM, MVP line + JSON + LCOV
 - [x] Static `uint64` counter table, compile-time embedded `sha256`, instrumented-line rules, increment mode
-- [x] C/POSIX flush off the bump heap; explicit `main`-return hook; cdylib / `link_shared` kept separate from the exe runtime list
-- [x] `krait test --coverage` / `--coverage-dir` default `./coverage`; merge CLI with `--manifest` and directory auto-detect; exit codes; in-place refusal
+- [x] C/POSIX flush off the bump heap; exclusive publish (`linkat` + `unlinkat` / `unlink`); explicit C `main`-return and LLVM `@main` hooks; `fork()` PID guard on normal, panic, and `SIGTERM` paths; cdylib / `link_shared` kept separate from the exe runtime list
+- [x] `krait test --coverage` / `--coverage-dir` default `./coverage`; merge CLI with `--manifest` union / directory auto-detect; empty-dir vs all-`SIGKILL`ed shard; exit codes; in-place refusal
 - [x] Unique raw files, `O_EXCL|O_NOFOLLOW|O_CLOEXEC`, exclusive publish, `rel_path` rules, manifest
 - [x] `krait.coverage.v1` schema, saturating `uint64`, canonical order, escaping, duplicate-key rejection, JSON examples
 - [x] LCOV mapping, lossiness, and rejection of `:`, `,`, and newlines in `rel_path`
-- [x] Panic flush, direct `SIGTERM` handler flush + `_exit(143)`, `250` ms grace, `SIGKILL` incomplete records
+- [x] Panic flush and direct `SIGTERM` handler flush with exclusive publish, async-signal-safe decimal formatting, `_exit(143)`, `250` ms grace, `SIGKILL` incomplete records
 - [x] Proposed `K0701`–`K0706` with no collision against live `K0xxx` codes; `K0702` pinned to exit `1`
 - [x] Strict TDD matrix and phased plan with `v0.1.11` compatibility
 
