@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import math
 import os
 import pathlib
 import platform
@@ -24,6 +25,7 @@ if str(HERE) not in sys.path:
 
 import rss_measure
 from bench_compare import (
+    DEFAULT_DISK_FLOOR_BYTES,
     DEFAULT_DISK_PCT,
     DEFAULT_RSS_PCT,
     DEFAULT_WALL_FLOOR_MS,
@@ -39,19 +41,81 @@ from bench_compare import (
 
 SCHEMA = "krait.baseline.v1"
 RSS_METHOD = "c-wait4-launcher"
-COMPILE_TIMEOUT_S = 300.0
+COMPILE_TIMEOUT_S = 900.0
+# Cap so timeout_ms = int(timeout * 1000) in rss_measure cannot overflow.
+MAX_COMPILE_TIMEOUT_S = 86400.0
 PROVE_TIMEOUT_S = 180.0
 RUNTIME_TIMEOUT_S = 600.0
 TARGET_INCREMENTAL_MS = 100
 DEFAULT_BASELINES = HERE.parent / "docs" / "perf" / "baselines.jsonl"
+ENV_COMPILE_TIMEOUT = "KRAIT_BASELINE_COMPILE_TIMEOUT_S"
+
+
+_active_compile_timeout_s: float | None = None
+
+
+def resolve_compile_timeout(
+    cli_value: float | None = None,
+    environ: dict[str, str] | None = None,
+) -> float:
+    """CLI overrides env overrides default; require a finite positive float."""
+    env_map = os.environ if environ is None else environ
+    raw: object
+    if cli_value is not None:
+        raw = cli_value
+    else:
+        env_text = str(env_map.get(ENV_COMPILE_TIMEOUT, "")).strip()
+        if not env_text:
+            return float(COMPILE_TIMEOUT_S)
+        raw = env_text
+    def _shown(value: object) -> str:
+        try:
+            text = repr(value)
+        except Exception:  # noqa: BLE001
+            return f"<unreprable {type(value).__name__}>"
+        if len(text) <= 64:
+            return text
+        return f"{text[:32]}...<{len(text)} chars>"
+
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        raise SystemExit(f"compile timeout must be a positive float, got {_shown(raw)}")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise SystemExit(
+            f"compile timeout must be a positive float, got {_shown(raw)}"
+        ) from exc
+    if not math.isfinite(value) or value <= 0:
+        raise SystemExit(
+            f"compile timeout must be a finite positive float, got {_shown(raw)}"
+        )
+    if value > MAX_COMPILE_TIMEOUT_S:
+        raise SystemExit(
+            f"compile timeout must be <= {MAX_COMPILE_TIMEOUT_S:g}s, got {_shown(value)}"
+        )
+    return value
+
+
+def _compile_timeout_or_default(override: float | None = None) -> float:
+    if override is not None:
+        return float(override)
+    if _active_compile_timeout_s is not None:
+        return float(_active_compile_timeout_s)
+    return float(COMPILE_TIMEOUT_S)
 
 # Re-export compare helpers for tests that load this module.
 __all__ = (
+    "DEFAULT_DISK_FLOOR_BYTES",
+    "DEFAULT_DISK_PCT",
+    "DEFAULT_RSS_PCT",
+    "DEFAULT_WALL_FLOOR_MS",
+    "DEFAULT_WALL_PCT",
     "CompareThresholds",
     "compare_rows",
     "filter_rows_by_target",
     "format_compare_report",
     "require_semver_tag",
+    "resolve_compile_timeout",
     "resolve_target_os_arch",
     "run_compare",
 )
@@ -226,6 +290,7 @@ def measure_build(
     mode: str,
     repeats: int,
     label: str,
+    compile_timeout_s: float | None = None,
 ) -> dict:
     out = work / f"{label}-bin"
     tel = work / f"{label}-telemetry.txt"
@@ -233,11 +298,12 @@ def measure_build(
     walls: list[float] = []
     rss = 0
     last_tel = ""
+    timeout_s = _compile_timeout_or_default(compile_timeout_s)
     for i in range(max(1, repeats)):
         if out.exists():
             out.unlink()
         cmd = build_cmd(krait, src, out, cache, tel, mode)
-        wall_ms, maxrss_kb = measure_cmd(cmd, cwd, err, COMPILE_TIMEOUT_S)
+        wall_ms, maxrss_kb = measure_cmd(cmd, cwd, err, timeout_s)
         if not out.is_file():
             raise SystemExit(f"{label} build produced no binary")
         walls.append(wall_ms)
@@ -617,13 +683,26 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--disk-pct", type=float, default=DEFAULT_DISK_PCT)
     parser.add_argument("--wall-pct", type=float, default=DEFAULT_WALL_PCT)
     parser.add_argument("--wall-floor-ms", type=float, default=DEFAULT_WALL_FLOOR_MS)
+    parser.add_argument(
+        "--compile-timeout",
+        type=float,
+        default=None,
+        help=(
+            f"seconds for each cold/warm compile measurement "
+            f"(default {COMPILE_TIMEOUT_S:g}; overrides "
+            f"{ENV_COMPILE_TIMEOUT})"
+        ),
+    )
     return parser.parse_args()
 
 
 def main() -> int:
+    global _active_compile_timeout_s
     args = parse_args()
     if args.compare:
         return run_compare(args)
+
+    _active_compile_timeout_s = resolve_compile_timeout(cli_value=args.compile_timeout)
 
     krait = args.krait_bin
     if not krait or not os.access(krait, os.X_OK):

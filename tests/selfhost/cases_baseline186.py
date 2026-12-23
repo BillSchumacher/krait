@@ -115,7 +115,17 @@ def test_bench_baseline_compare_thresholds(tmp: pathlib.Path) -> None:
     if not any(item.get("metric") == "maxrss_kb" for item in report["regressions"]):
         raise AssertionError(f"expected RSS regression: {report}")
 
-    disk_bad = _sample_row(tag="cand", wall_ms=100.0, maxrss_kb=1000, binary_bytes=1200)
+    # Absolute disk floor is 64 KiB; +20% of 1000 bytes alone must not flake.
+    disk_noisy = _sample_row(tag="cand", wall_ms=100.0, maxrss_kb=1000, binary_bytes=1200)
+    report = bench.compare_rows([prev], [disk_noisy], thresholds)
+    if any(
+        item.get("metric") in ("binary_bytes", "disk_bytes")
+        for item in report["regressions"]
+    ):
+        raise AssertionError(f"sub-64KiB disk delta must not regress: {report}")
+    disk_bad = _sample_row(
+        tag="cand", wall_ms=100.0, maxrss_kb=1000, binary_bytes=1000 + 80_000
+    )
     report = bench.compare_rows([prev], [disk_bad], thresholds)
     if not any(
         item.get("metric") in ("binary_bytes", "disk_bytes")

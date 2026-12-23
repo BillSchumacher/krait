@@ -416,19 +416,37 @@ def test_rss_timeout_reaps_grandchild(tmp: pathlib.Path) -> None:
 
 
 def _pid_is_zombie(pid: int) -> bool:
-    """Return True when pid exists only as a zombie (Linux /proc; else False)."""
+    """Return True when pid exists only as a zombie.
+
+    Linux uses /proc/<pid>/stat. Darwin (no /proc) falls back to
+    `ps -o stat= -p <pid>` and treats a leading 'Z' as zombie.
+    """
     stat = pathlib.Path(f"/proc/{pid}/stat")
-    if not stat.is_file():
-        return False
+    if stat.is_file():
+        try:
+            body = stat.read_text(encoding="utf-8")
+        except OSError:
+            return False
+        # /proc/pid/stat: pid (comm) state ...
+        close = body.rfind(")")
+        if close < 0 or close + 2 >= len(body):
+            return False
+        return body[close + 2] == "Z"
+    # Darwin / other hosts without /proc: ask ps.
     try:
-        body = stat.read_text(encoding="utf-8")
-    except OSError:
+        ran = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)],
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
         return False
-    # /proc/pid/stat: pid (comm) state ...
-    close = body.rfind(")")
-    if close < 0 or close + 2 >= len(body):
+    status = (ran.stdout or "").strip()
+    if not status:
         return False
-    return body[close + 2] == "Z"
+    return status[0] == "Z"
 
 
 def test_rss_timeout_ms_rejects_invalid(tmp: pathlib.Path) -> None:

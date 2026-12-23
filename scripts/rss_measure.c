@@ -138,12 +138,55 @@ static int map_status(int status) {
     return 1;
 }
 
+/* Fixed-size child error payload: errno + NUL-terminated stage name.
+ * Written with a single write() from the child (async-signal-safe). */
+struct child_err {
+    int err;
+    char stage[16];
+};
+
+enum {
+    STAGE_SETPGID = 0,
+    STAGE_CHDIR,
+    STAGE_REDIRECT_STDOUT,
+    STAGE_REDIRECT_STDERR,
+    STAGE_EXECVP,
+    STAGE_COUNT
+};
+
+static const char *stage_name(int stage) {
+    static const char *names[STAGE_COUNT] = {
+        "setpgid",
+        "chdir",
+        "redirect_stdout",
+        "redirect_stderr",
+        "execvp",
+    };
+    if (stage < 0 || stage >= STAGE_COUNT) {
+        return "";
+    }
+    return names[stage];
+}
+
 static void write_json(FILE *fp, double wall_ms, long rss_kb, int exit_code,
-                       int exec_errno_val) {
+                       int exec_errno_val, const char *exec_stage) {
+    const char *stage = exec_stage != NULL ? exec_stage : "";
     if (fprintf(fp,
                 "{\"wall_ms\":%.3f,\"maxrss_kb\":%ld,\"exit_code\":%d,"
-                "\"exec_errno\":%d}\n",
+                "\"exec_errno\":%d,\"exec_stage\":",
                 wall_ms, rss_kb, exit_code, exec_errno_val) < 0) {
+        die_errno("write JSON");
+    }
+    if (stage[0] == '\0') {
+        if (fputs("null}", fp) < 0) {
+            die_errno("write JSON");
+        }
+    } else {
+        if (fprintf(fp, "\"%s\"}", stage) < 0) {
+            die_errno("write JSON");
+        }
+    }
+    if (fputc('\n', fp) == EOF) {
         die_errno("write JSON");
     }
     if (fflush(fp) != 0) {
@@ -162,10 +205,24 @@ static long parse_timeout_ms(const char *text) {
     return value;
 }
 
-static void child_fail(int err_fd, int code) {
+static void child_fail(int err_fd, int stage, int code) {
+    struct child_err payload;
+    const char *name;
+    size_t n;
     int saved = errno;
-    ssize_t wrote = write(err_fd, &saved, sizeof(saved));
-    (void)wrote;
+    memset(&payload, 0, sizeof(payload));
+    payload.err = saved;
+    name = stage_name(stage);
+    n = strlen(name);
+    if (n >= sizeof(payload.stage)) {
+        n = sizeof(payload.stage) - 1;
+    }
+    memcpy(payload.stage, name, n);
+    payload.stage[n] = '\0';
+    {
+        ssize_t wrote = write(err_fd, &payload, sizeof(payload));
+        (void)wrote;
+    }
     _exit(code);
 }
 
@@ -260,7 +317,9 @@ static void parse_cli(int argc, char **argv, struct cli_opts *opts) {
 int main(int argc, char **argv) {
     struct cli_opts opts;
     int err_pipe[2];
+    struct child_err err_msg;
     int exec_errno = 0;
+    char exec_stage[16];
     ssize_t err_n;
 
     parse_cli(argc, argv, &opts);
@@ -272,6 +331,9 @@ int main(int argc, char **argv) {
         die_errno("exec pipe cloexec");
     }
 
+    memset(&err_msg, 0, sizeof(err_msg));
+    exec_stage[0] = '\0';
+
     double t0 = monotonic_ms();
     pid_t pid = fork();
     if (pid < 0) {
@@ -279,39 +341,57 @@ int main(int argc, char **argv) {
     }
     if (pid == 0) {
         close(err_pipe[0]);
+        /* Parent also calls setpgid(pid, pid). On Darwin the parent may win
+         * the race: child then sees EPERM/EACCES but is already the leader.
+         * Scope the tolerance to Apple so Linux does not mask unexpected EPERM. */
         if (setpgid(0, 0) != 0) {
-            child_fail(err_pipe[1], 127);
+#if defined(__APPLE__)
+            if ((errno == EPERM || errno == EACCES) && getpgrp() == getpid()) {
+                /* Already the process-group leader; continue. */
+            } else {
+                child_fail(err_pipe[1], STAGE_SETPGID, 127);
+            }
+#else
+            child_fail(err_pipe[1], STAGE_SETPGID, 127);
+#endif
         }
         if (opts.cwd != NULL && chdir(opts.cwd) != 0) {
-            child_fail(err_pipe[1], 127);
+            child_fail(err_pipe[1], STAGE_CHDIR, 127);
         }
         if (redirect_path(opts.stdout_path, STDOUT_FILENO) != 0) {
-            child_fail(err_pipe[1], 127);
+            child_fail(err_pipe[1], STAGE_REDIRECT_STDOUT, 127);
         }
         if (redirect_path(opts.stderr_path, STDERR_FILENO) != 0) {
-            child_fail(err_pipe[1], 127);
+            child_fail(err_pipe[1], STAGE_REDIRECT_STDERR, 127);
         }
         execvp(argv[opts.cmd_at], &argv[opts.cmd_at]);
-        child_fail(err_pipe[1], 127);
+        child_fail(err_pipe[1], STAGE_EXECVP, 127);
     }
     close(err_pipe[1]);
-    if (setpgid(pid, pid) != 0 && errno != EACCES && errno != ESRCH) {
-        /* Child may already have exec'd; ignore benign races. */
-    }
+    /* Best-effort: child may already have set its own pgid or exec'd.
+     * Ignore EACCES/ESRCH/EPERM races; other failures are non-fatal here
+     * because wait4 still reaps by pid. */
+    (void)setpgid(pid, pid);
     do {
-        err_n = read(err_pipe[0], &exec_errno, sizeof(exec_errno));
+        err_n = read(err_pipe[0], &err_msg, sizeof(err_msg));
     } while (err_n < 0 && errno == EINTR);
     close(err_pipe[0]);
     if (err_n < 0) {
         die_errno("exec pipe read");
     }
-    if (err_n > 0 && err_n != (ssize_t)sizeof(exec_errno)) {
+    if (err_n > 0 && err_n != (ssize_t)sizeof(err_msg)) {
         die("exec pipe read truncated");
     }
     if (err_n == 0) {
         exec_errno = 0;
+        exec_stage[0] = '\0';
     } else {
-        fprintf(stderr, "rss_measure: child setup or exec failed: %s\n",
+        exec_errno = err_msg.err;
+        err_msg.stage[sizeof(err_msg.stage) - 1] = '\0';
+        memcpy(exec_stage, err_msg.stage, sizeof(exec_stage));
+        fprintf(stderr,
+                "rss_measure: child setup or exec failed at %s: %s\n",
+                exec_stage[0] != '\0' ? exec_stage : "unknown",
                 strerror(exec_errno));
     }
 
@@ -341,7 +421,8 @@ int main(int argc, char **argv) {
             die_errno("open --out");
         }
     }
-    write_json(fp, wall_ms, rss_kb, exit_code, exec_errno);
+    write_json(fp, wall_ms, rss_kb, exit_code, exec_errno,
+               exec_errno != 0 ? exec_stage : NULL);
     if (fp != stdout && fclose(fp) != 0) {
         die_errno("close --out");
     }
