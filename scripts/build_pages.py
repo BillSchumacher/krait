@@ -30,6 +30,7 @@ LESSONS = [
     ("08-diagnostics.html", "Diagnostics", LEARN / "08-diagnostics.md"),
     ("09-modules-generics-async.html", "Modules, generics, and async", LEARN / "09-modules-generics-async.md"),
     ("10-for-models.html", "Writing Krait with a model", LEARN / "10-for-models.md"),
+    ("11-packages.html", "Packages and version ranges", LEARN / "11-packages.md"),
 ]
 
 

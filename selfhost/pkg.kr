@@ -1,9 +1,12 @@
 // Package lockfile from krait.toml. The lock records the package, the compiler,
 // path dependencies, and git module tags from each [dependencies] table.
-// A package version is the git tag. krait.toml does not store a version.
+// A package version is the git tag. Dependency values may be an exact tag or a
+// SemVer/CalVer version range. krait.toml does not store a version field.
 mod util;
 mod ver;
+mod ver_range;
 use util::emit_str;
+use ver::TagPick;
 
 fn skip_space(src: str, i: usize) -> usize {
     let mut p: usize = i;
@@ -339,6 +342,46 @@ fn note_dep(st: &mut PkgState, name: str, version: str, commit: str, hash: str, 
     0
 }
 
+fn existing_version(st: &PkgState, name: str) -> str {
+    let n: usize = text_count(&st.names);
+    let mut i: usize = 0;
+    while i < n {
+        if str_eq(text_at(&st.names, i), name) { return text_at(&st.versions, i); }
+        i = i + 1;
+    }
+    ""
+}
+
+fn module_src(module: str) -> str {
+    let root: str = pkg_root();
+    if str_len(root) == 0 { return ""; }
+    join_path(root, module)
+}
+
+// Map ver_range / best_tag codes onto pkg resolve codes.
+fn range_fail(code: i32) -> i32 {
+    if code == 2 { return 7; }
+    if code == 3 { return 5; }
+    if code == 8 { return 8; }
+    1
+}
+
+fn resolve_spec_tag(module: str, spec: str) -> TagPick {
+    let exact: str = ver_range::exact_tag_from_spec(spec);
+    if str_len(exact) != 0 {
+        return TagPick { tag: exact, code: 0 };
+    }
+    let status: i32 = ver_range::range_status(spec);
+    if status != 0 {
+        return TagPick { tag: "", code: status };
+    }
+    let src: str = module_src(module);
+    if str_len(src) == 0 {
+        return TagPick { tag: "", code: 8 };
+    }
+    ver::best_tag_for(src, spec)
+}
+
 fn parent_dir(path: str) -> str {
     let mut last: usize = 0;
     let mut i: usize = 0;
@@ -423,7 +466,18 @@ fn resolve_path(dir: str, key: str, rel: str, st: &mut PkgState) -> i32 {
     0
 }
 
-fn resolve_git(key: str, tag: str, st: &mut PkgState) -> i32 {
+fn resolve_git(key: str, spec: str, st: &mut PkgState) -> i32 {
+    let have: str = existing_version(st, key);
+    if str_len(have) != 0 {
+        let m: i32 = ver_range::matches_range(have, spec);
+        if m == 1 { return 0; }
+        if m == 2 { return 7; }
+        if m == 3 { return 5; }
+        return 4;
+    }
+    let picked: TagPick = resolve_spec_tag(key, spec);
+    if str_len(picked.tag) == 0 { return range_fail(picked.code); }
+    let tag: str = picked.tag;
     let child: str = fetch_tag(key, tag);
     if str_len(child) == 0 { return 1; }
     let child_src: str = read_file(manifest_path(child));
@@ -520,7 +574,10 @@ fn run() -> i32 {
     let resolved: i32 = resolve_dir("", name, &mut st);
     if resolved == 3 { return fail("dependency cycle"); }
     if resolved == 4 { return fail("dependency version conflict"); }
+    if resolved == 5 { return fail("malformed version"); }
     if resolved == 6 { return fail("package checksum mismatch"); }
+    if resolved == 7 { return fail("malformed version range"); }
+    if resolved == 8 { return fail("unsatisfiable version constraint"); }
     if resolved != 0 { return fail("cannot resolve dependencies"); }
     if write_lock(name, ver::exact_tag_in("."), &st) != 0 { return fail("cannot write krait.lock"); }
     let mut ok: Buf = buf_new();

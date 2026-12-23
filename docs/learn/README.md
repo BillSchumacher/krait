@@ -18,6 +18,7 @@ Krait files use the `.kr` extension. `main` returns `i32`. `krait test` treats e
 8. [Diagnostics](08-diagnostics.md)
 9. [Modules, generics, and async](09-modules-generics-async.md)
 10. [Writing Krait with a model](10-for-models.md)
+11. [Packages and version ranges](11-packages.md)
 
 ## Commands used in every lesson
 

@@ -84,18 +84,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${GITHUB_REF_NAME}"
+          prerelease_args=()
+          if [[ "${tag}" =~ rc[1-9][0-9]*$ ]]; then
+            prerelease_args+=(--prerelease)
+          fi
           gh api --method POST \
             -H "Accept: application/vnd.github+json" \
             "/repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
-            -f tag_name="$tag" \
+            -f tag_name="${tag}" \
             --jq .body > release-notes.md
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release edit "$tag" --title "$tag" --notes-file release-notes.md
-            gh release upload "$tag" dist/*.tar.gz dist/SHA256SUMS --clobber
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            gh release edit "${tag}" --title "${tag}" --notes-file release-notes.md "${prerelease_args[@]}"
+            gh release upload "${tag}" dist/*.tar.gz dist/SHA256SUMS --clobber
           else
-            gh release create "$tag" dist/*.tar.gz dist/SHA256SUMS \
-              --title "$tag" \
+            gh release create "${tag}" dist/*.tar.gz dist/SHA256SUMS \
+              --title "${tag}" \
               --notes-file release-notes.md \
               --verify-tag \
-              --target "$GITHUB_SHA"
+              --target "${GITHUB_SHA}" \
+              "${prerelease_args[@]}"
           fi

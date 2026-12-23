@@ -252,17 +252,173 @@ def test_pkg_resolves_git_tag_dependencies(tmp: pathlib.Path) -> None:
         raise AssertionError(conflict.stderr)
 
 
-def test_release_tag_check_does_not_need_version_file(tmp: pathlib.Path) -> None:
-    _ = tmp
-    if (ROOT / "VERSION").exists():
-        raise AssertionError("VERSION should not be committed")
-    proc = subprocess.run(
+def _check_release_tag(tag: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
         ["bash", str(ROOT / "scripts" / "check-release-tag.sh")],
         cwd=ROOT,
-        env={**os.environ, "KRAIT_RELEASE_TAG": "v0.1.11"},
+        env={**os.environ, "KRAIT_RELEASE_TAG": tag},
         text=True,
         capture_output=True,
         check=False,
     )
+
+
+def test_release_tag_check_does_not_need_version_file(tmp: pathlib.Path) -> None:
+    _ = tmp
+    if (ROOT / "VERSION").exists():
+        raise AssertionError("VERSION should not be committed")
+    proc = _check_release_tag("v0.1.11")
     if proc.returncode != 0 or "release tag v0.1.11" not in proc.stdout:
         raise AssertionError(proc.stdout + proc.stderr)
+
+
+def test_release_tag_accepts_legacy_and_calver(tmp: pathlib.Path) -> None:
+    _ = tmp
+    for tag in ("v0.1.11", "v26.12.0", "v27.1.0", "v26.12.1rc1", "v26.12.1rc12"):
+        proc = _check_release_tag(tag)
+        if proc.returncode != 0 or f"release tag {tag}" not in proc.stdout:
+            raise AssertionError(f"{tag}: {proc.stdout}{proc.stderr}")
+
+
+def test_release_tag_rejects_malformed_calver_and_unsafe(tmp: pathlib.Path) -> None:
+    _ = tmp
+    for tag in (
+        "v27.01.0",
+        "v26.13.0",
+        "v26.0.0",
+        "v26.12.0rc0",
+        "v1.2.3",
+        "v26.12.1rc01",
+        "v26.12",
+        "v26.12.1-rc1",
+        "v26.12.1 rc1",
+        "v26.12.1;rm",
+        "v26.12.1$(x)",
+        "",
+    ):
+        proc = _check_release_tag(tag)
+        if tag == "":
+            if proc.returncode != 0:
+                raise AssertionError("empty tag should skip with exit 0")
+            continue
+        if proc.returncode == 0:
+            raise AssertionError(f"expected reject for {tag!r}: {proc.stdout}")
+        if "release tag must look like" not in proc.stderr:
+            raise AssertionError(proc.stderr)
+
+
+def _multi_tagged_repo(path: pathlib.Path, name: str, tags: list[str]) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "krait.toml").write_text(f'name = "{name}"\n', encoding="utf-8")
+    _git(path, "init")
+    _git(path, "config", "user.email", "krait@example.com")
+    _git(path, "config", "user.name", "Krait")
+    _git(path, "add", "krait.toml")
+    _git(path, "commit", "-m", "package")
+    for tag in tags:
+        _git(path, "tag", tag)
+
+
+def test_pkg_resolves_semver_and_calver_ranges(tmp: pathlib.Path) -> None:
+    repos = tmp / "repos"
+    core = repos / "github.com" / "example" / "core"
+    _multi_tagged_repo(
+        core,
+        "github.com/example/core",
+        ["v0.1.10", "v0.1.11", "v0.2.0", "v1.2.3", "v26.12.0", "v26.12.1rc1", "v26.12.1rc2", "v26.12.1", "v27.1.0"],
+    )
+    env = {"KRAIT_PKG_ROOT": str(repos)}
+
+    cases = [
+        ("=0.1.11", "v0.1.11"),
+        ("v0.1.11", "v0.1.11"),
+        (">=0.1.11, <0.2.0", "v0.1.11"),
+        ("^0.1.10", "v0.1.11"),
+        ("~0.1.10", "v0.1.11"),
+        (">0.1.11", "v27.1.0"),
+        ("^1.2.3", "v1.2.3"),
+        (">=26.12.0, <27.0.0", "v26.12.1"),
+        ("^26.12.0", "v26.12.1"),
+        ("~26.12.0", "v26.12.1"),
+        (">=26.12.1rc1, <26.12.1", "v26.12.1rc2"),
+        ("=26.12.1rc1", "v26.12.1rc1"),
+        (">=26.12.1", "v27.1.0"),
+    ]
+    for constraint, want in cases:
+        (tmp / "krait.toml").write_text(
+            'name = "app"\n\n[dependencies]\n'
+            f'"github.com/example/core" = "{constraint}"\n',
+            encoding="utf-8",
+        )
+        proc = _pkg(tmp, env)
+        assert_ok(proc, f"pkg range {constraint}")
+        lock = (tmp / "krait.lock").read_text(encoding="utf-8")
+        if f'package_version = "{want}"' not in lock:
+            raise AssertionError(f"{constraint} wanted {want}:\n{lock}")
+        # Lockfile stays deterministic across repeats.
+        again = _pkg(tmp, env)
+        assert_ok(again, f"pkg repeat {constraint}")
+        if (tmp / "krait.lock").read_text(encoding="utf-8") != lock:
+            raise AssertionError(f"lockfile changed for {constraint}")
+
+
+def test_pkg_range_errors_and_prerelease_exclusion(tmp: pathlib.Path) -> None:
+    repos = tmp / "repos"
+    core = repos / "github.com" / "example" / "core"
+    _multi_tagged_repo(
+        core,
+        "github.com/example/core",
+        ["v26.12.0", "v26.12.1rc1", "v26.12.1"],
+    )
+    env = {"KRAIT_PKG_ROOT": str(repos)}
+
+    (tmp / "krait.toml").write_text(
+        'name = "app"\n\n[dependencies]\n"github.com/example/core" = ">=26.12.0, <26.12.1"\n',
+        encoding="utf-8",
+    )
+    stable = _pkg(tmp, env)
+    assert_ok(stable, "exclude prerelease")
+    lock = (tmp / "krait.lock").read_text(encoding="utf-8")
+    if 'package_version = "v26.12.0"' not in lock:
+        raise AssertionError(lock)
+    if "rc" in lock.split('package_version = "')[1].split('"', 1)[0]:
+        raise AssertionError(lock)
+
+    (tmp / "krait.toml").write_text(
+        'name = "app"\n\n[dependencies]\n"github.com/example/core" = ">=99.0.0"\n',
+        encoding="utf-8",
+    )
+    missing = _pkg(tmp, env)
+    if missing.returncode == 0 or "unsatisfiable version constraint" not in missing.stderr:
+        raise AssertionError(missing.stderr)
+
+    (tmp / "krait.toml").write_text(
+        'name = "app"\n\n[dependencies]\n"github.com/example/core" = ">=26.12"\n',
+        encoding="utf-8",
+    )
+    bad_range = _pkg(tmp, env)
+    if bad_range.returncode == 0 or "malformed version range" not in bad_range.stderr:
+        raise AssertionError(bad_range.stderr)
+
+    (tmp / "krait.toml").write_text(
+        'name = "app"\n\n[dependencies]\n"github.com/example/core" = "=26.12.01"\n',
+        encoding="utf-8",
+    )
+    bad_ver = _pkg(tmp, env)
+    if bad_ver.returncode == 0 or "malformed version" not in bad_ver.stderr:
+        raise AssertionError(bad_ver.stderr)
+
+    util = tmp / "deps" / "util"
+    util.mkdir(parents=True)
+    (util / "krait.toml").write_text(
+        'name = "util"\n\n[dependencies]\n"github.com/example/core" = "^26.12.0"\n',
+        encoding="utf-8",
+    )
+    (tmp / "krait.toml").write_text(
+        'name = "app"\n\n[dependencies]\nutil = "deps/util"\n'
+        '"github.com/example/core" = "=26.12.0"\n',
+        encoding="utf-8",
+    )
+    conflict = _pkg(tmp, env)
+    if conflict.returncode == 0 or "dependency version conflict" not in conflict.stderr:
+        raise AssertionError(conflict.stderr)
