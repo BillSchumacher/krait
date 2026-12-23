@@ -42,6 +42,8 @@ from bench_compare import (
 SCHEMA = "krait.baseline.v1"
 RSS_METHOD = "c-wait4-launcher"
 COMPILE_TIMEOUT_S = 900.0
+# Cap so timeout_ms = int(timeout * 1000) in rss_measure cannot overflow.
+MAX_COMPILE_TIMEOUT_S = 86400.0
 PROVE_TIMEOUT_S = 180.0
 RUNTIME_TIMEOUT_S = 600.0
 TARGET_INCREMENTAL_MS = 100
@@ -66,14 +68,31 @@ def resolve_compile_timeout(
         if not env_text:
             return float(COMPILE_TIMEOUT_S)
         raw = env_text
+    def _shown(value: object) -> str:
+        try:
+            text = repr(value)
+        except Exception:  # noqa: BLE001
+            return f"<unreprable {type(value).__name__}>"
+        if len(text) <= 64:
+            return text
+        return f"{text[:32]}...<{len(text)} chars>"
+
     if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
-        raise SystemExit(f"compile timeout must be a positive float, got {raw!r}")
+        raise SystemExit(f"compile timeout must be a positive float, got {_shown(raw)}")
     try:
         value = float(raw)
-    except (TypeError, ValueError) as exc:
-        raise SystemExit(f"compile timeout must be a positive float, got {raw!r}") from exc
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise SystemExit(
+            f"compile timeout must be a positive float, got {_shown(raw)}"
+        ) from exc
     if not math.isfinite(value) or value <= 0:
-        raise SystemExit(f"compile timeout must be a finite positive float, got {raw!r}")
+        raise SystemExit(
+            f"compile timeout must be a finite positive float, got {_shown(raw)}"
+        )
+    if value > MAX_COMPILE_TIMEOUT_S:
+        raise SystemExit(
+            f"compile timeout must be <= {MAX_COMPILE_TIMEOUT_S:g}s, got {_shown(value)}"
+        )
     return value
 
 

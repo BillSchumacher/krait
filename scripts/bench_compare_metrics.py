@@ -91,6 +91,12 @@ def _parse_byte_count(name: str, raw: object) -> int:
         return int(raw)
     if raw < 0:
         raise SystemExit(f"{name} must be non-negative, got {shown}")
+    # Reject ints that cannot convert to float (e.g. 10**400) so compare_rows
+    # raises a truncated SystemExit instead of an OverflowError traceback.
+    try:
+        _require_finite(name, float(raw))
+    except (OverflowError, ValueError) as exc:
+        raise SystemExit(f"{name} is not convertible to float: {shown}") from exc
     return int(raw)
 
 
@@ -109,7 +115,15 @@ def _disk_field(block: dict, field: str) -> int | None:
 def _metric_value(block: dict, metric: str) -> float | None:
     if metric in DISK_BYTE_METRICS:
         value = _disk_field(block, metric)
-        return None if value is None else float(value)
+        if value is None:
+            return None
+        try:
+            return float(value)
+        except OverflowError as exc:
+            shown = _format_raw(value)
+            raise SystemExit(
+                f"{metric} is not convertible to float: {shown}"
+            ) from exc
     if metric not in block:
         return None
     return _parse_nonneg_number(metric, block[metric])

@@ -315,6 +315,100 @@ def test_bench_compare_byte_validation_and_raw_truncation(tmp: pathlib.Path) -> 
         )
 
 
+def test_bench_compare_huge_byte_fields_fail_closed(tmp: pathlib.Path) -> None:
+    """binary/temp/cache/total bytes of 10**400 must SystemExit without traceback."""
+    _ = tmp
+    bench = _load_bench_baseline()
+    prev = _sample_row(tag="v0.1.11")
+    thresholds = bench.CompareThresholds()
+    for field in ("binary_bytes", "temp_bytes", "cache_bytes", "total_bytes"):
+        cand = _sample_row(tag="cand")
+        cand["compile"]["selfhost"]["disk_bytes"][field] = 10**400
+        raised = False
+        detail = ""
+        try:
+            bench.compare_rows([prev], [cand], thresholds)
+        except SystemExit as exc:
+            raised = True
+            detail = str(exc)
+        except OverflowError as exc:
+            raise AssertionError(
+                f"{field}=10**400 must raise SystemExit, not OverflowError traceback"
+            ) from exc
+        if not raised:
+            raise AssertionError(f"{field}=10**400 must fail closed via SystemExit")
+        if "convertible to float" not in detail and field not in detail:
+            raise AssertionError(
+                f"{field}=10**400 error must name the field/conversion, got {detail!r}"
+            )
+        if "0" * 100 in detail or len(detail) > 200:
+            raise AssertionError(
+                f"{field}=10**400 error must truncate raw, got {detail!r}"
+            )
+
+    # CLI path must also fail closed (no traceback on stderr).
+    base = tmp / "prev-huge.jsonl"
+    cand_path = tmp / "cand-huge.jsonl"
+    bad = _sample_row(tag="cand")
+    bad["compile"]["selfhost"]["disk_bytes"]["binary_bytes"] = 10**400
+    base.write_text(json.dumps(prev) + "\n", encoding="utf-8")
+    cand_path.write_text(json.dumps(bad) + "\n", encoding="utf-8")
+    ran = subprocess.run(
+        [
+            sys.executable,
+            str(BENCH_BASELINE),
+            "--compare",
+            "v0.1.11",
+            "--baselines",
+            str(base),
+            "--candidate",
+            str(cand_path),
+            "--fail-on-regression",
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    if ran.returncode == 0:
+        raise AssertionError("CLI must exit non-zero for binary_bytes=10**400")
+    combined = ran.stdout + ran.stderr
+    if "OverflowError" in combined and "Traceback" in combined:
+        raise AssertionError(
+            f"CLI must not dump OverflowError traceback:\n{combined}"
+        )
+    if "binary_bytes" not in combined and "convertible" not in combined.lower():
+        raise AssertionError(f"CLI error must name the bad field:\n{combined}")
+
+
+def test_compile_timeout_rejects_overflow_and_upper_bound(tmp: pathlib.Path) -> None:
+    """resolve_compile_timeout must reject 10**400 and values above 86400s."""
+    _ = tmp
+    bench = _load_bench_baseline()
+    for bad in (10**400, 1e308, 86400.1, 0, -1.0):
+        raised = False
+        detail = ""
+        try:
+            bench.resolve_compile_timeout(cli_value=bad)
+        except SystemExit as exc:
+            raised = True
+            detail = str(exc)
+        except OverflowError as exc:
+            raise AssertionError(
+                f"compile timeout {bad!r} must SystemExit, not OverflowError"
+            ) from exc
+        if not raised:
+            raise AssertionError(f"compile timeout {bad!r} must fail closed")
+        if "0" * 100 in detail or len(detail) > 220:
+            raise AssertionError(
+                f"compile timeout error must stay short, got {detail!r}"
+            )
+    # Boundary: exactly 86400 must be accepted.
+    if bench.resolve_compile_timeout(cli_value=86400.0) != 86400.0:
+        raise AssertionError("86400.0 must be an accepted compile timeout upper bound")
+
+
 def test_bench_compare_duplicate_candidate_is_incomplete(tmp: pathlib.Path) -> None:
     """Duplicate candidate match keys must surface as INCOMPLETE, not silent pick."""
     _ = tmp

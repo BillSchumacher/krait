@@ -314,7 +314,8 @@ def compare_rows(
     for key in sorted(prev_by_key.keys(), key=lambda item: repr(item)):
         if key in matched_prev_keys:
             continue
-        # Duplicate candidates already marked incomplete; still report unmatched prev.
+        # Duplicate candidates already marked INCOMPLETE above; skip a second
+        # "no candidate matched" SKIPPED for the same key.
         if key in cand_by_key and len(cand_by_key[key]) > 1:
             continue
         skipped.append(

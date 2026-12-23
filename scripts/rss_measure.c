@@ -342,13 +342,18 @@ int main(int argc, char **argv) {
     if (pid == 0) {
         close(err_pipe[0]);
         /* Parent also calls setpgid(pid, pid). On Darwin the parent may win
-         * the race: child then sees EPERM/EACCES but is already the leader. */
+         * the race: child then sees EPERM/EACCES but is already the leader.
+         * Scope the tolerance to Apple so Linux does not mask unexpected EPERM. */
         if (setpgid(0, 0) != 0) {
+#if defined(__APPLE__)
             if ((errno == EPERM || errno == EACCES) && getpgrp() == getpid()) {
                 /* Already the process-group leader; continue. */
             } else {
                 child_fail(err_pipe[1], STAGE_SETPGID, 127);
             }
+#else
+            child_fail(err_pipe[1], STAGE_SETPGID, 127);
+#endif
         }
         if (opts.cwd != NULL && chdir(opts.cwd) != 0) {
             child_fail(err_pipe[1], STAGE_CHDIR, 127);
@@ -363,10 +368,10 @@ int main(int argc, char **argv) {
         child_fail(err_pipe[1], STAGE_EXECVP, 127);
     }
     close(err_pipe[1]);
-    if (setpgid(pid, pid) != 0 && errno != EACCES && errno != ESRCH &&
-        errno != EPERM) {
-        /* Child may already have exec'd or set its own pgid; ignore races. */
-    }
+    /* Best-effort: child may already have set its own pgid or exec'd.
+     * Ignore EACCES/ESRCH/EPERM races; other failures are non-fatal here
+     * because wait4 still reaps by pid. */
+    (void)setpgid(pid, pid);
     do {
         err_n = read(err_pipe[0], &err_msg, sizeof(err_msg));
     } while (err_n < 0 && errno == EINTR);
