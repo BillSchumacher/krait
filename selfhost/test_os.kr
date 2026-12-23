@@ -6,6 +6,25 @@ use util::emit_byte;
 use util::emit_str;
 use util::emit_usize;
 
+extern "C" {
+    fn krait_fork() -> i32
+        requires { true }
+    fn krait_setpgid(pid: i32, pgid: i32) -> i32
+        requires { true }
+    fn krait_waitpid_nb(pid: i32) -> i32
+        requires { true }
+    fn krait_waitpid(pid: i32) -> i32
+        requires { true }
+    fn krait_killpg(pid: i32, sig: i32) -> i32
+        requires { true }
+    fn krait_sleep_ms(ms: i32) -> i32
+        requires { true }
+    fn krait_exit(code: i32) -> i32
+        requires { true }
+    fn krait_sh(cmd: str) -> i32
+        requires { true }
+}
+
 fn str_eq(a: str, b: str) -> bool {
     if str_len(a) != str_len(b) { return false; }
     let mut i: usize = 0;
@@ -173,6 +192,30 @@ fn parse_usize(s: str) -> usize {
     n
 }
 
+fn is_done_space(ch: u8) -> i32 {
+    if ch == 32 || ch == 9 || ch == 10 || ch == 13 { 1 } else { 0 }
+}
+
+fn trim_done(s: str) -> str {
+    let n: usize = str_len(s);
+    let mut start: usize = 0;
+    while start < n && is_done_space(str_byte(s, start)) == 1 { start = start + 1; }
+    let mut end: usize = n;
+    while end > start && is_done_space(str_byte(s, end - 1)) == 1 { end = end - 1; }
+    if end <= start { return ""; }
+    slice(s, start, end)
+}
+
+// Worker `.done` files must be trimmed non-empty ASCII digits that fit in a
+// wait status. Empty, whitespace, junk, and overflow return -1 so ingest fails closed.
+fn done_rc(s: str) -> i32 {
+    let t: str = trim_done(s);
+    if parse_usize_ok(t) == 0 { return 0 - 1; }
+    let n: usize = parse_usize(t);
+    if n > 255 { return 0 - 1; }
+    n as i32
+}
+
 fn is_dir(path: str) -> i32 {
     let mut cmd: Buf = buf_new();
     emit_str(&mut cmd, "test -d ");
@@ -252,8 +295,7 @@ fn pid_str(scratch: str) -> str {
     got
 }
 
-fn now_us(scratch: str) -> usize {
-    let _keep: str = scratch;
+fn now_us() -> usize {
     telemetry::now_ns() / 1000
 }
 
@@ -292,6 +334,21 @@ fn parse_usize_ok(s: str) -> i32 {
     1
 }
 
+fn parse_i64_ok(s: str) -> i32 {
+    if parse_usize_ok(s) == 0 { return 0; }
+    let t: str = strip_zeros(s);
+    if str_len(t) > 19 { return 0; }
+    if str_len(t) == 19 && digit_gt(t, "9223372036854775807") == 1 { return 0; }
+    1
+}
+
+fn parse_jobs_ok(s: str) -> i32 {
+    if parse_usize_ok(s) == 0 { return 0; }
+    let n: usize = parse_usize(s);
+    if n < 1 || n > 256 { return 0; }
+    1
+}
+
 fn exec_bin(bin: str, arg1: str) -> i32 {
     let mut args: Buf = buf_new();
     if str_len(arg1) > 0 { push_arg(&mut args, arg1); }
@@ -308,21 +365,93 @@ fn run_timed(bin: str, arg1: str, timeout_ms: usize, mark: str) -> i32 {
     run_timed_cmd(buf_str(&cmd), timeout_ms, mark)
 }
 
-fn run_timed_cmd(launch: str, timeout_ms: usize, mark: str) -> i32 {
-    if timeout_ms == 0 { return sh(launch); }
-    let drop_mark: i32 = rm_rf(mark);
+fn excl_create(path: str) -> i32 {
     let mut cmd: Buf = buf_new();
-    emit_str(&mut cmd, launch);
-    emit_str(&mut cmd, " & pid=$!; elapsed=0; ");
-    emit_str(&mut cmd, "while kill -0 $pid 2>/dev/null; do ");
-    emit_str(&mut cmd, "if [ $elapsed -ge ");
-    emit_usize(&mut cmd, timeout_ms);
-    emit_str(&mut cmd, " ]; then kill $pid 2>/dev/null; sleep 0.01; kill -9 $pid 2>/dev/null; wait $pid 2>/dev/null; echo timeout > ");
-    emit_str(&mut cmd, sh_quote(mark));
-    emit_str(&mut cmd, "; exit 0; fi; sleep 0.001; elapsed=$((elapsed+1)); done; wait $pid");
-    let status: i32 = sh(buf_str(&cmd));
-    if file_ok(mark) == 1 { return 0 - 1; }
-    status
+    emit_str(&mut cmd, "set -C; : > ");
+    emit_str(&mut cmd, sh_quote(path));
+    sh(buf_str(&cmd))
+}
+
+fn unique_sidecar(dir: str) -> str {
+    let mut i: usize = 0;
+    while i < 10000 {
+        let mut b: Buf = buf_new();
+        emit_str(&mut b, dir);
+        emit_str(&mut b, "/.krait-mt-");
+        emit_usize(&mut b, telemetry::now_ns());
+        emit_str(&mut b, "-");
+        emit_usize(&mut b, i);
+        let path: str = buf_str(&b);
+        if excl_create(path) == 0 { return path; }
+        i = i + 1;
+    }
+    ""
+}
+
+fn mktemp_cmd(template: str) -> str {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "if [ -x /usr/bin/mktemp ]; then mk=/usr/bin/mktemp; ");
+    emit_str(&mut cmd, "elif [ -x /bin/mktemp ]; then mk=/bin/mktemp; else exit 1; fi; ");
+    emit_str(&mut cmd, "$mk ");
+    emit_str(&mut cmd, sh_quote(template));
+    buf_str(&cmd)
+}
+
+// Exclusive POSIX temp in `dir`. Template must end in XXXXXX for macOS mktemp.
+fn mktemp_file(dir: str, prefix: str) -> str {
+    let side: str = unique_sidecar(dir);
+    if str_len(side) == 0 { return ""; }
+    let mut tmpl: Buf = buf_new();
+    emit_str(&mut tmpl, dir);
+    emit_str(&mut tmpl, "/");
+    emit_str(&mut tmpl, prefix);
+    emit_str(&mut tmpl, ".XXXXXX");
+    let got: str = trim_nl(capture(mktemp_cmd(buf_str(&tmpl)), side));
+    let drop_side: i32 = rm_rf(side);
+    if str_len(got) == 0 || file_ok(got) == 0 { return ""; }
+    got
+}
+
+fn elapsed_ms(t0: usize, t1: usize) -> usize {
+    if t1 >= t0 { (t1 - t0) / 1000000 } else { 0 }
+}
+
+fn reap_group(pid: i32) -> i32 {
+    let _term: i32 = krait_killpg(pid, 15);
+    let _pause: i32 = krait_sleep_ms(50);
+    let _kill: i32 = krait_killpg(pid, 9);
+    krait_waitpid(pid)
+}
+
+// Run `launch` in a new process group. Timeout writes `mark` and returns -1.
+// Signal deaths return 128+signal so they cannot satisfy `// expect-exit 1`.
+fn run_timed_cmd(launch: str, timeout_ms: usize, mark: str) -> i32 {
+    if timeout_ms == 0 { return krait_sh(launch); }
+    let drop_mark: i32 = rm_rf(mark);
+    let pid: i32 = krait_fork();
+    if pid < 0 { return 1; }
+    if pid == 0 {
+        let _grp: i32 = krait_setpgid(0, 0);
+        let st: i32 = krait_sh(launch);
+        let _done: i32 = krait_exit(st);
+    }
+    let _pgrp: i32 = krait_setpgid(pid, pid);
+    let t0: usize = telemetry::now_ns();
+    while true {
+        let st: i32 = krait_waitpid_nb(pid);
+        if st != 0 - 2 {
+            if file_ok(mark) == 1 { return 0 - 1; }
+            return st;
+        }
+        if elapsed_ms(t0, telemetry::now_ns()) >= timeout_ms {
+            let wrote: i32 = write_file(mark, "timeout");
+            let _reaped: i32 = reap_group(pid);
+            if wrote != 0 { return 1; }
+            return 0 - 1;
+        }
+        let _tick: i32 = krait_sleep_ms(10);
+    }
+    1
 }
 
 fn sanitize(id: str) -> str {
@@ -402,7 +531,7 @@ fn list_kr(root: str, outp: str) -> i32 {
     emit_str(&mut cmd, sh_quote(root));
     emit_str(&mut cmd, " -type f -name ");
     emit_str(&mut cmd, sh_quote("*.kr"));
-    emit_str(&mut cmd, " | sort");
+    emit_str(&mut cmd, " | LC_ALL=C sort");
     if sh_to(buf_str(&cmd), outp) != 0 { return 1; }
     0
 }

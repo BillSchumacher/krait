@@ -128,21 +128,40 @@ fn check_launch(path: str, cfg: &Cfg, file_unproved: i32, proved: i32, do_prove:
     buf_str(&cmd)
 }
 
+fn case_scratch(root: str) -> str {
+    let mut i: usize = 0;
+    while i < 10000 {
+        let mut b: Buf = buf_new();
+        emit_str(&mut b, root);
+        emit_str(&mut b, "/case-");
+        util::emit_usize(&mut b, test_os::now_us());
+        emit_str(&mut b, "-");
+        util::emit_usize(&mut b, i);
+        let dir: str = buf_str(&b);
+        if test_os::mkdir_ex(dir) == 0 { return dir; }
+        i = i + 1;
+    }
+    ""
+}
+
 fn check_file(path: str, cfg: &Cfg, file_unproved: i32, proved: i32, do_prove: i32) -> Outcome {
     let mut out: Outcome = blank_out();
-    let outp: str = test_os::join2(cfg.scratch, "check.stdout");
-    let errp: str = test_os::join2(cfg.scratch, "check.stderr");
-    let mark: str = test_os::join2(cfg.scratch, "check.timeout");
+    let dir: str = case_scratch(cfg.scratch);
+    if str_len(dir) == 0 { return out; }
+    let outp: str = test_os::join2(dir, "check.stdout");
+    let errp: str = test_os::join2(dir, "check.stderr");
+    let mark: str = test_os::join2(dir, "check.timeout");
     let launch: str = check_launch(path, cfg, file_unproved, proved, do_prove, outp, errp);
-    let t0: usize = test_os::now_us(test_os::join2(cfg.scratch, "clock.txt"));
+    let t0: usize = test_os::now_us();
     let status: i32 = test_os::run_timed_cmd(launch, cfg.timeout_ms, mark);
-    let t1: usize = test_os::now_us(test_os::join2(cfg.scratch, "clock.txt"));
+    let t1: usize = test_os::now_us();
     out.duration_us = elapsed(t0, t1);
     if status < 0 {
         out.status = "timeout";
         out.exit_code = 0 - 1;
         out.message = "timed out";
         out.diags = "[]";
+        if cfg.keep == 0 { let drop_dir: i32 = test_os::rm_rf(dir); }
         return out;
     }
     out.exit_code = status;
@@ -159,6 +178,7 @@ fn check_file(path: str, cfg: &Cfg, file_unproved: i32, proved: i32, do_prove: i
         out.status = "error";
         if str_len(out.message) == 0 { out.message = "check invocation failed"; }
     }
+    if cfg.keep == 0 { let drop_dir: i32 = test_os::rm_rf(dir); }
     out
 }
 
@@ -217,9 +237,9 @@ fn run_main(path: str, bin: str, cfg: &Cfg, file_unproved: i32) -> Outcome {
         out.status = "error";
         return out;
     }
-    let t0: usize = test_os::now_us(test_os::join2(test_os::dirname(bin), "clock.txt"));
+    let t0: usize = test_os::now_us();
     let status: i32 = run_bin(bin, "", cfg);
-    let t1: usize = test_os::now_us(test_os::join2(test_os::dirname(bin), "clock.txt"));
+    let t1: usize = test_os::now_us();
     out.duration_us = elapsed(t0, t1);
     apply_status(&mut out, status);
     out
@@ -234,9 +254,9 @@ fn fail_exit(status: i32) -> str {
 
 fn run_unit_one(bin: str, name: str, cfg: &Cfg) -> Outcome {
     let mut out: Outcome = blank_out();
-    let t0: usize = test_os::now_us(test_os::join2(test_os::dirname(bin), "clock.txt"));
+    let t0: usize = test_os::now_us();
     let status: i32 = run_bin(bin, name, cfg);
-    let t1: usize = test_os::now_us(test_os::join2(test_os::dirname(bin), "clock.txt"));
+    let t1: usize = test_os::now_us();
     out.duration_us = elapsed(t0, t1);
     apply_status(&mut out, status);
     out
@@ -356,13 +376,13 @@ fn harness_src(d: &Disc) -> str {
     emit_nl(&mut b);
     emit_str(&mut b, "    if str_len(a) != str_len(b) { return 0; }");
     emit_nl(&mut b);
-    emit_str(&mut b, "    let mut i: usize = 0;");
+    emit_str(&mut b, "    let mut i: i32 = 0;");
     emit_nl(&mut b);
-    emit_str(&mut b, "    while i < 256 {");
+    emit_str(&mut b, "    while i < 2147483647 {");
     emit_nl(&mut b);
-    emit_str(&mut b, "        if i >= str_len(a) { return 1; }");
+    emit_str(&mut b, "        if (i as usize) >= str_len(a) { return 1; }");
     emit_nl(&mut b);
-    emit_str(&mut b, "        if str_byte(a, i) != str_byte(b, i) { return 0; }");
+    emit_str(&mut b, "        if str_byte(a, i as usize) != str_byte(b, i as usize) { return 0; }");
     emit_nl(&mut b);
     emit_str(&mut b, "        i = i + 1;");
     emit_nl(&mut b);

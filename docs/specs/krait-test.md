@@ -120,15 +120,16 @@ Hidden directories (name starts with `.`), `target/`, `dist/`, `.krait-cache/`, 
 |---|---|
 | `--filter <substr>` | Keep a case when `<substr>` appears in its test id. Repeatable: keep if **any** substr matches (same as `tests/selfhost/run.py`) |
 | `--list` | Print matching test ids (one per line) and exit `0` without running |
-| `--jobs <N>` | Max concurrent test cases. Default: `KRAIT_JOBS` if set, else CPU count capped at `8`. `1` means serial |
+| `--jobs <N>` | Max concurrent compile-unit workers. Default: `KRAIT_JOBS` if set, else `min(nproc, 4)` until the #174 allocator fix lands (spec target remains `8`). `1` means serial. Invalid, `0`, negative, overflow, trailing junk, or `N > 256` exits `2`. `--prove` forces serial execution (`jobs = 1`) until #183 lands |
+| `--shard <K/N>` | Keep compile units whose post-filter index satisfies `idx % N == K - 1` (`1 <= K <= N`, `N >= 1`). Malformed syntax, missing `/`, extra `/`, whitespace, signs, trailing junk, `0`, `K > N`, or overflow exits `2`. Empty shards exit `0` with 0 tests run |
 | `--fail-fast` | After the first non-`passed` case, do not start further cases. Default is to run every selected case and report all failures (§3.3) |
-| `--timeout-ms <N>` | Per-case wall-clock budget in milliseconds (monotonic clock). Default: `30000`. `0` means no timeout. Applies to each `#[test]` invocation, each `main` / `expect-exit` run, and each fixture check/prove invocation. Exceeding the budget yields `status: "timeout"` (§3.3 / §8) |
+| `--timeout-ms <N>` | Per-case wall-clock budget in milliseconds (monotonic clock). Default: `30000`. `0` means no timeout. `N` must be an integer in `0 ..= 9223372036854775807` (`2^63-1`); larger values, negatives, and non-digits exit `2`. Applies to each `#[test]` invocation, each `main` / `expect-exit` run, and each fixture check/prove invocation. Exceeding the budget yields `status: "timeout"` (§3.3 / §8) |
 | `--prove` | Opt `unit` / `main` compiles into proved mode (discharge proofs). Default without this flag is `--unproved` for those modes (§2). Does not change `// expect-prove-fail` (always `krait prove`) |
 | `--json` | Write the §8 report to stdout; human lines go to stderr (or are omitted when stdout is not a TTY—implementations may always split this way) |
 | `--keep-artifacts` | Retain temp build dirs (default: delete always) |
 | existing build flags | Passed through to compile/link of each case: `--static`, `--dynamic`, `--target`, `--unproved`, `--debug`, `--release`, `--runtime`, `--cache-dir`, `--solver` |
 
-`-o` is accepted only for single-file mode (legacy). Directory/package runs reject `-o` with exit `2`. `--prove` together with `--unproved` is exit `2`.
+`-o` is accepted only for single-file mode (legacy). Directory/package runs reject `-o` with exit `2`. `--prove` together with `--unproved` is exit `2`. `--debug` sets the unproved path, so `--prove --debug` is also exit `2`.
 
 ### 4.3 Optional `krait.toml` `[test]` table
 
@@ -172,7 +173,9 @@ On compile-unit completion (after its last case, pass or fail), delete the direc
 
 Parallel compile units must not share a build dir. Object cache under `.krait-cache/obj` (or `--cache-dir`) may be shared; that cache is not a temp artifact.
 
-When `--jobs > 1`, set each child compile's inner `KRAIT_JOBS=1` (same rationale as `tests/selfhost/run.py`) so outer parallelism does not multiply into a clang stampede.
+When `--jobs > 1`, set each child compile's inner `KRAIT_JOBS=1` (same rationale as `tests/selfhost/run.py`) so outer parallelism does not multiply into a clang stampede. Parallelism is a child-process worker pool, never in-process threads: `selfhost/runtime.kr` holds non-atomic process-global state. `--prove` and `// expect-prove-fail` fixtures stay serial until #183.
+
+`--shard K/N` filters compile units after `--filter`, keeps them in canonical `LC_ALL=C` sort order (`/`-normalized `rel/path.kr`), then assigns `idx % N == K - 1`. A multi-test file compiles once on one shard. Shards `1..N` are a disjoint complete partition. If `--filter` matches units but none fall on this shard, exit `0`. If `--filter` matches nothing across all shards, exit `1`. `--list` honors `--shard`.
 
 ## 7. Declarative negative / diagnostic fixtures
 
@@ -337,6 +340,8 @@ Field rules:
 - `diagnostics`: copy of the `krait check --json` / `krait prove --json` array when the case invoked check or prove; otherwise `[]`
 - Under `--fail-fast`, cases never started are omitted from `tests[]` (they are not `skipped`); `summary.filtered` still counts the filter match set
 - Stable key order is preferred but not required; agents must parse as JSON, not line-oriented text
+- When `--shard K/N` is given, emit `"shard": {"index": K, "total": N}`. Omit `shard` when `--shard` is absent
+- `--json` `tests[]` rows stay in canonical discovery order, not worker completion order
 - Schema name is versioned; breaking changes bump `krait.test.vN`
 
 ## 9. Boundary: native runner vs outer harness

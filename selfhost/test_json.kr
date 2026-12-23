@@ -1,0 +1,155 @@
+// Minimal readers for krait.test.v1 worker reports.
+mod test_os;
+mod test_par;
+mod util;
+use util::emit_str;
+
+fn row_count(rows: str) -> usize {
+    let mut n: usize = 0;
+    let mut depth: i32 = 0;
+    let mut i: usize = 0;
+    let mut in_str: i32 = 0;
+    while i < str_len(rows) {
+        let ch: u8 = str_byte(rows, i);
+        if in_str == 1 {
+            if ch == 92 && i + 1 < str_len(rows) { i = i + 2; }
+            else {
+                if ch == 34 { in_str = 0; }
+                i = i + 1;
+            }
+        } else if ch == 34 {
+            in_str = 1;
+            i = i + 1;
+        } else {
+            if ch == 123 { depth = depth + 1; }
+            if ch == 125 {
+                depth = depth - 1;
+                if depth == 0 { n = n + 1; }
+            }
+            i = i + 1;
+        }
+    }
+    n
+}
+
+fn nth_row(rows: str, want: usize) -> str {
+    let mut seen: usize = 0;
+    let mut depth: i32 = 0;
+    let mut i: usize = 0;
+    let mut start: usize = 0;
+    let mut in_str: i32 = 0;
+    while i < str_len(rows) {
+        let ch: u8 = str_byte(rows, i);
+        if in_str == 1 {
+            if ch == 92 && i + 1 < str_len(rows) { i = i + 2; }
+            else {
+                if ch == 34 { in_str = 0; }
+                i = i + 1;
+            }
+        } else if ch == 34 {
+            in_str = 1;
+            i = i + 1;
+        } else {
+            if ch == 123 {
+                if depth == 0 { start = i; }
+                depth = depth + 1;
+            }
+            if ch == 125 {
+                depth = depth - 1;
+                if depth == 0 {
+                    if seen == want { return test_os::slice(rows, start, i + 1); }
+                    seen = seen + 1;
+                }
+            }
+            i = i + 1;
+        }
+    }
+    ""
+}
+
+fn json_field(row: str, key: str) -> str {
+    let mut pat: Buf = buf_new();
+    buf_push(&mut pat, 34);
+    emit_str(&mut pat, key);
+    buf_push(&mut pat, 34);
+    let needle: str = buf_str(&pat);
+    let mut i: usize = 0;
+    while i + str_len(needle) <= str_len(row) {
+        if test_par::slice_eq(row, i, needle) {
+            let mut p: usize = i + str_len(needle);
+            while p < str_len(row) && (str_byte(row, p) == 32 || str_byte(row, p) == 58) { p = p + 1; }
+            if p < str_len(row) && str_byte(row, p) == 34 { return json_str(row, p + 1); }
+            return json_tok(row, p);
+        }
+        i = i + 1;
+    }
+    ""
+}
+
+fn json_esc(ch: u8) -> u8 {
+    if ch == 110 { return 10; }
+    if ch == 114 { return 13; }
+    if ch == 116 { return 9; }
+    ch
+}
+
+fn json_str(row: str, start: usize) -> str {
+    let mut b: Buf = buf_new();
+    let mut i: usize = start;
+    while i < str_len(row) {
+        let ch: u8 = str_byte(row, i);
+        if ch == 92 && i + 1 < str_len(row) {
+            buf_push(&mut b, json_esc(str_byte(row, i + 1)));
+            i = i + 2;
+        } else if ch == 34 {
+            return buf_str(&b);
+        } else {
+            buf_push(&mut b, ch);
+            i = i + 1;
+        }
+    }
+    buf_str(&b)
+}
+
+// Return the raw JSON array for `key`, including brackets, or `[]`.
+fn json_array(row: str, key: str) -> str {
+    let mut pat: Buf = buf_new();
+    buf_push(&mut pat, 34);
+    emit_str(&mut pat, key);
+    buf_push(&mut pat, 34);
+    let needle: str = buf_str(&pat);
+    let mut i: usize = 0;
+    while i + str_len(needle) <= str_len(row) {
+        if test_par::slice_eq(row, i, needle) {
+            let mut p: usize = i + str_len(needle);
+            while p < str_len(row) && (str_byte(row, p) == 32 || str_byte(row, p) == 58) { p = p + 1; }
+            if p < str_len(row) && str_byte(row, p) == 91 {
+                let body: str = test_par::take_array(row, p);
+                let mut out: Buf = buf_new();
+                buf_push(&mut out, 91);
+                emit_str(&mut out, body);
+                buf_push(&mut out, 93);
+                return buf_str(&out);
+            }
+        }
+        i = i + 1;
+    }
+    "[]"
+}
+
+fn json_tok(row: str, start: usize) -> str {
+    let mut i: usize = start;
+    while i < str_len(row) {
+        let ch: u8 = str_byte(row, i);
+        if ch == 44 || ch == 125 || ch == 10 || ch == 32 { return test_os::slice(row, start, i); }
+        i = i + 1;
+    }
+    test_os::slice(row, start, str_len(row))
+}
+
+fn parse_exit(s: str) -> i32 {
+    if str_len(s) > 0 && str_byte(s, 0) == 45 {
+        return 0 - (test_os::parse_usize(test_os::slice(s, 1, str_len(s))) as i32);
+    }
+    test_os::parse_usize(s) as i32
+}

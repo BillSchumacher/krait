@@ -601,14 +601,18 @@ def test_pkg_diamond_range_intersection_is_order_independent(tmp: pathlib.Path) 
     )
     for app_toml, label in (
         (
-            'name = "app"\n\n[dependencies]\nutil = "deps/util"\n'
-            '"github.com/example/core" = "=1.2.1"\n',
+            (
+                'name = "app"\n\n[dependencies]\nutil = "deps/util"\n'
+                '"github.com/example/core" = "=1.2.1"\n'
+            ),
             "util-first unsatisfiable",
         ),
         (
-            'name = "app"\n\n[dependencies]\n'
-            '"github.com/example/core" = "=1.2.1"\n'
-            "util = \"deps/util\"\n",
+            (
+                'name = "app"\n\n[dependencies]\n'
+                '"github.com/example/core" = "=1.2.1"\n'
+                "util = \"deps/util\"\n"
+            ),
             "app-first unsatisfiable",
         ),
     ):
@@ -633,12 +637,16 @@ def test_pkg_diamond_replace_re_resolves_transitive_deps(tmp: pathlib.Path) -> N
 
     def app_orders() -> tuple[str, str]:
         return (
-            'name = "app"\n\n[dependencies]\n'
-            '"github.com/example/core" = "^1.0.0"\n'
-            'util = "deps/util"\n',
-            'name = "app"\n\n[dependencies]\n'
-            'util = "deps/util"\n'
-            '"github.com/example/core" = "^1.0.0"\n',
+            (
+                'name = "app"\n\n[dependencies]\n'
+                '"github.com/example/core" = "^1.0.0"\n'
+                'util = "deps/util"\n'
+            ),
+            (
+                'name = "app"\n\n[dependencies]\n'
+                'util = "deps/util"\n'
+                '"github.com/example/core" = "^1.0.0"\n'
+            ),
         )
 
     # 1) Stale dep: only core v1.6.0 depends on leaf; final pick is v1.3.0.
@@ -650,8 +658,10 @@ def test_pkg_diamond_replace_re_resolves_transitive_deps(tmp: pathlib.Path) -> N
             ("v1.3.0", 'name = "github.com/example/core"\n'),
             (
                 "v1.6.0",
-                'name = "github.com/example/core"\n\n[dependencies]\n'
-                '"github.com/example/leaf" = "=1.0.0"\n',
+                (
+                    'name = "github.com/example/core"\n\n[dependencies]\n'
+                    '"github.com/example/leaf" = "=1.0.0"\n'
+                ),
             ),
         ],
     )
@@ -690,8 +700,10 @@ def test_pkg_diamond_replace_re_resolves_transitive_deps(tmp: pathlib.Path) -> N
             ("v1.0.0", 'name = "github.com/example/core"\n'),
             (
                 "v1.3.0",
-                'name = "github.com/example/core"\n\n[dependencies]\n'
-                '"github.com/example/leaf" = "=1.0.0"\n',
+                (
+                    'name = "github.com/example/core"\n\n[dependencies]\n'
+                    '"github.com/example/leaf" = "=1.0.0"\n'
+                ),
             ),
             ("v1.6.0", 'name = "github.com/example/core"\n'),
         ],
@@ -723,8 +735,10 @@ def test_pkg_diamond_replace_re_resolves_transitive_deps(tmp: pathlib.Path) -> N
             ("v1.0.0", 'name = "github.com/example/core"\n'),
             (
                 "v1.3.0",
-                'name = "github.com/example/core"\n\n[dependencies]\n'
-                '"github.com/example/leaf" = "^2.0.0"\n',
+                (
+                    'name = "github.com/example/core"\n\n[dependencies]\n'
+                    '"github.com/example/leaf" = "^2.0.0"\n'
+                ),
             ),
             ("v1.6.0", 'name = "github.com/example/core"\n'),
         ],
@@ -965,13 +979,17 @@ def test_pkg_rejects_empty_comma_segments(tmp: pathlib.Path) -> None:
         )
         for app_toml, label in (
             (
-                'name = "app"\n\n[dependencies]\n'
-                'good = "deps/good"\nbad = "deps/bad"\n',
+                (
+                    'name = "app"\n\n[dependencies]\n'
+                    'good = "deps/good"\nbad = "deps/bad"\n'
+                ),
                 "good-first",
             ),
             (
-                'name = "app"\n\n[dependencies]\n'
-                'bad = "deps/bad"\ngood = "deps/good"\n',
+                (
+                    'name = "app"\n\n[dependencies]\n'
+                    'bad = "deps/bad"\ngood = "deps/good"\n'
+                ),
                 "bad-first",
             ),
         ):

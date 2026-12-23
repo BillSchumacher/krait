@@ -7,6 +7,7 @@
  * ABI: mapped `str` values from krait_read_direct use malloc, not the bump heap.
  */
 #define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -15,6 +16,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -521,4 +523,113 @@ void *krait_read_direct(void *s) {
     obj = (const unsigned char *)krait_pack_bytes(buf, n);
     free(buf);
     return (void *)obj;
+}
+
+/* Process-group helpers for `krait test` timeouts. Declared from module test_os,
+ * so the compiler emits the test_os__ prefix. Darwin killpg returns EPERM when
+ * only a zombie group leader remains; treat ESRCH and EPERM as already gone. */
+int test_os__krait_fork(void) {
+    return (int)fork();
+}
+
+int test_os__krait_setpgid(int pid, int pgid) {
+    return setpgid((pid_t)pid, (pid_t)pgid);
+}
+
+int test_os__krait_waitpid_nb(int pid) {
+    int status = 0;
+    pid_t got = waitpid((pid_t)pid, &status, WNOHANG);
+    if (got == 0) {
+        return -2;
+    }
+    if (got < 0) {
+        return -1;
+    }
+    if (WIFEXITED(status)) {
+        return WEXITSTATUS(status);
+    }
+    if (WIFSIGNALED(status)) {
+        return 128 + WTERMSIG(status);
+    }
+    return -1;
+}
+
+int test_os__krait_waitpid(int pid) {
+    int status = 0;
+    if (waitpid((pid_t)pid, &status, 0) < 0) {
+        return -1;
+    }
+    if (WIFEXITED(status)) {
+        return WEXITSTATUS(status);
+    }
+    if (WIFSIGNALED(status)) {
+        return 128 + WTERMSIG(status);
+    }
+    return -1;
+}
+
+int test_os__krait_killpg(int pid, int sig) {
+    if (killpg((pid_t)pid, sig) == 0) {
+        return 0;
+    }
+    if (errno == ESRCH || errno == EPERM) {
+        return 0;
+    }
+    return -1;
+}
+
+int test_os__krait_sleep_ms(int ms) {
+    struct timespec ts;
+    if (ms < 0) {
+        ms = 0;
+    }
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    (void)nanosleep(&ts, 0);
+    return 0;
+}
+
+int test_os__krait_exit(int code) {
+    _exit(code);
+}
+
+/* Run `/bin/sh -c cmd` and return the exit code, or 128+signal on signal death.
+ * krait_sys_spawn maps signals to 1, which would satisfy `// expect-exit 1`. */
+int test_os__krait_sh(void *s) {
+    const unsigned char *obj;
+    unsigned long n;
+    char *cmd;
+    pid_t pid;
+    int status = 0;
+    if (s == 0) {
+        return 127;
+    }
+    obj = (const unsigned char *)s;
+    n = *(const unsigned long *)obj;
+    cmd = (char *)malloc((size_t)n + 1);
+    if (cmd == 0) {
+        return 127;
+    }
+    memcpy(cmd, obj + 8, (size_t)n);
+    cmd[n] = 0;
+    pid = fork();
+    if (pid < 0) {
+        free(cmd);
+        return 127;
+    }
+    if (pid == 0) {
+        execl("/bin/sh", "sh", "-c", cmd, (char *)0);
+        _exit(127);
+    }
+    free(cmd);
+    if (waitpid(pid, &status, 0) < 0) {
+        return 127;
+    }
+    if (WIFEXITED(status)) {
+        return WEXITSTATUS(status);
+    }
+    if (WIFSIGNALED(status)) {
+        return 128 + WTERMSIG(status);
+    }
+    return 1;
 }
