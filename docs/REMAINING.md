@@ -2,7 +2,7 @@
 
 Krait is licensed under MITNC-1.0 (`LicenseRef-MITNC-1.0`). The license is **source-available (not OSI-approved open source)**.
 
-Self-hosting, the Rust retirement checklist, and the `v0.1.10` release are done. CI bootstraps from the `v0.1.10` static compiler. This note records the planned work that is still open, in the order it should be done. `docs/SPEC.md` is the full blueprint. `docs/RETIRING_RUST.md` records what the self-hosted compiler already covers.
+Self-hosting, the Rust retirement checklist, and the `v0.1.11` release are done. CI bootstraps from the `v0.1.11` static compiler. This note records the planned work that is still open, in the order it should be done. `docs/SPEC.md` is the full blueprint. `docs/RETIRING_RUST.md` records what the self-hosted compiler already covers.
 
 Several items from the post-retirement list exist only in a reduced form. Those reduced forms stay until the matching item below replaces them.
 

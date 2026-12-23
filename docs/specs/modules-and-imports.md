@@ -248,7 +248,7 @@ No new global invalidation: unchanged modules stay cache hits.
 
 ## 7. Bootstrap staging
 
-`selfhost/` is compiled by the **pinned** bootstrap binary (`scripts/ci-bootstrap.sh`, today `v0.1.10`).
+`selfhost/` is compiled by the **pinned** bootstrap binary (`scripts/ci-bootstrap.sh`, today `v0.1.11`).
 
 1. Land this spec (issue #160).
 2. Implement parser/resolution/tests in a compiler that still bootstraps from the old pin (issue #161). New syntax may appear in **tests and examples**, not yet in `selfhost/` sources. Visibility follows §3.3 **legacy-open** for modules with no `pub` (including all of today's `selfhost/`), so stage2/stage3 keep compiling without a mass `pub` annotation.
