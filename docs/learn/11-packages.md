@@ -36,7 +36,7 @@ Constraints accept SemVer (`0.1.11`, `1.2.3`, `1.0.0-rc.1`). Tags keep a leading
 | `~1.2.0` | Patch window (`>=1.2.0, <1.3.0`) |
 | `>=1.0.0-rc.1, <1.0.0` | Includes prereleases for that bound |
 
-Prereleases order as `1.0.0-rc.1 < 1.0.0-rc.2 < 1.0.0-rc.10 < 1.0.0`. A stable constraint (`^`, `~`, `>=`, `<=`, `<`, `>`, or an exact pin without `-rc.N`) never selects a `-rc.N` tag. Opt into a prerelease with an exact pin (`=1.0.0-rc.1` or `1.0.0-rc.1`) or a bound that names a `-rc.N` on the same major.minor.patch. Malformed versions, malformed ranges, and unsatisfiable constraints fail with a non-zero exit.
+Prereleases order as `1.0.0-rc.1 < 1.0.0-rc.2 < 1.0.0-rc.10 < 1.0.0`. A stable constraint (`^`, `~`, `>=`, `<=`, `<`, `>`, or an exact pin without `-rc.N`) never selects a `-rc.N` tag. Opt into a prerelease with an exact pin (`=1.0.0-rc.1` or `1.0.0-rc.1`) or a bound that names a `-rc.N` on the same major.minor.patch. Malformed versions, malformed ranges, and unsatisfiable constraints fail with a non-zero exit. A cyclic back-reference (for example `core` `2.0.0` depending on `bad`, which depends on `core <1.2.0`) fails with `dependency cycle` rather than backtracking to another tag.
 
 ## Release tags
 

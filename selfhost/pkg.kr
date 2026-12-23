@@ -385,6 +385,8 @@ fn seed_constraint(st: &PkgState, name: str) -> str {
     text_at(&st.seed_specs, idx as usize)
 }
 
+// Replace the seed with the already-combined intersection. Joining again would
+// duplicate `seed` into itself and grow exponentially on fan-in revisits.
 fn note_seed(st: &mut PkgState, name: str, spec: str) {
     let idx: i32 = seed_index(st, name);
     if idx < 0 {
@@ -392,8 +394,7 @@ fn note_seed(st: &mut PkgState, name: str, spec: str) {
         push_text(&mut st.seed_specs, spec);
         return;
     }
-    let joined: str = join_spec(text_at(&st.seed_specs, idx as usize), spec);
-    st.seed_specs = rebuild_text_at(&st.seed_specs, idx as usize, joined);
+    st.seed_specs = rebuild_text_at(&st.seed_specs, idx as usize, spec);
 }
 
 fn join_spec(a: str, b: str) -> str {
@@ -425,18 +426,6 @@ fn set_constraint(st: &mut PkgState, name: str, constraint: str) {
     let idx: i32 = dep_index(st, name);
     if idx < 0 { return; }
     st.constraints = rebuild_text_at(&st.constraints, idx as usize, constraint);
-}
-
-fn update_dep(st: &mut PkgState, name: str, version: str, constraint: str, commit: str, hash: str, path: str) -> i32 {
-    let idx: i32 = dep_index(st, name);
-    if idx < 0 { return 1; }
-    let i: usize = idx as usize;
-    st.versions = rebuild_text_at(&st.versions, i, version);
-    st.constraints = rebuild_text_at(&st.constraints, i, constraint);
-    st.commits = rebuild_text_at(&st.commits, i, commit);
-    st.hashes = rebuild_text_at(&st.hashes, i, hash);
-    st.paths = rebuild_text_at(&st.paths, i, path);
-    0
 }
 
 fn module_src(module: str) -> str {
@@ -562,7 +551,7 @@ fn resolve_path(dir: str, key: str, rel: str, st: &mut PkgState) -> i32 {
     0
 }
 
-fn install_git_tag(key: str, tag: str, constraint: str, st: &mut PkgState, replace: i32) -> i32 {
+fn install_git_tag(key: str, tag: str, constraint: str, st: &mut PkgState) -> i32 {
     let child: str = fetch_tag(key, tag);
     if str_len(child) == 0 { return 1; }
     let child_src: str = read_file(manifest_path(child));
@@ -575,12 +564,6 @@ fn install_git_tag(key: str, tag: str, constraint: str, st: &mut PkgState, repla
     if str_len(hash) == 0 || (str_len(locked) != 0 && str_eq(locked, hash) == false) {
         let checked: i32 = checksum_or_warn(st);
         if checked != 0 { return checked; }
-    }
-    if replace == 1 {
-        if update_dep(st, child_name, tag, constraint, commit, hash, child) != 0 { return 1; }
-        let nested: i32 = resolve_dir(child, child_name, st);
-        if nested != 0 { return nested; }
-        return 0;
     }
     let seen: i32 = note_dep(st, child_name, tag, constraint, commit, hash, child);
     if seen == 1 { return 4; }
@@ -613,7 +596,7 @@ fn resolve_git(key: str, spec: str, st: &mut PkgState) -> i32 {
         note_seed(st, key, combined);
         return 9;
     }
-    install_git_tag(key, picked.tag, combined, st, 0)
+    install_git_tag(key, picked.tag, combined, st)
 }
 
 fn resolve_dep(dir: str, key: str, rel: str, st: &mut PkgState) -> i32 {

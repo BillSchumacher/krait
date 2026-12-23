@@ -17,8 +17,11 @@ if [[ -z "${TAG}" ]]; then
   exit 0
 fi
 
-# SemVer: vMAJOR.MINOR.PATCH with optional -rc.N (N >= 1, no leading zero).
-if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]; then
+# SemVer: vMAJOR.MINOR.PATCH with optional -rc.N.
+# Components reject leading zeros and segments of 10+ digits (i32 overflow).
+num='(0|[1-9][0-9]{0,8})'
+rc='-rc\.[1-9][0-9]{0,8}'
+if [[ ! "${TAG}" =~ ^v${num}\.${num}\.${num}(${rc})?$ ]]; then
   echo "release tag must look like vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rc.N, got ${TAG}" >&2
   exit 1
 fi

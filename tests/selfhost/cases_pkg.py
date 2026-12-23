@@ -289,6 +289,11 @@ def test_release_tag_rejects_malformed_and_unsafe(tmp: pathlib.Path) -> None:
         "v1.0.0-rc.01",
         "v1.0.0-rc1",
         "v1.0.0rc.1",
+        "v01.0.0",
+        "v1.00.0",
+        "v1.0.00",
+        "v1000000000.0.0",
+        "v1.0.0-rc.1000000000",
         "v1.0",
         "v1.0.0-rc.1 ",
         "v1.0.0;rm",
@@ -753,3 +758,47 @@ def test_pkg_diamond_replace_re_resolves_transitive_deps(tmp: pathlib.Path) -> N
             and "unsatisfiable version constraint" not in conflict.stderr
         ):
             raise AssertionError(f"{label}: {conflict.stderr}")
+
+
+def test_pkg_fan_in_seed_stays_bounded(tmp: pathlib.Path) -> None:
+    """Sixteen dependents of one pinned package must finish without seed blowup."""
+    repos = tmp / "repos"
+    core = repos / "github.com" / "example" / "core"
+    _multi_tagged_repo(core, "github.com/example/core", ["v1.0.0", "v1.1.0"])
+    env = {"KRAIT_PKG_ROOT": str(repos)}
+    deps_dir = tmp / "deps"
+    deps_dir.mkdir()
+    app_deps: list[str] = []
+    for i in range(16):
+        dep = deps_dir / f"d{i}"
+        dep.mkdir()
+        (dep / "krait.toml").write_text(
+            f'name = "d{i}"\n\n[dependencies]\n'
+            '"github.com/example/core" = "^1.0.0"\n',
+            encoding="utf-8",
+        )
+        app_deps.append(f'd{i} = "deps/d{i}"')
+    (tmp / "krait.toml").write_text(
+        'name = "app"\n\n[dependencies]\n' + "\n".join(app_deps) + "\n",
+        encoding="utf-8",
+    )
+    merged = os.environ.copy()
+    merged.update(env)
+    try:
+        proc = subprocess.run(
+            [KRAIT, "pkg"],
+            cwd=tmp,
+            env=merged,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise AssertionError("fan-in pkg resolve exceeded 5s (seed blowup)") from exc
+    assert_ok(proc, "fan-in seed bounded")
+    lock = (tmp / "krait.lock").read_text(encoding="utf-8")
+    if 'package_version = "v1.1.0"' not in lock:
+        raise AssertionError(lock)
+    if lock.count('package = "github.com/example/core"') != 1:
+        raise AssertionError(lock)

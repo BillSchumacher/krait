@@ -11,7 +11,9 @@ DIST="${KRAIT_DIST:-$ROOT/dist}"
 TARGET="${KRAIT_TARGET:-linux-amd64}"
 VERSION=""
 if TAG="$(git -C "${ROOT}" describe --exact-match --tags HEAD 2>/dev/null)"; then
-  if [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]; then
+  num='(0|[1-9][0-9]{0,8})'
+  rc='-rc\.[1-9][0-9]{0,8}'
+  if [[ "${TAG}" =~ ^v${num}\.${num}\.${num}(${rc})?$ ]]; then
     VERSION="${TAG#v}"
   fi
 fi

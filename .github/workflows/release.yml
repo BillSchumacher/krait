@@ -84,9 +84,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${GITHUB_REF_NAME}"
-          prerelease_args=()
+          prerelease_args=(--prerelease=false)
           if [[ "${tag}" =~ -rc\.[1-9][0-9]*$ ]]; then
-            prerelease_args+=(--prerelease)
+            prerelease_args=(--prerelease)
           fi
           gh api --method POST \
             -H "Accept: application/vnd.github+json" \
