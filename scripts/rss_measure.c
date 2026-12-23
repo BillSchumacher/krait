@@ -70,12 +70,14 @@ static int set_nonblock(int fd) {
 }
 
 static void on_sigchld(int sig) {
+    int saved = errno;
     char byte = 1;
     (void)sig;
     if (g_sigchld_pipe[1] >= 0) {
         ssize_t wrote = write(g_sigchld_pipe[1], &byte, 1);
         (void)wrote;
     }
+    errno = saved;
 }
 
 static void drain_sigchld_pipe(void) {
@@ -293,7 +295,9 @@ int main(int argc, char **argv) {
     if (setpgid(pid, pid) != 0 && errno != EACCES && errno != ESRCH) {
         /* Child may already have exec'd; ignore benign races. */
     }
-    err_n = read(err_pipe[0], &exec_errno, sizeof(exec_errno));
+    do {
+        err_n = read(err_pipe[0], &exec_errno, sizeof(exec_errno));
+    } while (err_n < 0 && errno == EINTR);
     close(err_pipe[0]);
     if (err_n < 0) {
         die_errno("exec pipe read");

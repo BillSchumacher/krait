@@ -197,21 +197,84 @@ def test_rss_exit_signal_and_missing(tmp: pathlib.Path) -> None:
         raise AssertionError("missing executable must not exit 0")
 
 
+def _run_launcher_json(
+    launcher: pathlib.Path,
+    cmd: list[str],
+    out: pathlib.Path,
+    *,
+    timeout_ms: int | None,
+) -> dict:
+    launch = [
+        str(launcher),
+        "--out",
+        str(out),
+        "--stdout",
+        "/dev/null",
+        "--stderr",
+        "/dev/null",
+    ]
+    if timeout_ms is not None:
+        launch.extend(["--timeout-ms", str(timeout_ms)])
+    launch.append("--")
+    launch.extend(cmd)
+    ran = subprocess.run(
+        launch, text=True, capture_output=True, check=False, timeout=15
+    )
+    if ran.returncode != 0:
+        raise AssertionError(
+            f"launcher exited {ran.returncode}: {(ran.stderr or ran.stdout).strip()}"
+        )
+    if not out.is_file():
+        raise AssertionError(f"launcher wrote no JSON at {out}")
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
+def _median(values: list[float]) -> float:
+    ordered = sorted(values)
+    return ordered[len(ordered) // 2]
+
+
 def test_rss_fast_timed_command_wall_ms(tmp: pathlib.Path) -> None:
     rss = _load_rss()
     launcher = rss.compile_launcher(tmp / "rss-build")
     true = "/bin/true" if pathlib.Path("/bin/true").is_file() else "true"
-    wall_ms, maxrss_kb, rc = rss.run_measured(
-        [true], timeout=10.0, check=False, launcher=launcher
-    )
-    if rc != 0:
-        raise AssertionError(f"/bin/true exited {rc}")
-    if maxrss_kb <= 0:
-        raise AssertionError(f"maxrss_kb must be positive: {maxrss_kb}")
-    if wall_ms >= 5.0:
-        raise AssertionError(
-            f"timed /bin/true wall_ms={wall_ms} looks like poll inflation (want < 5.0)"
+    untimed: list[float] = []
+    timed: list[float] = []
+    for i in range(5):
+        cold = _run_launcher_json(
+            launcher, [true], tmp / f"untimed-{i}.json", timeout_ms=None
         )
+        hot = _run_launcher_json(
+            launcher, [true], tmp / f"timed-{i}.json", timeout_ms=10000
+        )
+        if cold.get("exit_code") != 0 or hot.get("exit_code") != 0:
+            raise AssertionError(f"/bin/true failed: untimed={cold} timed={hot}")
+        if cold.get("maxrss_kb", 0) <= 0 or hot.get("maxrss_kb", 0) <= 0:
+            raise AssertionError(f"maxrss_kb must be positive: {cold} {hot}")
+        untimed.append(float(cold["wall_ms"]))
+        timed.append(float(hot["wall_ms"]))
+    untimed_ms = _median(untimed)
+    timed_ms = _median(timed)
+    delta = timed_ms - untimed_ms
+    if delta >= 3.0:
+        raise AssertionError(
+            f"timed-untimed /bin/true delta={delta:.3f} ms "
+            f"(timed={timed_ms}, untimed={untimed_ms}) looks like poll inflation"
+        )
+    if timed_ms >= 250.0:
+        raise AssertionError(f"timed /bin/true wall_ms={timed_ms} hung past 250 ms")
+
+
+def test_rss_launcher_retries_exec_pipe_eintr(tmp: pathlib.Path) -> None:
+    rss = _load_rss()
+    launcher = rss.compile_launcher(tmp / "rss-build")
+    true = "/bin/true" if pathlib.Path("/bin/true").is_file() else "true"
+    for i in range(40):
+        data = _run_launcher_json(
+            launcher, [true], tmp / f"eintr-{i}.json", timeout_ms=10000
+        )
+        if data.get("exit_code") != 0:
+            raise AssertionError(f"repeat {i} failed: {data}")
 
 
 def test_rss_timeout_reaps_grandchild(tmp: pathlib.Path) -> None:
