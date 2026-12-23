@@ -67,7 +67,7 @@ Canonical example: [`examples/runtime_buf.kr`](../../examples/runtime_buf.kr).
    `addr == krait_map_addr`.
 
 7. **Fault handlers are process-global and sticky.** `krait_slice_u8` outside a
-   fault scope    (`rt_map.c:172-177`) installs SIGBUS/SIGSEGV handlers and never
+   fault scope (`rt_map.c:172-177`) installs SIGBUS/SIGSEGV handlers and never
    restores the previous handlers. `map_try_u8` installs and restores handlers
    on every byte (`rt_map.c:233-248`), which dominates mapped-file scan cost.
 
@@ -119,20 +119,19 @@ reason.
 
 ## Measured baselines
 
-Host: linux-amd64, 4 CPUs. Compiler: `v0.1.10` bootstrap `krait` building the
-current `selfhost/runtime.kr`. Link: `--static`. Repeats: 5 after one warmup.
-Median wall time. Date: 2026-12-23.
+Host: linux-amd64, 4 CPUs. Compiler: stage3 self-host from this tree. Link:
+`--static`. Repeats: 5 after one warmup. Median wall time. Date: 2026-12-23.
 
 PyTorch: skipped (`pytorch not installed (ModuleNotFoundError)`).
 
 | runtime | kernel | n | wall_ms | maxrss_kb | binary_bytes |
 |---|---|---:|---:|---:|---:|
-| krait | sum_loop | 1000000 | 1219.164 | 480836 | 825648 |
-| rust-llvm | sum_loop | 1000000 | 1.251 | 16308 | 3849040 |
-| krait | buf_grow | 1000000 | 1352.333 | 482884 | 825600 |
-| rust-llvm | buf_grow | 1000000 | 2.147 | 16308 | 3849224 |
-| krait | f32_acc | 1000000 | 1137.113 | 480836 | 825592 |
-| rust-llvm | f32_acc | 1000000 | 1.824 | 16308 | 3849040 |
+| krait | sum_loop | 1000000 | 1490.603 | 480836 | 825648 |
+| rust-llvm | sum_loop | 1000000 | 1.709 | 16220 | 3849040 |
+| krait | buf_grow | 1000000 | 1522.682 | 482884 | 825600 |
+| rust-llvm | buf_grow | 1000000 | 2.613 | 16220 | 3849224 |
+| krait | f32_acc | 1000000 | 1290.968 | 480836 | 825592 |
+| rust-llvm | f32_acc | 1000000 | 2.181 | 16220 | 3849040 |
 
 Krait wall time is dominated by `read_file` copying through abandoned bump
 blocks. Rust/LLVM binary size is larger because those binaries are dynamically
