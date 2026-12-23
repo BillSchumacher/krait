@@ -241,13 +241,50 @@ def _median(values: list[float]) -> float:
     return ordered[len(ordered) // 2]
 
 
-def test_rss_fast_timed_command_wall_ms(tmp: pathlib.Path) -> None:
-    rss = _load_rss()
-    launcher = rss.compile_launcher(tmp / "rss-build")
+def _timed_overhead_budget_ms() -> float:
+    """Fixed 15 ms paired-delta budget for timed vs untimed /bin/true.
+
+    Clears the worst recorded darwin-arm64 flake (~9.285 ms) with ~5.7 ms
+    headroom, and fails closed on >=15 ms timed-path inflation on any host
+    (a scaled 0.75*untimed budget exceeded 20 ms near untimed≈27 ms).
+    """
+    return 15.0
+
+
+def _assert_fast_timed_overhead(
+    untimed: list[float],
+    timed: list[float],
+    *,
+    hang_ms: float = 250.0,
+) -> None:
+    """Fail when timed-path wait overhead looks like poll-sleep inflation or hang."""
+    if len(untimed) != len(timed) or not untimed:
+        raise AssertionError(
+            f"need non-empty paired samples, got untimed={len(untimed)} timed={len(timed)}"
+        )
+    pair_deltas = [t - u for u, t in zip(untimed, timed)]
+    delta = _median(pair_deltas)
+    untimed_ms = _median(untimed)
+    timed_ms = _median(timed)
+    budget = _timed_overhead_budget_ms()
+    if delta >= budget:
+        raise AssertionError(
+            f"timed-untimed /bin/true paired-median delta={delta:.3f} ms "
+            f"(budget={budget:.3f}, timed={timed_ms}, untimed={untimed_ms}, "
+            f"pair_deltas={pair_deltas}) looks like poll inflation"
+        )
+    if timed_ms >= hang_ms:
+        raise AssertionError(f"timed /bin/true wall_ms={timed_ms} hung past {hang_ms} ms")
+
+
+def _measure_true_timed_untimed(
+    launcher: pathlib.Path, tmp: pathlib.Path, *, rounds: int = 5
+) -> tuple[list[float], list[float]]:
     true = "/bin/true" if pathlib.Path("/bin/true").is_file() else "true"
+    tmp.mkdir(parents=True, exist_ok=True)
     untimed: list[float] = []
     timed: list[float] = []
-    for i in range(5):
+    for i in range(rounds):
         cold = _run_launcher_json(
             launcher, [true], tmp / f"untimed-{i}.json", timeout_ms=None
         )
@@ -260,16 +297,229 @@ def test_rss_fast_timed_command_wall_ms(tmp: pathlib.Path) -> None:
             raise AssertionError(f"maxrss_kb must be positive: {cold} {hot}")
         untimed.append(float(cold["wall_ms"]))
         timed.append(float(hot["wall_ms"]))
-    untimed_ms = _median(untimed)
-    timed_ms = _median(timed)
-    delta = timed_ms - untimed_ms
-    if delta >= 3.0:
-        raise AssertionError(
-            f"timed-untimed /bin/true delta={delta:.3f} ms "
-            f"(timed={timed_ms}, untimed={untimed_ms}) looks like poll inflation"
+    return untimed, timed
+
+
+def test_rss_timed_overhead_budget_rejects_poll_sleep(tmp: pathlib.Path) -> None:
+    """Synthetic gate: CI jitter passes; Darwin/fast 20 ms and 50 ms inflation fail."""
+    del tmp  # harness always passes a temp dir
+    # darwin-arm64 CI flake shape (~4-9 ms paired deltas under load) must pass.
+    _assert_fast_timed_overhead(
+        [23.175, 24.0, 22.5, 26.391, 24.063],
+        [27.236, 26.5, 26.0, 34.36, 33.348],
+    )
+    # 20 ms poll-style inflation must fail even on a fast untimed host.
+    try:
+        _assert_fast_timed_overhead(
+            [1.0, 1.1, 0.9, 1.0, 1.2],
+            [21.0, 21.5, 20.8, 21.2, 21.0],
         )
-    if timed_ms >= 250.0:
-        raise AssertionError(f"timed /bin/true wall_ms={timed_ms} hung past 250 ms")
+    except AssertionError as exc:
+        if "poll inflation" not in str(exc):
+            raise
+    else:
+        raise AssertionError("expected 20 ms timed inflation to fail overhead check")
+    # Darwin-shaped host (~27 ms untimed): 20 ms timed inflation must still fail.
+    try:
+        _assert_fast_timed_overhead(
+            [27.0, 27.2, 26.9, 27.3, 27.1],
+            [47.0, 47.2, 46.9, 47.3, 47.1],
+        )
+    except AssertionError as exc:
+        if "poll inflation" not in str(exc):
+            raise
+    else:
+        raise AssertionError(
+            "expected Darwin-shaped 20 ms timed inflation to fail overhead check"
+        )
+    # 50 ms timed-path sleep must fail the fixed 15 ms budget too.
+    try:
+        _assert_fast_timed_overhead(
+            [23.0, 24.0, 22.0, 26.0, 25.0],
+            [73.0, 74.0, 72.0, 76.0, 75.0],
+        )
+    except AssertionError as exc:
+        if "poll inflation" not in str(exc):
+            raise
+    else:
+        raise AssertionError("expected 50 ms timed inflation to fail overhead check")
+    # Hang gate is independent of paired delta (both sides slow is still a hang).
+    try:
+        _assert_fast_timed_overhead(
+            [300.0, 301.0, 299.0, 302.0, 300.0],
+            [300.0, 301.0, 299.0, 302.0, 300.0],
+        )
+    except AssertionError as exc:
+        if "hung past" not in str(exc):
+            raise
+    else:
+        raise AssertionError("expected hang check to fire for timed wall_ms >= 250")
+
+
+def test_rss_fast_timed_command_wall_ms(tmp: pathlib.Path) -> None:
+    rss = _load_rss()
+    launcher = rss.compile_launcher(tmp / "rss-build")
+    untimed, timed = _measure_true_timed_untimed(launcher, tmp)
+    _assert_fast_timed_overhead(untimed, timed)
+
+
+def _compile_patched_launcher(
+    rss: object, patched_src: pathlib.Path, build_dir: pathlib.Path
+) -> pathlib.Path:
+    """Compile a patched rss_measure.c without touching module-global rss.SOURCE.
+
+    Suite threads share the rss_measure module (run.py ThreadPoolExecutor), so
+    mutating SOURCE would race with concurrent compile_launcher callers.
+    Flags match scripts/rss_measure.py compile_launcher (no -D).
+    """
+    build_dir.mkdir(parents=True, exist_ok=True)
+    binary = build_dir / "rss_measure"
+    built = subprocess.run(
+        [
+            rss.cc_bin(),  # type: ignore[attr-defined]
+            "-std=c11",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            str(patched_src),
+            "-o",
+            str(binary),
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    if built.returncode != 0 or not binary.is_file():
+        detail = (built.stderr or built.stdout or "").strip()
+        raise AssertionError(
+            f"patched RSS launcher compile failed (exit {built.returncode}): {detail}"
+        )
+    binary.chmod(0o755)
+    return binary
+
+
+def _is_setpgid_race_error(exc: BaseException) -> bool:
+    """True only for the Darwin concurrent setpgid race surface (issue #212)."""
+    return "failed at setpgid" in str(exc)
+
+
+def _measure_true_timed_untimed_retry_setpgid(
+    launcher: pathlib.Path, tmp: pathlib.Path, *, rounds: int = 5, attempts: int = 5
+) -> tuple[list[float], list[float]]:
+    """Retry Darwin setpgid EPERM races that can hit a freshly compiled launcher.
+
+    Temporary until issue #212 hardens scripts/rss_measure.c; remove with that fix.
+    """
+    last_err: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            return _measure_true_timed_untimed(
+                launcher, tmp / f"try-{attempt}", rounds=rounds
+            )
+        except AssertionError as exc:
+            last_err = exc
+            if not _is_setpgid_race_error(exc):
+                raise
+            print(
+                f"warning: retrying injected launcher after setpgid race "
+                f"(attempt {attempt + 1}/{attempts}): {exc}",
+                file=sys.stderr,
+            )
+    raise AssertionError(
+        f"injected launcher kept failing setpgid after {attempts} attempts: {last_err}"
+    )
+
+
+def test_rss_compile_patched_launcher_leaves_source_untouched(tmp: pathlib.Path) -> None:
+    """Patched compile must not mutate rss.SOURCE (suite runs threaded)."""
+    rss = _load_rss()
+    before = rss.SOURCE
+    if before != RSS_C:
+        raise AssertionError(f"expected SOURCE={RSS_C}, got {before}")
+    build = tmp / "rss-patched-src-guard"
+    patched_src = build / "rss_measure.c"
+    build.mkdir(parents=True, exist_ok=True)
+    # Minimal valid C so compile succeeds; path must differ from rss.SOURCE.
+    patched_src.write_text(
+        RSS_C.read_text(encoding="utf-8").replace(
+            "    *timed_out = 0;\n    for (;;) {",
+            "    *timed_out = 0;\n"
+            "    /* SOURCE-guard marker */\n"
+            "    for (;;) {",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    binary = _compile_patched_launcher(rss, patched_src, build)
+    if rss.SOURCE is not before or rss.SOURCE != RSS_C:
+        raise AssertionError(
+            f"rss.SOURCE mutated during patched compile: before={before} after={rss.SOURCE}"
+        )
+    if not binary.is_file():
+        raise AssertionError("patched compile wrote no binary")
+    # Non-setpgid AssertionError must not be retried as a Darwin race.
+    try:
+        raise AssertionError("launcher exited 126: unrelated setpgid mention only")
+    except AssertionError as exc:
+        if _is_setpgid_race_error(exc):
+            raise AssertionError("bare 'setpgid' must not match race retry") from exc
+    race = AssertionError(
+        "launcher exited 126: rss_measure: child setup or exec failed at setpgid: "
+        "Operation not permitted"
+    )
+    if not _is_setpgid_race_error(race):
+        raise AssertionError("expected 'failed at setpgid' to match race retry")
+
+
+def test_rss_timed_overhead_catches_injected_wait_sleep(tmp: pathlib.Path) -> None:
+    """Red-path: 50 ms timed-only wait delay must trip the overhead gate."""
+    rss = _load_rss()
+    source_before = rss.SOURCE
+    src = RSS_C.read_text(encoding="utf-8")
+    needle = "    *timed_out = 0;\n    for (;;) {"
+    if needle not in src:
+        raise AssertionError("rss_measure.c wait_for_child marker missing for injection")
+    # Sleep only when timeout_ms > 0 so the untimed path stays undelayed.
+    # Busy-wait 50 ms so SIGCHLD EINTR cannot cancel the injected delay
+    # (a single nanosleep returns immediately when /bin/true exits).
+    patched = src.replace(
+        needle,
+        "    *timed_out = 0;\n"
+        "    if (timeout_ms > 0) {\n"
+        "        double until = monotonic_ms() + 50.0;\n"
+        "        while (monotonic_ms() < until) {\n"
+        "            struct timespec delay = {0, 1000000L};\n"
+        "            (void)nanosleep(&delay, NULL);\n"
+        "        }\n"
+        "    }\n"
+        "    for (;;) {",
+        1,
+    )
+    if "getpgrp() == getpid()" not in patched or "EPERM" not in patched:
+        raise AssertionError("injected launcher must keep Darwin setpgid race guard")
+    build = tmp / "rss-injected"
+    build.mkdir(parents=True, exist_ok=True)
+    injected_src = build / "rss_measure.c"
+    injected_src.write_text(patched, encoding="utf-8")
+    binary = _compile_patched_launcher(rss, injected_src, build)
+    if rss.SOURCE is not source_before:
+        raise AssertionError(
+            f"rss.SOURCE mutated during injected compile: {rss.SOURCE!r}"
+        )
+    untimed, timed = _measure_true_timed_untimed_retry_setpgid(
+        binary, tmp / "inj", rounds=3
+    )
+    try:
+        _assert_fast_timed_overhead(untimed, timed)
+    except AssertionError as exc:
+        if "poll inflation" not in str(exc):
+            raise
+    else:
+        raise AssertionError(
+            f"expected injected 50 ms timed wait sleep to fail; "
+            f"untimed={untimed} timed={timed}"
+        )
 
 
 def test_rss_launcher_retries_exec_pipe_eintr(tmp: pathlib.Path) -> None:
