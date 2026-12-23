@@ -21,7 +21,14 @@ fn quote(path: str) -> str {
     let mut i: usize = 0;
     while i < str_len(path) {
         let ch: u8 = str_byte(path, i);
-        if ch != 39 { buf_push(&mut b, ch); }
+        if ch == 39 {
+            buf_push(&mut b, 39);
+            buf_push(&mut b, 92);
+            buf_push(&mut b, 39);
+            buf_push(&mut b, 39);
+        } else {
+            buf_push(&mut b, ch);
+        }
         i = i + 1;
     }
     buf_push(&mut b, 39);

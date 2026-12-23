@@ -33,7 +33,7 @@ krait axioms examples/gpu_dot.kr
 
 - `krait check` type-checks, borrow-checks, and discharges proof obligations.
 - `krait build` emits a native binary.
-- `krait test` builds a `.kr` file and runs it.
+- `krait test` builds a `.kr` file and runs it. A directory run uses parallel child workers by default (`--jobs`, `KRAIT_JOBS`) and accepts `--shard K/N`.
 - `krait prove` discharges integer `ensures` clauses.
 - `krait axioms` prints the axiom manifest.
 

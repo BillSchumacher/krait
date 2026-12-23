@@ -117,29 +117,182 @@ fn sh_quote(path: str) -> str {
     let mut i: usize = 0;
     while i < str_len(path) {
         let ch: u8 = str_byte(path, i);
-        if ch != 39 { buf_push(&mut b, ch); }
+        if ch == 39 {
+            buf_push(&mut b, 39);
+            buf_push(&mut b, 92);
+            buf_push(&mut b, 39);
+            buf_push(&mut b, 39);
+        } else {
+            buf_push(&mut b, ch);
+        }
         i = i + 1;
     }
     buf_push(&mut b, 39);
     buf_str(&b)
 }
 
+fn drop_file(path: str) {
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-f");
+    push_arg(&mut args, path);
+    let _st: i32 = exec("rm", &args);
+}
+
+fn sh_cmd(cmd: str) -> i32 {
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-c");
+    push_arg(&mut args, cmd);
+    exec("/bin/sh", &args)
+}
+
+fn excl_create(path: str) -> i32 {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "set -C; : > ");
+    emit_str(&mut cmd, sh_quote(path));
+    sh_cmd(buf_str(&cmd))
+}
+
+fn trim_nl(s: str) -> str {
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < str_len(s) {
+        let ch: u8 = str_byte(s, i);
+        if ch == 10 || ch == 13 { return buf_str(&b); }
+        buf_push(&mut b, ch);
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn unique_sidecar(dir: str) -> str {
+    let mut i: usize = 0;
+    while i < 10000 {
+        let mut b: Buf = buf_new();
+        emit_str(&mut b, dir);
+        emit_str(&mut b, "/.krait-mt-");
+        emit_usize(&mut b, telemetry::now_ns());
+        emit_str(&mut b, "-");
+        emit_usize(&mut b, i);
+        let path: str = buf_str(&b);
+        if excl_create(path) == 0 { return path; }
+        i = i + 1;
+    }
+    ""
+}
+
+fn mktemp_cmd(template: str) -> str {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "if [ -x /usr/bin/mktemp ]; then mk=/usr/bin/mktemp; ");
+    emit_str(&mut cmd, "elif [ -x /bin/mktemp ]; then mk=/bin/mktemp; else exit 1; fi; ");
+    emit_str(&mut cmd, "$mk ");
+    emit_str(&mut cmd, sh_quote(template));
+    buf_str(&cmd)
+}
+
+// Exclusive POSIX temp. `template` must end in XXXXXX so macOS mktemp accepts it.
+fn mktemp_path(dir: str, template: str) -> str {
+    let side: str = unique_sidecar(dir);
+    if str_len(side) == 0 { return ""; }
+    let got: str = trim_nl(smt_cache::run_capture(mktemp_cmd(template), side));
+    drop_file(side);
+    if str_len(got) == 0 || file_ok(got) == 0 { return ""; }
+    got
+}
+
+fn unique_capture(root: str) -> str {
+    let mut tmpl: Buf = buf_new();
+    emit_str(&mut tmpl, root);
+    emit_str(&mut tmpl, "/krait-jobs.XXXXXX");
+    mktemp_path(root, buf_str(&tmpl))
+}
+
+fn one_jobs_line(raw: str) -> str {
+    let mut b: Buf = buf_new();
+    let mut i: usize = 0;
+    let n: usize = str_len(raw);
+    while i < n {
+        let ch: u8 = str_byte(raw, i);
+        if ch == 10 || ch == 13 {
+            if i + 1 != n { return ""; }
+            return buf_str(&b);
+        }
+        buf_push(&mut b, ch);
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
 fn job_limit(root: str) -> i32 {
     if smt_cache::ensure_dir(root) != 0 { return 1; }
-    let mut outp: Buf = buf_new();
-    emit_str(&mut outp, root);
-    emit_str(&mut outp, "/jobs.txt");
-    let got: str = smt_cache::run_capture("if printenv KRAIT_JOBS >/dev/null 2>&1; then printenv KRAIT_JOBS; else getconf _NPROCESSORS_ONLN 2>/dev/null || printf 2; fi", buf_str(&outp));
+    let outp: str = unique_capture(root);
+    if str_len(outp) == 0 { return 1; }
+    let raw: str = smt_cache::run_capture("if printenv KRAIT_JOBS >/dev/null 2>&1; then printenv KRAIT_JOBS; else getconf _NPROCESSORS_ONLN 2>/dev/null || printf 2; fi", outp);
+    drop_file(outp);
+    let got: str = one_jobs_line(raw);
+    if str_len(got) == 0 { return 1; }
     let mut n: i32 = 0;
     let mut i: usize = 0;
     while i < str_len(got) {
         let ch: u8 = str_byte(got, i);
-        if ch >= 48 && ch <= 57 { n = n * 10 + ((ch - 48) as i32); }
+        if ch < 48 || ch > 57 { return 1; }
+        if n > 214748364 || (n == 214748364 && ch > 55) { return 1; }
+        n = n * 10 + ((ch - 48) as i32);
         i = i + 1;
     }
     if n < 1 { return 1; }
     if n > 16 { return 16; }
     n
+}
+
+fn copy_file(src: str, dst: str) -> i32 {
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, src);
+    push_arg(&mut args, dst);
+    exec("cp", &args)
+}
+
+fn stage_dir(dst: str) -> str {
+    let n: usize = str_len(dst);
+    let mut last: usize = n;
+    let mut i: usize = 0;
+    while i < n {
+        if str_byte(dst, i) == 47 { last = i; }
+        i = i + 1;
+    }
+    if last == n { return "."; }
+    if last == 0 { return "/"; }
+    let mut b: Buf = buf_new();
+    let mut k: usize = 0;
+    while k < last {
+        buf_push(&mut b, str_byte(dst, k));
+        k = k + 1;
+    }
+    buf_str(&b)
+}
+
+fn stage_path(dst: str, unit: usize) -> str {
+    let mut tmpl: Buf = buf_new();
+    emit_str(&mut tmpl, dst);
+    emit_str(&mut tmpl, ".stage.XXXXXX");
+    mktemp_path(stage_dir(dst), buf_str(&tmpl))
+}
+
+// Publish a compiled object through a sibling temp on the cache filesystem so
+// `mv` is a rename, even when the compile scratch lives on another mount.
+fn publish_obj(src: str, dst: str, unit: usize) -> i32 {
+    if file_ok(dst) == 1 { return 0; }
+    let stage: str = stage_path(dst, unit);
+    if str_len(stage) == 0 { return 1; }
+    if copy_file(src, stage) != 0 {
+        drop_file(stage);
+        return 1;
+    }
+    if move_obj(stage, dst) != 0 {
+        drop_file(stage);
+        if file_ok(dst) == 1 { return 0; }
+        return 1;
+    }
+    0
 }
 
 fn emit_compile(script: &mut Buf, src: str, dst: str, stamp: str, target: str, level: i32) {
@@ -225,11 +378,13 @@ fn finish_obj(cpath: str, i: usize, dst: str) -> i32 {
             drop_temp(stamp);
             return 1;
         }
-        if move_obj(tmp, dst) != 0 {
+        if publish_obj(tmp, dst, i) != 0 {
             drop_temp(src);
             drop_temp(stamp);
+            drop_temp(tmp);
             return 1;
         }
+        drop_temp(tmp);
         drop_temp(stamp);
     }
     drop_temp(src);

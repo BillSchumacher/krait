@@ -118,6 +118,10 @@ fn field_int(b: &mut Buf, key: str, val: i32, comma: i32) {
 }
 
 fn json_report(rows: str, total: usize, passed: usize, failed: usize, timeout: usize, skipped: usize, filtered: usize, duration_us: usize) -> str {
+    json_report_shard(rows, total, passed, failed, timeout, skipped, filtered, duration_us, 0, 0, 0)
+}
+
+fn json_report_shard(rows: str, total: usize, passed: usize, failed: usize, timeout: usize, skipped: usize, filtered: usize, duration_us: usize, shard_on: i32, shard_k: i32, shard_n: i32) -> str {
     let mut b: Buf = buf_new();
     emit_byte(&mut b, 123);
     emit_nl(&mut b);
@@ -127,6 +131,20 @@ fn json_report(rows: str, total: usize, passed: usize, failed: usize, timeout: u
     q(&mut b, "krait.test.v1");
     emit_byte(&mut b, 44);
     emit_nl(&mut b);
+    if shard_on == 1 {
+        emit_str(&mut b, "  ");
+        q(&mut b, "shard");
+        emit_str(&mut b, ": {");
+        q(&mut b, "index");
+        emit_str(&mut b, ": ");
+        emit_usize(&mut b, shard_k as usize);
+        emit_str(&mut b, ", ");
+        q(&mut b, "total");
+        emit_str(&mut b, ": ");
+        emit_usize(&mut b, shard_n as usize);
+        emit_str(&mut b, "},");
+        emit_nl(&mut b);
+    }
     emit_str(&mut b, "  ");
     q(&mut b, "summary");
     emit_str(&mut b, ": {");

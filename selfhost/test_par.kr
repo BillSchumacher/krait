@@ -1,0 +1,366 @@
+// Child-process worker pool for `krait test`. Runtime state is process-global,
+// so each compile unit runs in a fresh `krait test <file> --jobs 1` child.
+mod test_case;
+mod test_disc;
+mod test_os;
+mod util;
+use test_case::Cfg;
+use test_disc::Disc;
+use util::emit_byte;
+use util::emit_str;
+use util::emit_usize;
+
+fn sh_line(b: &mut Buf, s: str) {
+    emit_str(b, s);
+    buf_push(b, 10);
+}
+
+fn sh_dq(b: &mut Buf, inner: str) {
+    buf_push(b, 34);
+    emit_str(b, inner);
+    buf_push(b, 34);
+}
+
+fn sh_nl(b: &mut Buf) {
+    buf_push(b, 10);
+}
+
+// POSIX worker pool: background `krait test` children and poll `.done`.
+fn pool_head(b: &mut Buf) {
+    sh_line(b, "#!/bin/sh");
+    sh_line(b, "jobs=$1; fail_fast=$2; units=$3; out=$4; krait=$5; shift 5");
+    sh_line(b, "i=0; stop=0");
+    sh_line(b, "running_count() {");
+    sh_line(b, "  n=0; j=0");
+    sh_line(b, "  while [ $j -lt $i ]; do");
+    emit_str(b, "    if [ -f ");
+    sh_dq(b, "$out/w-$j.pid");
+    emit_str(b, " ] && [ ! -f ");
+    sh_dq(b, "$out/w-$j.done");
+    sh_line(b, " ]; then");
+    emit_str(b, "      pid=$(cat ");
+    sh_dq(b, "$out/w-$j.pid");
+    sh_line(b, ")");
+    emit_str(b, "      if kill -0 ");
+    sh_dq(b, "$pid");
+    sh_line(b, " 2>/dev/null; then n=$((n+1)); else");
+    emit_str(b, "        wait ");
+    sh_dq(b, "$pid");
+    sh_line(b, " 2>/dev/null; rc=$?");
+    emit_str(b, "        echo $rc > ");
+    sh_dq(b, "$out/w-$j.done");
+    sh_nl(b);
+    sh_line(b, "      fi");
+    sh_line(b, "    fi");
+    sh_line(b, "    j=$((j+1))");
+    sh_line(b, "  done");
+    sh_line(b, "  echo $n");
+    sh_line(b, "}");
+    sh_line(b, "note_fail() {");
+    emit_str(b, "  if [ ");
+    sh_dq(b, "$fail_fast");
+    sh_line(b, " -eq 1 ]; then stop=1; fi");
+    sh_line(b, "}");
+}
+
+fn pool_loop(b: &mut Buf) {
+    emit_str(b, "while IFS= read -r unit || [ -n ");
+    sh_dq(b, "$unit");
+    sh_line(b, " ]; do");
+    emit_str(b, "  [ -z ");
+    sh_dq(b, "$unit");
+    sh_line(b, " ] && continue");
+    emit_str(b, "  while [ ");
+    sh_dq(b, "$(running_count)");
+    emit_str(b, " -ge ");
+    sh_dq(b, "$jobs");
+    sh_line(b, " ]; do sleep 0.02; done");
+    sh_line(b, "  j=0");
+    sh_line(b, "  while [ $j -lt $i ]; do");
+    emit_str(b, "    if [ -f ");
+    sh_dq(b, "$out/w-$j.done");
+    sh_line(b, " ]; then");
+    emit_str(b, "      rc=$(cat ");
+    sh_dq(b, "$out/w-$j.done");
+    sh_line(b, ")");
+    emit_str(b, "      if [ ");
+    sh_dq(b, "$rc");
+    sh_line(b, " -ne 0 ]; then note_fail; fi");
+    sh_line(b, "    fi");
+    sh_line(b, "    j=$((j+1))");
+    sh_line(b, "  done");
+    emit_str(b, "  if [ ");
+    sh_dq(b, "$stop");
+    sh_line(b, " -eq 1 ]; then");
+    emit_str(b, "    echo skip > ");
+    sh_dq(b, "$out/w-$i.skip");
+    sh_nl(b);
+    sh_line(b, "  else");
+    sh_line(b, "    (");
+    emit_str(b, "      KRAIT_JOBS=1 ");
+    sh_dq(b, "$krait");
+    emit_str(b, " test ");
+    sh_dq(b, "$unit");
+    emit_str(b, " --jobs 1 --json ");
+    sh_dq(b, "$@");
+    emit_str(b, " > ");
+    sh_dq(b, "$out/w-$i.json");
+    emit_str(b, " 2> ");
+    sh_dq(b, "$out/w-$i.err");
+    sh_nl(b);
+    sh_line(b, "      rc=$?");
+    emit_str(b, "      echo $rc > ");
+    sh_dq(b, "$out/w-$i.done");
+    sh_nl(b);
+    sh_line(b, "      exit $rc");
+    sh_line(b, "    ) &");
+    emit_str(b, "    echo $! > ");
+    sh_dq(b, "$out/w-$i.pid");
+    sh_nl(b);
+    sh_line(b, "  fi");
+    sh_line(b, "  i=$((i+1))");
+    emit_str(b, "done < ");
+    sh_dq(b, "$units");
+    sh_nl(b);
+}
+
+fn pool_tail(b: &mut Buf) {
+    sh_line(b, "wait");
+    sh_line(b, "j=0");
+    sh_line(b, "while [ $j -lt $i ]; do");
+    emit_str(b, "  if [ -f ");
+    sh_dq(b, "$out/w-$j.pid");
+    emit_str(b, " ] && [ ! -f ");
+    sh_dq(b, "$out/w-$j.done");
+    sh_line(b, " ]; then");
+    emit_str(b, "    wait ");
+    buf_push(b, 34);
+    emit_str(b, "$(cat ");
+    buf_push(b, 34);
+    emit_str(b, "$out/w-$j.pid");
+    buf_push(b, 34);
+    emit_str(b, ")");
+    buf_push(b, 34);
+    emit_str(b, " 2>/dev/null; echo $? > ");
+    sh_dq(b, "$out/w-$j.done");
+    sh_nl(b);
+    sh_line(b, "  fi");
+    sh_line(b, "  j=$((j+1))");
+    sh_line(b, "done");
+}
+
+fn pool_helper() -> str {
+    let mut b: Buf = buf_new();
+    pool_head(&mut b);
+    pool_loop(&mut b);
+    pool_tail(&mut b);
+    buf_str(&b)
+}
+
+fn unit_matches(path: str, id: str, filters: str, nfilter: usize) -> i32 {
+    if test_os::is_file(path) == 0 { return 0; }
+    let d: Disc = test_disc::discover(read_file(path));
+    if d.mode == 0 { return 0; }
+    if d.mode == 2 {
+        let mut i: usize = 0;
+        while i < d.ntests {
+            let tid: str = unit_id(id, test_disc::nth_test(&d, i));
+            if id_match(tid, filters, nfilter) == 1 { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    id_match(id, filters, nfilter)
+}
+
+fn is_prove_fail(path: str) -> i32 {
+    if test_os::is_file(path) == 0 { return 0; }
+    let d: Disc = test_disc::discover(read_file(path));
+    if d.mode != 1 { return 0; }
+    if test_os::str_eq(test_disc::fixture_kind(&d), "expect-prove-fail") { 1 } else { 0 }
+}
+
+fn unit_id(path: str, name: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, path);
+    emit_str(&mut b, "::");
+    emit_str(&mut b, name);
+    buf_str(&b)
+}
+
+fn id_match(id: str, filters: str, nfilter: usize) -> i32 {
+    if nfilter == 0 { return 1; }
+    let n: usize = test_os::line_count(filters);
+    let mut i: usize = 0;
+    while i < n {
+        let one: str = test_os::nth_line(filters, i);
+        if str_len(one) > 0 && test_os::has_sub(id, one) { return 1; }
+        i = i + 1;
+    }
+    0
+}
+
+fn push_flag(cmd: &mut Buf, flag: str) {
+    emit_byte(cmd, 32);
+    emit_str(cmd, flag);
+}
+
+fn push_val(cmd: &mut Buf, flag: str, val: str) {
+    if str_len(val) == 0 { return; }
+    emit_byte(cmd, 32);
+    emit_str(cmd, flag);
+    emit_byte(cmd, 32);
+    emit_str(cmd, test_os::sh_quote(val));
+}
+
+fn extra_flags(cfg: &Cfg, filters: str, nfilter: usize, fail_fast: i32, keep: i32) -> str {
+    let mut b: Buf = buf_new();
+    if cfg.static_link == 0 { push_flag(&mut b, "--dynamic"); }
+    else { push_flag(&mut b, "--static"); }
+    if cfg.prove == 1 { push_flag(&mut b, "--prove"); }
+    if cfg.debug == 1 { push_flag(&mut b, "--debug"); }
+    if cfg.release == 1 { push_flag(&mut b, "--release"); }
+    if cfg.unproved == 1 && cfg.prove == 0 && cfg.debug == 0 { push_flag(&mut b, "--unproved"); }
+    if fail_fast == 1 { push_flag(&mut b, "--fail-fast"); }
+    if keep == 1 { push_flag(&mut b, "--keep-artifacts"); }
+    if cfg.telemetry == 1 { push_flag(&mut b, "--telemetry"); }
+    push_val(&mut b, "--target", cfg.target);
+    push_val(&mut b, "--runtime", cfg.runtime);
+    push_val(&mut b, "--solver", cfg.solver);
+    push_val(&mut b, "--cache-dir", cfg.cache_dir);
+    push_val(&mut b, "--telemetry-out", cfg.telemetry_out);
+    emit_str(&mut b, " --timeout-ms ");
+    emit_usize(&mut b, cfg.timeout_ms);
+    let mut i: usize = 0;
+    while i < nfilter {
+        push_val(&mut b, "--filter", test_os::nth_line(filters, i));
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn worker_json(dir: str, i: usize) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, dir);
+    emit_str(&mut b, "/w-");
+    emit_usize(&mut b, i);
+    emit_str(&mut b, ".json");
+    buf_str(&b)
+}
+
+fn worker_skip(dir: str, i: usize) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, dir);
+    emit_str(&mut b, "/w-");
+    emit_usize(&mut b, i);
+    emit_str(&mut b, ".skip");
+    buf_str(&b)
+}
+
+fn worker_done(dir: str, i: usize) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, dir);
+    emit_str(&mut b, "/w-");
+    emit_usize(&mut b, i);
+    emit_str(&mut b, ".done");
+    buf_str(&b)
+}
+
+fn worker_err(dir: str, i: usize) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, dir);
+    emit_str(&mut b, "/w-");
+    emit_usize(&mut b, i);
+    emit_str(&mut b, ".err");
+    buf_str(&b)
+}
+
+fn quoted_key(name: str) -> str {
+    let mut b: Buf = buf_new();
+    buf_push(&mut b, 34);
+    emit_str(&mut b, name);
+    buf_push(&mut b, 34);
+    buf_str(&b)
+}
+
+fn extract_tests(report: str) -> str {
+    let key: str = quoted_key("tests");
+    let mut i: usize = 0;
+    while i + str_len(key) <= str_len(report) {
+        if slice_eq(report, i, key) {
+            let mut p: usize = i + str_len(key);
+            while p < str_len(report) && (str_byte(report, p) == 32 || str_byte(report, p) == 10 || str_byte(report, p) == 58) {
+                p = p + 1;
+            }
+            if p < str_len(report) && str_byte(report, p) == 91 {
+                return take_array(report, p);
+            }
+        }
+        i = i + 1;
+    }
+    ""
+}
+
+fn slice_eq(s: str, i: usize, pat: str) -> bool {
+    if i + str_len(pat) > str_len(s) { return false; }
+    let mut j: usize = 0;
+    while j < str_len(pat) {
+        if str_byte(s, i + j) != str_byte(pat, j) { return false; }
+        j = j + 1;
+    }
+    true
+}
+
+fn take_array(s: str, start: usize) -> str {
+    let mut depth: i32 = 0;
+    let mut i: usize = start;
+    let mut in_str: i32 = 0;
+    while i < str_len(s) {
+        let ch: u8 = str_byte(s, i);
+        if in_str == 1 {
+            if ch == 92 && i + 1 < str_len(s) { i = i + 2; }
+            else {
+                if ch == 34 { in_str = 0; }
+                i = i + 1;
+            }
+        } else if ch == 34 {
+            in_str = 1;
+            i = i + 1;
+        } else {
+            if ch == 91 { depth = depth + 1; }
+            if ch == 93 {
+                depth = depth - 1;
+                if depth == 0 { return test_os::slice(s, start + 1, i); }
+            }
+            i = i + 1;
+        }
+    }
+    ""
+}
+
+fn run_pool(scratch: str, units: str, jobs: i32, fail_fast: i32, extra: str) -> i32 {
+    let helper: str = test_os::join2(scratch, "krait-pool.sh");
+    if write_file(helper, pool_helper()) != 0 { return 1; }
+    let listp: str = test_os::join2(scratch, "units.txt");
+    if write_file(listp, units) != 0 {
+        let drop_bad: i32 = test_os::rm_rf(helper);
+        return 1;
+    }
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "/bin/sh ");
+    emit_str(&mut cmd, test_os::sh_quote(helper));
+    emit_byte(&mut cmd, 32);
+    emit_usize(&mut cmd, jobs as usize);
+    emit_byte(&mut cmd, 32);
+    emit_usize(&mut cmd, fail_fast as usize);
+    emit_byte(&mut cmd, 32);
+    emit_str(&mut cmd, test_os::sh_quote(listp));
+    emit_byte(&mut cmd, 32);
+    emit_str(&mut cmd, test_os::sh_quote(scratch));
+    emit_byte(&mut cmd, 32);
+    emit_str(&mut cmd, test_os::sh_quote(arg(0)));
+    emit_str(&mut cmd, extra);
+    let st: i32 = test_os::sh(buf_str(&cmd));
+    let drop_helper: i32 = test_os::rm_rf(helper);
+    st
+}
