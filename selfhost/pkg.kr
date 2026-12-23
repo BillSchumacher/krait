@@ -397,16 +397,6 @@ fn note_seed(st: &mut PkgState, name: str, spec: str) {
     st.seed_specs = rebuild_text_at(&st.seed_specs, idx as usize, spec);
 }
 
-fn slice_bytes(s: str, start: usize, end: usize) -> str {
-    let mut b: Buf = buf_new();
-    let mut i: usize = start;
-    while i < end && i < str_len(s) {
-        buf_push(&mut b, str_byte(s, i));
-        i = i + 1;
-    }
-    buf_str(&b)
-}
-
 fn trim_clause(s: str) -> str {
     let mut start: usize = 0;
     while start < str_len(s) && (str_byte(s, start) == 32 || str_byte(s, start) == 9) {
@@ -416,7 +406,7 @@ fn trim_clause(s: str) -> str {
     while end > start && (str_byte(s, end - 1) == 32 || str_byte(s, end - 1) == 9) {
         end = end - 1;
     }
-    slice_bytes(s, start, end)
+    ver_range::slice_to(s, start, end)
 }
 
 fn has_clause(spec: str, want: str) -> i32 {
@@ -426,7 +416,7 @@ fn has_clause(spec: str, want: str) -> i32 {
     while i <= n {
         let mut j: usize = i;
         while j < n && str_byte(spec, j) != 44 { j = j + 1; }
-        let part: str = trim_clause(slice_bytes(spec, i, j));
+        let part: str = trim_clause(ver_range::slice_to(spec, i, j));
         if str_eq(part, want) { return 1; }
         if j >= n { return 0; }
         i = j + 1;
@@ -440,7 +430,7 @@ fn append_unique_clauses(out: &mut Buf, spec: str) {
     while i <= n {
         let mut j: usize = i;
         while j < n && str_byte(spec, j) != 44 { j = j + 1; }
-        let part: str = trim_clause(slice_bytes(spec, i, j));
+        let part: str = trim_clause(ver_range::slice_to(spec, i, j));
         if str_len(part) != 0 && has_clause(buf_str(out), part) == 0 {
             if buf_len(out) != 0 { buf_push(out, 44); }
             emit_str(out, part);
@@ -632,6 +622,13 @@ fn resolve_git(key: str, spec: str, st: &mut PkgState) -> i32 {
     // After install/set_constraint, prev already includes seed. After a root
     // restart, prev is cleared and only seed carries the intersection forward.
     let base: str = if str_len(prev) != 0 { prev } else { seed };
+    // join_spec drops empty comma segments while deduplicating. Validate the
+    // raw non-empty manifest spec first so "^1.0.0," stays malformed. Empty
+    // "" never reaches here (resolve_dir rejects it earlier).
+    if str_len(spec) != 0 && str_len(ver_range::exact_tag_from_spec(spec)) == 0 {
+        let status: i32 = ver_range::range_status(spec);
+        if status != 0 { return range_fail(status); }
+    }
     let combined: str = join_spec(base, spec);
     let picked: TagPick = resolve_spec_tag(key, combined);
     if str_len(picked.tag) == 0 {

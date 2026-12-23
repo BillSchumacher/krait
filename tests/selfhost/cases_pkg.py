@@ -845,3 +845,135 @@ def test_pkg_fan_in_seed_stays_bounded(tmp: pathlib.Path) -> None:
         raise AssertionError(lock)
     if lock.count('package = "github.com/example/core"') != 1:
         raise AssertionError(lock)
+
+    # Mixed-whitespace duplicate clauses must still pick the same tag.
+    shutil.rmtree(deps_dir)
+    deps_dir.mkdir()
+    if (tmp / "krait.lock").exists():
+        (tmp / "krait.lock").unlink()
+    app_deps = []
+    for i, constraint in enumerate(
+        (
+            "^1.0.0",
+            " ^1.0.0 ",
+            ">=1.0.0, <2.0.0",
+            ">=1.0.0,<2.0.0",
+            " >=1.0.0 , <2.0.0 ",
+        )
+    ):
+        dep = deps_dir / f"ws{i}"
+        dep.mkdir()
+        (dep / "krait.toml").write_text(
+            f'name = "ws{i}"\n\n[dependencies]\n'
+            f'"github.com/example/core" = "{constraint}"\n',
+            encoding="utf-8",
+        )
+        app_deps.append(f'ws{i} = "deps/ws{i}"')
+    (tmp / "krait.toml").write_text(
+        'name = "app"\n\n[dependencies]\n' + "\n".join(app_deps) + "\n",
+        encoding="utf-8",
+    )
+    whitespace = _run_pkg_bounded(tmp, env, "whitespace fan-in")
+    assert_ok(whitespace, "whitespace fan-in")
+    lock = (tmp / "krait.lock").read_text(encoding="utf-8")
+    if 'package_version = "v1.1.0"' not in lock:
+        raise AssertionError(lock)
+    if lock.count('package = "github.com/example/core"') != 1:
+        raise AssertionError(lock)
+
+
+def test_pkg_rejects_empty_comma_segments(tmp: pathlib.Path) -> None:
+    """Empty comma segments must stay malformed; join_spec must not strip them."""
+    repos = tmp / "repos"
+    core = repos / "github.com" / "example" / "core"
+    _multi_tagged_repo(core, "github.com/example/core", ["v1.0.0", "v1.1.0", "v2.0.0"])
+    env = {"KRAIT_PKG_ROOT": str(repos)}
+    deps = tmp / "deps"
+    deps.mkdir()
+
+    def expect_malformed(label: str, proc: subprocess.CompletedProcess[str]) -> None:
+        if proc.returncode == 0:
+            raise AssertionError(f"{label} should fail:\n{proc.stdout}\n{proc.stderr}")
+        if "malformed version range" not in proc.stderr:
+            raise AssertionError(f"{label}: {proc.stderr}")
+        if (tmp / "krait.lock").exists():
+            raise AssertionError(f"{label} wrote krait.lock")
+
+    direct_bad = (
+        "^1.0.0,",
+        "^1.0.0, ",
+        ",^1.0.0",
+        "^1.0.0,,<2.0.0",
+        ">=1.0.0,",
+        ">=1.0.0, ",
+        ",>=1.0.0",
+        "v1.0.0,",
+    )
+    for constraint in direct_bad:
+        (tmp / "krait.toml").write_text(
+            'name = "app"\n\n[dependencies]\n'
+            f'"github.com/example/core" = "{constraint}"\n',
+            encoding="utf-8",
+        )
+        expect_malformed(f"direct {constraint!r}", _pkg(tmp, env))
+
+    # Preserve existing empty / whitespace-only outcomes.
+    (tmp / "krait.toml").write_text(
+        'name = "app"\n\n[dependencies]\n"github.com/example/core" = ", "\n',
+        encoding="utf-8",
+    )
+    expect_malformed("comma-space", _pkg(tmp, env))
+    (tmp / "krait.toml").write_text(
+        'name = "app"\n\n[dependencies]\n"github.com/example/core" = ""\n',
+        encoding="utf-8",
+    )
+    empty = _pkg(tmp, env)
+    if empty.returncode == 0 or "cannot resolve dependencies" not in empty.stderr:
+        raise AssertionError(f"empty string: {empty.stderr}")
+
+    for constraint in ("^1.0.0,", "^1.0.0,,<2.0.0"):
+        leaf = deps / "leaf"
+        if leaf.exists():
+            shutil.rmtree(leaf)
+        leaf.mkdir()
+        (leaf / "krait.toml").write_text(
+            'name = "leaf"\n\n[dependencies]\n'
+            f'"github.com/example/core" = "{constraint}"\n',
+            encoding="utf-8",
+        )
+        (tmp / "krait.toml").write_text(
+            'name = "app"\n\n[dependencies]\nleaf = "deps/leaf"\n',
+            encoding="utf-8",
+        )
+        expect_malformed(f"path {constraint!r}", _pkg(tmp, env))
+
+    good = deps / "good"
+    bad = deps / "bad"
+    for path in (good, bad):
+        if path.exists():
+            shutil.rmtree(path)
+        path.mkdir()
+    (good / "krait.toml").write_text(
+        'name = "good"\n\n[dependencies]\n"github.com/example/core" = "^1.0.0"\n',
+        encoding="utf-8",
+    )
+    for constraint in ("^1.0.0,", "^1.0.0,,<2.0.0", ",^1.0.0"):
+        (bad / "krait.toml").write_text(
+            'name = "bad"\n\n[dependencies]\n'
+            f'"github.com/example/core" = "{constraint}"\n',
+            encoding="utf-8",
+        )
+        for app_toml, label in (
+            (
+                'name = "app"\n\n[dependencies]\n'
+                'good = "deps/good"\nbad = "deps/bad"\n',
+                "good-first",
+            ),
+            (
+                'name = "app"\n\n[dependencies]\n'
+                'bad = "deps/bad"\ngood = "deps/good"\n',
+                "bad-first",
+            ),
+        ):
+            (tmp / "krait.toml").write_text(app_toml, encoding="utf-8")
+            expect_malformed(f"revisit {label} {constraint!r}", _pkg(tmp, env))
