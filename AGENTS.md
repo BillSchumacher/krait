@@ -27,13 +27,19 @@ Bootstrap from a previous release binary (CI pins `v0.1.10`):
 KRAIT_BIN=./krait ./scripts/selfcompile.sh
 KRAIT_BIN=/tmp/krait-selfhost-bootstrap/stage3 ./scripts/test-selfhost.sh
 ./scripts/ci-bootstrap.sh
+./scripts/install-solvers.sh
 python3 scripts/build_pages.py --out site
+krait check examples/at.kr
+krait prove examples/add.kr
 ```
 
 - [`scripts/selfcompile.sh`](scripts/selfcompile.sh) — stage0→stage3 fixed-point bootstrap (`KRAIT_BIN` required).
 - [`scripts/ci-bootstrap.sh`](scripts/ci-bootstrap.sh) — download pinned release, bootstrap, test, optional release package.
 - [`scripts/test-selfhost.sh`](scripts/test-selfhost.sh) — runs [`tests/selfhost/run.py`](tests/selfhost/run.py).
+- [`scripts/install-solvers.sh`](scripts/install-solvers.sh) — install Tier 1 SMT solvers (`z3`, `cvc5`) used by proved checks.
 - [`scripts/build_pages.py`](scripts/build_pages.py) — builds the learning site from `docs/learn/` + `examples/learn/`.
+- `krait check` — type-check, borrow-check, and discharge proof obligations.
+- `krait prove` — discharge integer `ensures` clauses with Z3, or CVC5 via `--solver cvc5`.
 
 Filter the suite with a substring: `KRAIT_BIN=... ./scripts/test-selfhost.sh agents_md`.
 
@@ -44,7 +50,7 @@ Filter the suite with a substring: `KRAIT_BIN=... ./scripts/test-selfhost.sh age
 - Rust retirement checklist: [`docs/RETIRING_RUST.md`](docs/RETIRING_RUST.md)
 - Compiler driver: [`selfhost/krait.kr`](selfhost/krait.kr) → [`selfhost/cli.kr`](selfhost/cli.kr)
 - Front end: [`selfhost/lex.kr`](selfhost/lex.kr) / [`selfhost/lexer.kr`](selfhost/lexer.kr), [`selfhost/parser.kr`](selfhost/parser.kr), [`selfhost/typeck.kr`](selfhost/typeck.kr)
-- Proofs and emit: [`selfhost/smt.kr`](selfhost/smt.kr), [`selfhost/emit.kr`](selfhost/emit.kr), [`selfhost/codegen.kr`](selfhost/codegen.kr), [`selfhost/link.kr`](selfhost/link.kr)
+- Proofs and emit: [`selfhost/smt.kr`](selfhost/smt.kr), [`selfhost/smt_loop.kr`](selfhost/smt_loop.kr), [`selfhost/smt_cache.kr`](selfhost/smt_cache.kr), [`selfhost/range.kr`](selfhost/range.kr), [`selfhost/diag.kr`](selfhost/diag.kr), [`selfhost/emit.kr`](selfhost/emit.kr), [`selfhost/codegen.kr`](selfhost/codegen.kr), [`selfhost/link.kr`](selfhost/link.kr)
 - Runtime: [`selfhost/runtime.kr`](selfhost/runtime.kr)
 
 ## Engineering rules
@@ -65,3 +71,4 @@ Recurring rework from recent PRs. Fix these before asking for review:
 2. **Fail closed.** On I/O, write, or helper-tool errors, exit non-zero. Never silently exit 0. Clean up or overwrite stale temp/cache artifacts before compiling.
 3. **Guard output paths.** Reject output-path flags that collide with input paths or `-o` targets.
 4. **Test beyond the happy path.** Cover error paths, edge cases, and all relevant subcommands (`krait check`, `krait prove`, `krait test`, and peers), not only one successful subcommand.
+5. **Never hardcode architecture- or OS-specific syscall/flag constants.** Values like `O_NOFOLLOW` differ between `linux-amd64` and `linux-arm64`; pull them from the C runtime/headers or operate on an already-open fd.
