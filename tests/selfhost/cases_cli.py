@@ -314,16 +314,16 @@ def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
         if "cargo build --workspace" in text or "cargo test --workspace" in text:
             raise AssertionError(f"{name} still documents the deleted Cargo workflow")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    if "v0.1.9" not in readme:
-        raise AssertionError("README should name the v0.1.9 release binary used to bootstrap")
+    if "v0.1.10" not in readme:
+        raise AssertionError("README should name the v0.1.10 release binary used to bootstrap")
     remaining = (ROOT / "docs" / "REMAINING.md").read_text(encoding="utf-8")
     if "JSON diagnostics" not in remaining:
         raise AssertionError("REMAINING.md should name JSON diagnostics")
     if "SMT beyond integer contracts" not in remaining:
         raise AssertionError("REMAINING.md should name SMT beyond integer contracts")
     bootstrap = (ROOT / "scripts" / "ci-bootstrap.sh").read_text(encoding="utf-8")
-    if 'KRAIT_BOOTSTRAP_TAG:-v0.1.9' not in bootstrap:
-        raise AssertionError("CI bootstrap should pin the v0.1.9 release")
+    if 'KRAIT_BOOTSTRAP_TAG:-v0.1.10' not in bootstrap:
+        raise AssertionError("CI bootstrap should pin the v0.1.10 release")
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     if version != "0.1.10":
         raise AssertionError(f"VERSION should be 0.1.10, got {version!r}")
