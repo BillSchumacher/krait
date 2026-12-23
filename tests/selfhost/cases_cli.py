@@ -25,6 +25,40 @@ from harness import (
     write_file,
 )
 
+# Match scripts/release.sh SemVer: MAJOR.MINOR.PATCH with optional -rc.N (N >= 1).
+# Anchored to the TAG= assignment so comment decoys cannot match.
+BOOTSTRAP_TAG_RE = re.compile(
+    r'^TAG="\$\{KRAIT_BOOTSTRAP_TAG:-v([0-9]+(?:\.[0-9]+)*(?:-rc\.[1-9][0-9]*)?)\}"',
+    re.MULTILINE,
+)
+
+
+def parse_bootstrap_pin_version(bootstrap_text: str) -> str | None:
+    """Return the pinned bootstrap version (no leading v), or None if absent."""
+    match = BOOTSTRAP_TAG_RE.search(bootstrap_text)
+    if match is None:
+        return None
+    return match.group(1)
+
+
+def test_bootstrap_tag_regex_anchors_and_rc(tmp: pathlib.Path) -> None:
+    """Comment decoys must not match; -rc.N pins must keep the prerelease suffix."""
+    _ = tmp
+    decoy = (
+        "# decoy KRAIT_BOOTSTRAP_TAG:-v9.9.9 should not win\n"
+        'TAG="${KRAIT_BOOTSTRAP_TAG:-v0.1.12-rc.2}"\n'
+        "# trailing KRAIT_BOOTSTRAP_TAG:-v8.8.8\n"
+    )
+    pinned = parse_bootstrap_pin_version(decoy)
+    if pinned != "0.1.12-rc.2":
+        raise AssertionError(
+            f"expected anchored -rc.N pin 0.1.12-rc.2, got {pinned!r}"
+        )
+    live = (ROOT / "scripts" / "ci-bootstrap.sh").read_text(encoding="utf-8")
+    live_pin = parse_bootstrap_pin_version(live)
+    if live_pin != "0.1.11":
+        raise AssertionError(f"live bootstrap pin should be 0.1.11, got {live_pin!r}")
+
 
 def test_cli_check_build_test_and_errors(tmp: pathlib.Path) -> None:
     checked = run_krait("check", "examples/add.kr")
@@ -671,11 +705,10 @@ def test_grok_plugin_and_project_lsp(tmp: pathlib.Path) -> None:
     if plugin_lsp != lsp:
         raise AssertionError(plugin_lsp)
     bootstrap = (ROOT / "scripts" / "ci-bootstrap.sh").read_text(encoding="utf-8")
-    tag_match = re.search(r"KRAIT_BOOTSTRAP_TAG:-\s*v([0-9]+(?:\.[0-9]+)*)", bootstrap)
-    if not tag_match:
-        raise AssertionError("CI bootstrap should pin KRAIT_BOOTSTRAP_TAG")
+    expected_version = parse_bootstrap_pin_version(bootstrap)
+    if expected_version is None:
+        raise AssertionError("CI bootstrap should pin KRAIT_BOOTSTRAP_TAG on TAG=")
     # Plugin manifests track the pinned compiler release (single source of truth).
-    expected_version = tag_match.group(1)
     versions: list[str] = []
     for rel in (
         "plugins/krait/plugin.json",
