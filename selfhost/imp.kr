@@ -236,6 +236,75 @@ fn sort_raws(c: &Cc, raws: &Buf) -> Buf {
     out
 }
 
+fn reserved_word(c: &Cc, name: usize, lit: str) -> bool {
+    tab::name_eq_lit(&c.tab, name, lit)
+}
+
+fn reserved_keyword(c: &Cc, name: usize) -> bool {
+    if reserved_word(c, name, "fn") { return true; }
+    if reserved_word(c, name, "let") { return true; }
+    if reserved_word(c, name, "if") { return true; }
+    if reserved_word(c, name, "else") { return true; }
+    if reserved_word(c, name, "return") { return true; }
+    if reserved_word(c, name, "requires") { return true; }
+    if reserved_word(c, name, "ensures") { return true; }
+    if reserved_word(c, name, "true") { return true; }
+    if reserved_word(c, name, "false") { return true; }
+    if reserved_word(c, name, "mut") { return true; }
+    if reserved_word(c, name, "while") { return true; }
+    if reserved_word(c, name, "struct") { return true; }
+    if reserved_word(c, name, "mod") { return true; }
+    if reserved_word(c, name, "use") { return true; }
+    if reserved_word(c, name, "as") { return true; }
+    if reserved_word(c, name, "enum") { return true; }
+    if reserved_word(c, name, "match") { return true; }
+    if reserved_word(c, name, "pub") { return true; }
+    if reserved_word(c, name, "const") { return true; }
+    if reserved_word(c, name, "for") { return true; }
+    if reserved_word(c, name, "in") { return true; }
+    if reserved_word(c, name, "extern") { return true; }
+    if reserved_word(c, name, "invariant") { return true; }
+    reserved_word(c, name, "async")
+}
+
+fn reserved_proof(c: &Cc, name: usize) -> bool {
+    if reserved_word(c, name, "forall") { return true; }
+    if reserved_word(c, name, "old") { return true; }
+    reserved_word(c, name, "result")
+}
+
+fn reserved_type(c: &Cc, name: usize) -> bool {
+    if reserved_word(c, name, "i8") { return true; }
+    if reserved_word(c, name, "i16") { return true; }
+    if reserved_word(c, name, "i32") { return true; }
+    if reserved_word(c, name, "i64") { return true; }
+    if reserved_word(c, name, "u8") { return true; }
+    if reserved_word(c, name, "u16") { return true; }
+    if reserved_word(c, name, "u32") { return true; }
+    if reserved_word(c, name, "u64") { return true; }
+    if reserved_word(c, name, "usize") { return true; }
+    if reserved_word(c, name, "isize") { return true; }
+    if reserved_word(c, name, "bool") { return true; }
+    if reserved_word(c, name, "str") { return true; }
+    if reserved_word(c, name, "f16") { return true; }
+    if reserved_word(c, name, "bf16") { return true; }
+    if reserved_word(c, name, "f32") { return true; }
+    if reserved_word(c, name, "f64") { return true; }
+    if reserved_word(c, name, "fp8_e4m3") { return true; }
+    if reserved_word(c, name, "fp8_e5m2") { return true; }
+    if reserved_word(c, name, "Buf") { return true; }
+    if reserved_word(c, name, "Tensor") { return true; }
+    if reserved_word(c, name, "DeviceTensor") { return true; }
+    reserved_word(c, name, "Simd")
+}
+
+fn reserved_glob(c: &Cc, name: usize) -> bool {
+    if reserved_keyword(c, name) { return true; }
+    if reserved_proof(c, name) { return true; }
+    if reserved_type(c, name) { return true; }
+    tab::is_builtin(&c.tab, name)
+}
+
 fn bind_glob(c: &mut Cc, prefix: usize) {
     let resolved: usize = resolve_prefix(c, prefix);
     if module_has_defs(c, resolved) == false {
@@ -247,7 +316,9 @@ fn bind_glob(c: &mut Cc, prefix: usize) {
     let mut i: usize = 0;
     while i < n {
         let item: usize = read_u32(&raws, i);
-        bind_item(c, item, prefix, item, 1);
+        if reserved_glob(c, item) == false {
+            bind_item(c, item, prefix, item, 1);
+        }
         i = i + 1;
     }
 }

@@ -282,6 +282,48 @@ def test_single_item_use_does_not_chase_reexports(tmp: pathlib.Path) -> None:
     _check_ok(ok, "direct export g")
 
 
+def test_glob_skips_reserved_names(tmp: pathlib.Path) -> None:
+    write_file(
+        tmp / "m.kr",
+        "fn str_len() -> i32 { 3 }\n"
+        "fn i32() -> i32 { 4 }\n"
+        "fn forall() -> i32 { 5 }\n"
+        "fn result() -> i32 { 6 }\n"
+        "fn old() -> i32 { 8 }\n"
+        "fn ok() -> i32 { 7 }\n",
+    )
+    main = write_file(
+        tmp / "main.kr",
+        "mod m;\nuse m::*;\n"
+        "fn id(x: i32) -> i32 ensures { result == x } { x }\n"
+        "fn main() -> i32 {\n"
+        "    if str_len(\"hi\") == 2 && id(1) == 1 && ok() == 7 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    _check_ok(main, "N9 reserved glob keeps language names")
+    proved = run_krait("prove", main)
+    assert_ok(proved, "N9 prove reserved glob")
+    build_and_run(tmp, "n9", main, extra=["--unproved"])
+    for name in ("result", "old", "i32"):
+        bare = write_file(
+            tmp / f"bare_{name}.kr",
+            f"mod m;\nuse m::*;\nfn main() -> i32 {{ {name}() }}\n",
+        )
+        assert_err_contains(run_krait("check", bare), "K0102", name, f"N9 unbound {name}")
+    bare_forall = write_file(
+        tmp / "bare_forall.kr",
+        "mod m;\nuse m::*;\nfn main() -> i32 { forall() }\n",
+    )
+    forall_proc = run_krait("check", bare_forall)
+    if forall_proc.returncode == 0:
+        raise AssertionError("N9 glob must not bind forall as a callable import")
+    qualified = write_file(
+        tmp / "qual_forall.kr",
+        "mod m;\nfn main() -> i32 { if m::forall() == 5 { 0 } else { 1 } }\n",
+    )
+    _check_ok(qualified, "N9 qualified reserved export still resolves")
+
+
 def test_glob_does_not_chase_reexports(tmp: pathlib.Path) -> None:
     write_file(tmp / "n.kr", "fn f() -> i32 { 9 }\n")
     write_file(tmp / "m.kr", "mod n;\nuse n::f;\nfn g() -> i32 { f() }\n")
