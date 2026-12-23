@@ -6,6 +6,7 @@ mod emit_ty;
 mod lex;
 mod ovf;
 mod tab;
+mod telemetry;
 mod util;
 use cx::Cc;
 use cx::peek;
@@ -494,6 +495,7 @@ fn compile_path(c: &mut Cc, path: str) -> i32 {
     walk_collect(c, path, "", 1);
     c.tab.loaded = buf_new();
     walk_collect(c, path, "", 0);
+    telemetry::phase(c, "collect");
     emit_ty::emit_preamble(c);
     ovf::emit_helpers(c);
     c.tab.loaded = buf_new();
@@ -503,5 +505,6 @@ fn compile_path(c: &mut Cc, path: str) -> i32 {
         emit_ty::emit_main_wrapper(c);
     }
     diag::commit_ovf(c);
+    telemetry::phase(c, "emit");
     c.tab.err
 }

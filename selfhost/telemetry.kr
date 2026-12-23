@@ -1,0 +1,105 @@
+// Opt-in compiler phase timings. The default build does not read the clock.
+// --telemetry prints one stderr line per phase. Clock samples run only then.
+// --telemetry-out PATH writes the same report and turns telemetry on.
+mod cx;
+mod tel_path;
+mod util;
+use cx::Cc;
+use util::emit_str;
+use util::emit_usize;
+
+extern "C" {
+    fn krait_clock_ns() -> usize
+        requires { true }
+}
+
+fn eprint_line(s: str) {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, s);
+    util::emit_nl(&mut b);
+    eprint_str(buf_str(&b));
+}
+
+fn now_ns() -> usize {
+    krait_clock_ns()
+}
+
+fn note(c: &mut Cc, line: str) {
+    eprint_str(line);
+    if str_len(c.tel_out) == 0 { return; }
+    let mut i: usize = 0;
+    while i < str_len(line) {
+        buf_push(&mut c.tel_log, str_byte(line, i));
+        i = i + 1;
+    }
+}
+
+fn blocked_one(outp: str, other: str, msg: str) -> i32 {
+    let hit: i32 = tel_path::compare(outp, other);
+    if hit == 0 { return 0; }
+    if hit == 1 { eprint_line(msg); }
+    else { eprint_line("could not compare telemetry output path"); }
+    2
+}
+
+fn blocked(outp: str, src: str, bin: str, extra: str) -> i32 {
+    if str_len(outp) == 0 { return 0; }
+    let src_hit: i32 = blocked_one(outp, src, "telemetry output path collides with the input source");
+    if src_hit != 0 { return src_hit; }
+    let bin_hit: i32 = blocked_one(outp, bin, "telemetry output path collides with the -o output");
+    if bin_hit != 0 { return bin_hit; }
+    blocked_one(outp, extra, "telemetry output path collides with the C output")
+}
+
+fn begin(c: &mut Cc) {
+    if c.telemetry == 0 { return; }
+    let now: usize = now_ns();
+    c.tel_start = now;
+    c.tel_mark = now;
+}
+
+fn phase(c: &mut Cc, name: str) {
+    if c.telemetry == 0 { return; }
+    let now: usize = now_ns();
+    let mut ms: usize = 0;
+    if now >= c.tel_mark { ms = (now - c.tel_mark) / 1000000; }
+    c.tel_mark = now;
+    let mut line: Buf = buf_new();
+    emit_str(&mut line, "telemetry phase=");
+    emit_str(&mut line, name);
+    emit_str(&mut line, " ms=");
+    emit_usize(&mut line, ms);
+    util::emit_nl(&mut line);
+    note(c, buf_str(&line));
+}
+
+fn count(c: &mut Cc, hit: i32) {
+    if c.telemetry == 0 { return; }
+    if hit == 1 { c.tel_hits = c.tel_hits + 1; }
+    else { c.tel_misses = c.tel_misses + 1; }
+}
+
+fn finish(c: &mut Cc) -> i32 {
+    if c.telemetry == 0 { return 0; }
+    let now: usize = now_ns();
+    let mut ms: usize = 0;
+    if now >= c.tel_start { ms = (now - c.tel_start) / 1000000; }
+    let mut line: Buf = buf_new();
+    emit_str(&mut line, "telemetry hits=");
+    emit_usize(&mut line, c.tel_hits);
+    emit_str(&mut line, " misses=");
+    emit_usize(&mut line, c.tel_misses);
+    emit_str(&mut line, " total_ms=");
+    emit_usize(&mut line, ms);
+    util::emit_nl(&mut line);
+    note(c, buf_str(&line));
+    if str_len(c.tel_out) == 0 { return 0; }
+    if write_file(c.tel_out, buf_str(&c.tel_log)) != 0 {
+        let mut err: Buf = buf_new();
+        emit_str(&mut err, "could not write telemetry output ");
+        emit_str(&mut err, c.tel_out);
+        eprint_line(buf_str(&err));
+        return 1;
+    }
+    0
+}

@@ -10,6 +10,7 @@ mod emit;
 mod emit_ty;
 mod link;
 mod objcache;
+mod telemetry;
 mod ll;
 mod ll_mod;
 mod rel;
@@ -38,6 +39,8 @@ struct Job {
     solver: str,
     crate_type: str,
     cache_dir: str,
+    telemetry: i32,
+    telemetry_out: str,
 }
 
 fn run() -> i32 {
@@ -68,9 +71,13 @@ fn cmd_check() -> i32 {
     }
     let ready: i32 = require_file(job.path);
     if ready != 0 { return ready; }
+    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, job.binp, "");
+    if clash != 0 { return clash; }
     let mut c: Cc = cc_new();
     arm(&mut c, &job);
+    telemetry::begin(&mut c);
     let err: i32 = cc::compile_path(&mut c, job.path);
+    let wrote: i32 = telemetry::finish(&mut c);
     if job.json == 1 {
         if err != 0 { print_str(diag::json_diag(&c)); }
         else { print_line("[]"); }
@@ -79,7 +86,13 @@ fn cmd_check() -> i32 {
     } else {
         print_pref("ok: ", job.path);
     }
-    if err != 0 { 1 } else { 0 }
+    if err != 0 { 1 } else { wrote }
+}
+
+fn emitted_c(job: &Job, bin: str) -> str {
+    if str_len(job.outc) > 0 { return job.outc; }
+    if str_len(bin) == 0 { return ""; }
+    with_dot_c(bin)
 }
 
 fn cmd_build() -> i32 {
@@ -90,31 +103,45 @@ fn cmd_build() -> i32 {
     }
     let ready: i32 = require_file(job.path);
     if ready != 0 { return ready; }
+    let bin: str = if str_len(job.binp) == 0 { "a.out" } else { job.binp };
+    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, bin, emitted_c(&job, bin));
+    if clash != 0 { return clash; }
     let mut c: Cc = cc_new();
     arm(&mut c, &job);
+    telemetry::begin(&mut c);
     let err: i32 = cc::compile_path(&mut c, job.path);
     if err != 0 {
+        let _wrote: i32 = telemetry::finish(&mut c);
         eprint_str(diag::build_line(&c));
         return 1;
     }
     if job.emit_llvm_direct == 1 {
         let llpath: str = if str_len(job.binp) > 0 { job.binp } else { with_dot_ll(job.path) };
         if ll_mod::emit_module(ll_mod::gather_mods(job.path, read_file(job.path)), job.target, llpath, if job.unproved == 1 { 0 } else { 1 }) != 0 {
+            let _wrote: i32 = telemetry::finish(&mut c);
             eprint_k0901("direct llvm ir emission failed");
             return 1;
         }
+        telemetry::phase(&mut c, "llvm");
+        let wrote: i32 = telemetry::finish(&mut c);
+        if wrote != 0 { return wrote; }
         print_pref("emitted ", llpath);
         return 0;
     }
     if job.emit_llvm == 1 && str_len(job.outc) == 0 {
         let llpath: str = if str_len(job.binp) > 0 { job.binp } else { with_dot_ll(job.path) };
         if ll_mod::emit_module(ll_mod::gather_mods(job.path, read_file(job.path)), job.target, llpath, if job.unproved == 1 { 0 } else { 1 }) == 0 {
+            telemetry::phase(&mut c, "llvm");
+            let wrote: i32 = telemetry::finish(&mut c);
+            if wrote != 0 { return wrote; }
             print_pref("emitted ", llpath);
             return 0;
         }
     }
     let linked: i32 = emit_and_link(&mut c, &job);
+    let wrote: i32 = telemetry::finish(&mut c);
     if linked == 2 { return 1; }
+    if wrote != 0 { return wrote; }
     if linked == 0 { return 0; }
     if str_len(job.binp) == 0 { print_pref("built ", "a.out"); }
     else { print_pref("built ", job.binp); }
@@ -129,23 +156,30 @@ fn cmd_test() -> i32 {
     }
     let ready: i32 = require_file(job.path);
     if ready != 0 { return ready; }
+    let bin: str = if str_len(job.binp) == 0 { "a.out" } else { job.binp };
+    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, bin, emitted_c(&job, bin));
+    if clash != 0 { return clash; }
     let mut c: Cc = cc_new();
     arm(&mut c, &job);
+    telemetry::begin(&mut c);
     let err: i32 = cc::compile_path(&mut c, job.path);
     if err != 0 {
+        let _wrote: i32 = telemetry::finish(&mut c);
         eprint_line("test build failed");
         return 1;
     }
-    let bin: str = if str_len(job.binp) == 0 { "a.out" } else { job.binp };
     let cpath: str = with_dot_c(bin);
     if write_file(cpath, emit_ty::finish(&mut c)) != 0 {
         eprint_line("test build failed");
         return 1;
     }
-    if link_user(&c, cpath, bin, job.target, job.static_link, job.runtime, opt_level(&job)) != 0 {
+    if link_user(&mut c, cpath, bin, job.target, job.static_link, job.runtime, opt_level(&job)) != 0 {
+        let _wrote: i32 = telemetry::finish(&mut c);
         eprint_line("test build failed");
         return 1;
     }
+    let wrote: i32 = telemetry::finish(&mut c);
+    if wrote != 0 { return wrote; }
     let args: Buf = buf_new();
     let status: i32 = exec(bin, &args);
     if status == 0 {
@@ -209,7 +243,7 @@ fn release_build(bin: str, target: str) -> i32 {
     }
     let cpath: str = with_dot_c(bin);
     if write_file(cpath, emit_ty::finish(&mut c)) != 0 { return 1; }
-    if link_user(&c, cpath, bin, target, 1, "", 3) != 0 {
+    if link_user(&mut c, cpath, bin, target, 1, "", 3) != 0 {
         eprint_line("release failed: link");
         return 1;
     }
@@ -224,14 +258,19 @@ fn cmd_axioms() -> i32 {
     }
     let ready: i32 = require_file(job.path);
     if ready != 0 { return ready; }
+    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, job.binp, "");
+    if clash != 0 { return clash; }
     let mut c: Cc = cc_new();
     arm(&mut c, &job);
     c.proved = 0;
+    telemetry::begin(&mut c);
     let err: i32 = cc::compile_path(&mut c, job.path);
+    let wrote: i32 = telemetry::finish(&mut c);
     if err != 0 {
         eprint_str(diag::build_line(&c));
         return 1;
     }
+    if wrote != 0 { return wrote; }
     print_str(diag::axioms_json(job.path, &c));
     0
 }
@@ -260,6 +299,7 @@ fn emit_and_link(c: &mut Cc, job: &Job) -> i32 {
             eprint_k0901("LLVM IR emission failed");
             return 2;
         }
+        telemetry::phase(c, "llvm");
         print_pref("emitted ", llpath);
         return 0;
     }
@@ -282,6 +322,7 @@ fn emit_and_link(c: &mut Cc, job: &Job) -> i32 {
             eprint_k0901("gpu kernel emission failed");
             return 2;
         }
+        telemetry::phase(c, "write");
     }
     if str_len(bin) == 0 { return 0; }
     if str_eq(job.crate_type, "cdylib") {
@@ -348,7 +389,7 @@ fn legacy() -> i32 {
     if cc::compile_path(&mut c, path) != 0 { return 1; }
     if write_file(outp, emit_ty::finish(&mut c)) != 0 { return 1; }
     if str_len(binp) == 0 { return 0; }
-    link_user(&c, outp, binp, target, static_link, runtime, 1)
+    link_user(&mut c, outp, binp, target, static_link, runtime, 1)
 }
 
 fn parse_from(from: usize) -> Job {
@@ -362,6 +403,7 @@ fn parse_from(from: usize) -> Job {
         else if str_eq(a, "--unproved") { job.unproved = 1; i = i + 1; }
         else if str_eq(a, "--debug") { job.unproved = 1; job.debug = 1; i = i + 1; }
         else if str_eq(a, "--release") { job.release = 1; i = i + 1; }
+        else if str_eq(a, "--telemetry") { job.telemetry = 1; i = i + 1; }
         else if str_eq(a, "--emit-llvm") { job.emit_llvm = 1; i = i + 1; }
         else if str_eq(a, "--emit-llvm-direct") { job.emit_llvm_direct = 1; i = i + 1; }
         else if is_skip(a) { i = i + 1; }
@@ -395,6 +437,15 @@ fn take_opt(job: &mut Job, a: str, i: usize) -> usize {
     else if str_eq(a, "--solver") { job.solver = v; }
     else if str_eq(a, "--crate-type") { job.crate_type = v; }
     else if str_eq(a, "--cache-dir") { job.cache_dir = v; }
+    else if str_eq(a, "--telemetry-out") {
+        if str_len(v) > 0 && str_byte(v, 0) == 45 {
+            job.bad = 2;
+            job.bad_opt = a;
+        } else {
+            job.telemetry_out = v;
+            job.telemetry = 1;
+        }
+    }
     n + 1
 }
 
@@ -417,6 +468,8 @@ fn blank_job() -> Job {
         solver: "",
         crate_type: "",
         cache_dir: "",
+        telemetry: 0,
+        telemetry_out: "",
     }
 }
 
@@ -424,6 +477,8 @@ fn arm(c: &mut Cc, job: &Job) {
     if job.unproved == 1 { c.proved = 0; }
     if str_len(job.solver) > 0 { c.solver = job.solver; }
     if str_len(job.cache_dir) > 0 { c.cache_dir = job.cache_dir; }
+    if job.telemetry == 1 { c.telemetry = 1; }
+    if str_len(job.telemetry_out) > 0 { c.tel_out = job.telemetry_out; }
     if str_eq(job.crate_type, "cdylib") { c.abi = 1; }
 }
 
@@ -438,7 +493,7 @@ fn opt_level(job: &Job) -> i32 {
 }
 
 fn is_valued(a: str) -> bool {
-    str_eq(a, "--target") || str_eq(a, "--runtime") || str_eq(a, "-o") || str_eq(a, "--emit-c") || str_eq(a, "--solver") || str_eq(a, "--crate-type") || str_eq(a, "--cache-dir")
+    str_eq(a, "--target") || str_eq(a, "--runtime") || str_eq(a, "-o") || str_eq(a, "--emit-c") || str_eq(a, "--solver") || str_eq(a, "--crate-type") || str_eq(a, "--cache-dir") || str_eq(a, "--telemetry-out")
 }
 
 fn require_file(path: str) -> i32 {
@@ -512,19 +567,23 @@ fn link_shared_user(cpath: str, bin: str, target: str, level: i32) -> i32 {
     link::link_shared(cpath, bin, target, "", "", level)
 }
 
-fn link_user(c: &Cc, cpath: str, bin: str, target: str, static_link: i32, archive: str, level: i32) -> i32 {
+fn link_user(c: &mut Cc, cpath: str, bin: str, target: str, static_link: i32, archive: str, level: i32) -> i32 {
     let mut rtc: str = "";
     let mut rts: str = "";
     if str_len(archive) == 0 {
         rtc = with_rt(cpath);
         rts = link::runtime_asm(target);
         if emit_krait_runtime(rtc) != 0 { return 1; }
+        telemetry::phase(c, "runtime");
     }
     let objs: Buf = objcache::build(c, cpath, target, level);
-    if buf_len(&objs) != 0 {
-        return link::link_objs(&objs, bin, target, static_link, archive, rtc, rts, level);
-    }
-    link::link_c(cpath, bin, target, static_link, archive, rtc, rts, level)
+    let linked: i32 = if buf_len(&objs) != 0 {
+        link::link_objs(&objs, bin, target, static_link, archive, rtc, rts, level)
+    } else {
+        link::link_c(cpath, bin, target, static_link, archive, rtc, rts, level)
+    };
+    telemetry::phase(c, "link");
+    linked
 }
 
 fn print_pref(pref: str, path: str) {
@@ -583,14 +642,19 @@ fn cmd_prove() -> i32 {
     }
     let ready: i32 = require_file(job.path);
     if ready != 0 { return ready; }
+    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, job.binp, "");
+    if clash != 0 { return clash; }
     let mut c: Cc = cc_new();
     arm(&mut c, &job);
     c.proved = 1;
+    telemetry::begin(&mut c);
     let err: i32 = cc::compile_path(&mut c, job.path);
+    let wrote: i32 = telemetry::finish(&mut c);
     if err != 0 {
         eprint_str(diag::check_line(&c));
         return 1;
     }
+    if wrote != 0 { return wrote; }
     print_pref("proved: ", job.path);
     0
 }

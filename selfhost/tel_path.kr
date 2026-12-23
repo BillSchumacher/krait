@@ -1,0 +1,375 @@
+// Path identity for telemetry output checks. Uses POSIX stat and pwd, not python3.
+// compare returns 0 when the paths differ, 1 when they name the same file, and 2
+// when the comparison cannot be completed.
+mod smt_cache;
+
+fn str_eq(a: str, b: str) -> i32 {
+    if str_len(a) != str_len(b) { return 0; }
+    let mut i: usize = 0;
+    while i < str_len(a) {
+        if str_byte(a, i) != str_byte(b, i) { return 0; }
+        i = i + 1;
+    }
+    1
+}
+
+fn emit_text(out: &mut Buf, s: str) {
+    let mut i: usize = 0;
+    while i < str_len(s) {
+        buf_push(out, str_byte(s, i));
+        i = i + 1;
+    }
+}
+
+fn emit_q(out: &mut Buf) {
+    buf_push(out, 34);
+}
+
+fn emit_nl(out: &mut Buf) {
+    buf_push(out, 10);
+}
+
+fn emit_line(out: &mut Buf, s: str) {
+    emit_text(out, s);
+    emit_nl(out);
+}
+
+fn script_ident(out: &mut Buf) {
+    emit_line(out, "gnu=0");
+    emit_line(out, "if stat -L -c '%d %i' / >/dev/null 2>&1; then gnu=1; fi");
+    emit_line(out, "ident() {");
+    emit_text(out, "  if [ ");
+    emit_q(out);
+    emit_text(out, "$gnu");
+    emit_q(out);
+    emit_line(out, " = 1 ]; then");
+    emit_text(out, "    stat -L -c '%d %i' ");
+    emit_q(out);
+    emit_text(out, "$1");
+    emit_q(out);
+    emit_nl(out);
+    emit_line(out, "  else");
+    emit_text(out, "    stat -L -f '%d %i' ");
+    emit_q(out);
+    emit_text(out, "$1");
+    emit_q(out);
+    emit_nl(out);
+    emit_line(out, "  fi");
+    emit_line(out, "}");
+}
+
+fn script_abspath(out: &mut Buf) {
+    emit_line(out, "abspath() {");
+    emit_text(out, "  case ");
+    emit_q(out);
+    emit_text(out, "$1");
+    emit_q(out);
+    emit_line(out, " in");
+    emit_text(out, "    /*) printf '%s\n' ");
+    emit_q(out);
+    emit_text(out, "$1");
+    emit_q(out);
+    emit_line(out, " ;;");
+    emit_text(out, "    *) printf '%s\n' ");
+    emit_q(out);
+    emit_text(out, "$(pwd)/$1");
+    emit_q(out);
+    emit_line(out, " ;;");
+    emit_line(out, "  esac");
+    emit_line(out, "}");
+}
+
+fn script_norm(out: &mut Buf) {
+    emit_line(out, "norm() {");
+    emit_line(out, "  path=$1");
+    emit_line(out, "  oldifs=$IFS");
+    emit_line(out, "  IFS=/");
+    emit_line(out, "  set -- $path");
+    emit_line(out, "  IFS=$oldifs");
+    emit_line(out, "  out=");
+    emit_text(out, "  for part in ");
+    emit_q(out);
+    emit_text(out, "$@");
+    emit_q(out);
+    emit_line(out, "; do");
+    emit_text(out, "    if [ -z ");
+    emit_q(out);
+    emit_text(out, "$part");
+    emit_q(out);
+    emit_text(out, " ] || [ ");
+    emit_q(out);
+    emit_text(out, "$part");
+    emit_q(out);
+    emit_line(out, " = '.' ]; then continue; fi");
+    emit_text(out, "    if [ ");
+    emit_q(out);
+    emit_text(out, "$part");
+    emit_q(out);
+    emit_line(out, " = '..' ]; then out=${out%/*}; continue; fi");
+    emit_line(out, "    out=$out/$part");
+    emit_line(out, "  done");
+    emit_text(out, "  if [ -z ");
+    emit_q(out);
+    emit_text(out, "$out");
+    emit_q(out);
+    emit_line(out, " ]; then out=/; fi");
+    emit_text(out, "  printf '%s\n' ");
+    emit_q(out);
+    emit_text(out, "$out");
+    emit_q(out);
+    emit_nl(out);
+    emit_line(out, "}");
+}
+
+fn script_canon_head(out: &mut Buf) {
+    emit_line(out, "canon() {");
+    emit_text(out, "  p=$(abspath ");
+    emit_q(out);
+    emit_text(out, "$1");
+    emit_q(out);
+    emit_line(out, ")");
+    emit_line(out, "  suffix=");
+    emit_line(out, "  cur=$p");
+    emit_text(out, "  while [ ! -e ");
+    emit_q(out);
+    emit_text(out, "$cur");
+    emit_q(out);
+    emit_text(out, " ] && [ ! -L ");
+    emit_q(out);
+    emit_text(out, "$cur");
+    emit_q(out);
+    emit_line(out, " ]; do");
+    emit_text(out, "    if [ ");
+    emit_q(out);
+    emit_text(out, "$cur");
+    emit_q(out);
+    emit_line(out, " = '/' ]; then break; fi");
+    emit_line(out, "    base=${cur##*/}");
+    emit_line(out, "    suffix=/$base$suffix");
+    emit_line(out, "    parent=${cur%/*}");
+    emit_text(out, "    if [ -z ");
+    emit_q(out);
+    emit_text(out, "$parent");
+    emit_q(out);
+    emit_line(out, " ]; then parent=/; fi");
+    emit_text(out, "    if [ ");
+    emit_q(out);
+    emit_text(out, "$parent");
+    emit_q(out);
+    emit_text(out, " = ");
+    emit_q(out);
+    emit_text(out, "$cur");
+    emit_q(out);
+    emit_line(out, " ]; then break; fi");
+    emit_line(out, "    cur=$parent");
+    emit_line(out, "  done");
+}
+
+fn script_canon_dir(out: &mut Buf) {
+    emit_text(out, "  if [ -d ");
+    emit_q(out);
+    emit_text(out, "$cur");
+    emit_q(out);
+    emit_text(out, " ] && [ ! -L ");
+    emit_q(out);
+    emit_text(out, "$cur");
+    emit_q(out);
+    emit_line(out, " ]; then");
+    emit_text(out, "    resolved=$(CDPATH= cd ");
+    emit_q(out);
+    emit_text(out, "$cur");
+    emit_q(out);
+    emit_line(out, " && pwd -P) || return 2");
+    emit_text(out, "    norm ");
+    emit_q(out);
+    emit_text(out, "$resolved$suffix");
+    emit_q(out);
+    emit_nl(out);
+    emit_line(out, "    return 0");
+    emit_line(out, "  fi");
+}
+
+fn script_canon_link(out: &mut Buf) {
+    emit_text(out, "  if [ -e ");
+    emit_q(out);
+    emit_text(out, "$cur");
+    emit_q(out);
+    emit_text(out, " ] || [ -L ");
+    emit_q(out);
+    emit_text(out, "$cur");
+    emit_q(out);
+    emit_line(out, " ]; then");
+    emit_line(out, "    dir=${cur%/*}");
+    emit_line(out, "    base=${cur##*/}");
+    emit_text(out, "    if [ -z ");
+    emit_q(out);
+    emit_text(out, "$dir");
+    emit_q(out);
+    emit_line(out, " ]; then dir=/; fi");
+    emit_text(out, "    absdir=$(CDPATH= cd ");
+    emit_q(out);
+    emit_text(out, "$dir");
+    emit_q(out);
+    emit_line(out, " && pwd -P) || return 2");
+    emit_line(out, "    target=$absdir/$base");
+    emit_line(out, "    hops=0");
+    emit_text(out, "    while [ -L ");
+    emit_q(out);
+    emit_text(out, "$target");
+    emit_q(out);
+    emit_line(out, " ]; do");
+    emit_line(out, "      hops=$((hops + 1))");
+    emit_text(out, "      if [ ");
+    emit_q(out);
+    emit_text(out, "$hops");
+    emit_q(out);
+    emit_line(out, " -gt 40 ]; then return 2; fi");
+    emit_text(out, "      link=$(readlink ");
+    emit_q(out);
+    emit_text(out, "$target");
+    emit_q(out);
+    emit_line(out, ") || return 2");
+    emit_text(out, "      case ");
+    emit_q(out);
+    emit_text(out, "$link");
+    emit_q(out);
+    emit_line(out, " in");
+    emit_line(out, "        /*) target=$link ;;");
+    emit_line(out, "        *) target=${target%/*}/$link ;;");
+    emit_line(out, "      esac");
+    emit_text(out, "      target=$(norm ");
+    emit_q(out);
+    emit_text(out, "$target");
+    emit_q(out);
+    emit_line(out, ")");
+    emit_line(out, "    done");
+    emit_line(out, "    dir=${target%/*}");
+    emit_line(out, "    base=${target##*/}");
+    emit_text(out, "    if [ -z ");
+    emit_q(out);
+    emit_text(out, "$dir");
+    emit_q(out);
+    emit_line(out, " ]; then dir=/; fi");
+    emit_text(out, "    if [ -d ");
+    emit_q(out);
+    emit_text(out, "$dir");
+    emit_q(out);
+    emit_line(out, " ]; then");
+    emit_text(out, "      absdir=$(CDPATH= cd ");
+    emit_q(out);
+    emit_text(out, "$dir");
+    emit_q(out);
+    emit_line(out, " && pwd -P) || return 2");
+    emit_text(out, "      norm ");
+    emit_q(out);
+    emit_text(out, "$absdir/$base$suffix");
+    emit_q(out);
+    emit_nl(out);
+    emit_line(out, "      return 0");
+    emit_line(out, "    fi");
+    emit_text(out, "    norm ");
+    emit_q(out);
+    emit_text(out, "$target$suffix");
+    emit_q(out);
+    emit_nl(out);
+    emit_line(out, "    return 0");
+    emit_line(out, "  fi");
+    emit_text(out, "  norm ");
+    emit_q(out);
+    emit_text(out, "$cur$suffix");
+    emit_q(out);
+    emit_nl(out);
+    emit_line(out, "}");
+}
+
+fn script() -> str {
+    let mut out: Buf = buf_new();
+    script_ident(&mut out);
+    script_abspath(&mut out);
+    script_norm(&mut out);
+    script_canon_head(&mut out);
+    script_canon_dir(&mut out);
+    script_canon_link(&mut out);
+    emit_text(&mut out, "if [ -e ");
+    emit_q(&mut out);
+    emit_text(&mut out, "$1");
+    emit_q(&mut out);
+    emit_text(&mut out, " ] && [ -e ");
+    emit_q(&mut out);
+    emit_text(&mut out, "$2");
+    emit_q(&mut out);
+    emit_line(&mut out, " ]; then");
+    emit_text(&mut out, "  a=$(ident ");
+    emit_q(&mut out);
+    emit_text(&mut out, "$1");
+    emit_q(&mut out);
+    emit_line(&mut out, ") || exit 2");
+    emit_text(&mut out, "  b=$(ident ");
+    emit_q(&mut out);
+    emit_text(&mut out, "$2");
+    emit_q(&mut out);
+    emit_line(&mut out, ") || exit 2");
+    emit_text(&mut out, "  if [ -z ");
+    emit_q(&mut out);
+    emit_text(&mut out, "$a");
+    emit_q(&mut out);
+    emit_text(&mut out, " ] || [ -z ");
+    emit_q(&mut out);
+    emit_text(&mut out, "$b");
+    emit_q(&mut out);
+    emit_line(&mut out, " ]; then exit 2; fi");
+    emit_text(&mut out, "  if [ ");
+    emit_q(&mut out);
+    emit_text(&mut out, "$a");
+    emit_q(&mut out);
+    emit_text(&mut out, " = ");
+    emit_q(&mut out);
+    emit_text(&mut out, "$b");
+    emit_q(&mut out);
+    emit_line(&mut out, " ]; then exit 0; else exit 1; fi");
+    emit_line(&mut out, "fi");
+    emit_text(&mut out, "ca=$(canon ");
+    emit_q(&mut out);
+    emit_text(&mut out, "$1");
+    emit_q(&mut out);
+    emit_line(&mut out, ") || exit 2");
+    emit_text(&mut out, "cb=$(canon ");
+    emit_q(&mut out);
+    emit_text(&mut out, "$2");
+    emit_q(&mut out);
+    emit_line(&mut out, ") || exit 2");
+    emit_text(&mut out, "if [ -z ");
+    emit_q(&mut out);
+    emit_text(&mut out, "$ca");
+    emit_q(&mut out);
+    emit_text(&mut out, " ] || [ -z ");
+    emit_q(&mut out);
+    emit_text(&mut out, "$cb");
+    emit_q(&mut out);
+    emit_line(&mut out, " ]; then exit 2; fi");
+    emit_text(&mut out, "if [ ");
+    emit_q(&mut out);
+    emit_text(&mut out, "$ca");
+    emit_q(&mut out);
+    emit_text(&mut out, " = ");
+    emit_q(&mut out);
+    emit_text(&mut out, "$cb");
+    emit_q(&mut out);
+    emit_line(&mut out, " ]; then exit 0; else exit 1; fi");
+    buf_str(&out)
+}
+
+fn compare(a: str, b: str) -> i32 {
+    if str_len(a) == 0 || str_len(b) == 0 { return 0; }
+    if str_eq(a, b) == 1 { return 1; }
+    let mut args: Buf = buf_new();
+    smt_cache::push_arg(&mut args, "-c");
+    smt_cache::push_arg(&mut args, script());
+    smt_cache::push_arg(&mut args, "samepath");
+    smt_cache::push_arg(&mut args, a);
+    smt_cache::push_arg(&mut args, b);
+    let st: i32 = exec("/bin/sh", &args);
+    if st == 0 { return 1; }
+    if st == 1 { return 0; }
+    2
+}
