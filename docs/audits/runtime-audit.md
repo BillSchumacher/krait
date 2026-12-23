@@ -54,7 +54,8 @@ Canonical example: [`examples/runtime_buf.kr`](../../examples/runtime_buf.kr).
    (`runtime.kr:222-228`).
 
 4. **`print_i32` allocates on every call.** `runtime.kr:109-133` bump-allocates
-   a 16-byte digit buffer and a newline byte, then leaks both.
+   a 16-byte digit buffer. The newline allocation is at `runtime.kr:137`. Both
+   blocks leak.
 
 5. **`map_open` leaks the previous mapping.** `krait_map_open`
    (`selfhost/rt_map.c:47-81`) closes the previous fd and overwrites
@@ -135,7 +136,8 @@ PyTorch: skipped (`pytorch not installed (ModuleNotFoundError)`).
 
 Krait wall time is dominated by `read_file` copying through abandoned bump
 blocks. Rust/LLVM binary size is larger because those binaries are dynamically
-linked against libstd; Krait binaries here are static.
+linked against libstd; Krait binaries here are static. PyTorch `binary_bytes`
+records the generated `.py` kernel script size, not a compiled binary.
 
 ## Phase 2 slices
 

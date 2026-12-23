@@ -241,6 +241,7 @@ def measure_pytorch(work: pathlib.Path, kernel: str, n: int, repeats: int) -> di
         "n": n,
         "wall_ms": round(wall_ms, 3),
         "maxrss_kb": maxrss,
+        # PyTorch has no compiled binary; record the generated kernel script size.
         "binary_bytes": src.stat().st_size,
     }
 
@@ -248,8 +249,20 @@ def measure_pytorch(work: pathlib.Path, kernel: str, n: int, repeats: int) -> di
 def skip_reason_rust() -> str | None:
     if os.environ.get("KRAIT_BENCH_FORCE_SKIP_RUST") == "1":
         return "rust-llvm skipped by KRAIT_BENCH_FORCE_SKIP_RUST"
-    if shutil.which("rustc") is None:
+    rustc = shutil.which("rustc")
+    if rustc is None:
         return "rustc not found on PATH"
+    try:
+        probed = subprocess.run(
+            [rustc, "--version"],
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"rustc --version failed ({exc.__class__.__name__})"
+    if probed.returncode != 0:
+        return "rustc --version exited non-zero; toolchain is not usable"
     return None
 
 

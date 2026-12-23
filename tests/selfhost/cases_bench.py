@@ -113,6 +113,38 @@ def test_bench_skips_missing_baselines(tmp: pathlib.Path) -> None:
         raise AssertionError("skip path should print a clear skip message")
 
 
+def test_bench_skips_unusable_rustc_shim(tmp: pathlib.Path) -> None:
+    fake_bin = tmp / "fake-bin"
+    fake_bin.mkdir()
+    rustc = fake_bin / "rustc"
+    rustc.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    rustc.chmod(0o755)
+    env = os.environ.copy()
+    env["KRAIT_BIN"] = KRAIT
+    env.pop("KRAIT_BENCH_FORCE_SKIP_RUST", None)
+    env["PATH"] = str(fake_bin) + os.pathsep + env.get("PATH", "")
+    ran = subprocess.run(
+        [sys.executable, str(SCRIPT), "--quick", "--json", "--out-dir", str(tmp / "out")],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=120,
+    )
+    if ran.returncode != 0:
+        raise AssertionError(ran.stderr or ran.stdout)
+    data = json.loads(ran.stdout)
+    skipped = {item["runtime"]: item["reason"] for item in data.get("skipped", [])}
+    if "rust-llvm" not in skipped:
+        raise AssertionError(f"unusable rustc shim should skip rust-llvm: {data}")
+    reason = skipped["rust-llvm"].lower()
+    if "skip" not in reason and "rustc" not in reason:
+        raise AssertionError(skipped["rust-llvm"])
+    if any(row.get("runtime") == "rust-llvm" for row in data.get("results", [])):
+        raise AssertionError(f"unusable rustc should not produce rust-llvm rows: {data}")
+
+
 def test_runtime_audit_report_and_example(tmp: pathlib.Path) -> None:
     _ = tmp
     if not AUDIT.is_file():
@@ -131,6 +163,8 @@ def test_runtime_audit_report_and_example(tmp: pathlib.Path) -> None:
         "native SIMD",
         "allocator",
         "C11 atomics",
+        "runtime.kr:137",
+        "kernel script size",
     ]:
         if needle not in text:
             raise AssertionError(f"audit report missing {needle!r}")
