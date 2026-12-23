@@ -71,7 +71,7 @@ fn cmd_check() -> i32 {
     }
     let ready: i32 = require_file(job.path);
     if ready != 0 { return ready; }
-    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, job.binp);
+    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, job.binp, "");
     if clash != 0 { return clash; }
     let mut c: Cc = cc_new();
     arm(&mut c, &job);
@@ -98,7 +98,7 @@ fn cmd_build() -> i32 {
     let ready: i32 = require_file(job.path);
     if ready != 0 { return ready; }
     let bin: str = if str_len(job.binp) == 0 { "a.out" } else { job.binp };
-    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, bin);
+    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, bin, job.outc);
     if clash != 0 { return clash; }
     let mut c: Cc = cc_new();
     arm(&mut c, &job);
@@ -151,7 +151,7 @@ fn cmd_test() -> i32 {
     let ready: i32 = require_file(job.path);
     if ready != 0 { return ready; }
     let bin: str = if str_len(job.binp) == 0 { "a.out" } else { job.binp };
-    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, bin);
+    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, bin, job.outc);
     if clash != 0 { return clash; }
     let mut c: Cc = cc_new();
     arm(&mut c, &job);
@@ -252,7 +252,7 @@ fn cmd_axioms() -> i32 {
     }
     let ready: i32 = require_file(job.path);
     if ready != 0 { return ready; }
-    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, job.binp);
+    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, job.binp, "");
     if clash != 0 { return clash; }
     let mut c: Cc = cc_new();
     arm(&mut c, &job);
@@ -431,7 +431,15 @@ fn take_opt(job: &mut Job, a: str, i: usize) -> usize {
     else if str_eq(a, "--solver") { job.solver = v; }
     else if str_eq(a, "--crate-type") { job.crate_type = v; }
     else if str_eq(a, "--cache-dir") { job.cache_dir = v; }
-    else if str_eq(a, "--telemetry-out") { job.telemetry_out = v; job.telemetry = 1; }
+    else if str_eq(a, "--telemetry-out") {
+        if str_len(v) > 0 && str_byte(v, 0) == 45 {
+            job.bad = 2;
+            job.bad_opt = a;
+        } else {
+            job.telemetry_out = v;
+            job.telemetry = 1;
+        }
+    }
     n + 1
 }
 
@@ -628,7 +636,7 @@ fn cmd_prove() -> i32 {
     }
     let ready: i32 = require_file(job.path);
     if ready != 0 { return ready; }
-    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, job.binp);
+    let clash: i32 = telemetry::blocked(job.telemetry_out, job.path, job.binp, "");
     if clash != 0 { return clash; }
     let mut c: Cc = cc_new();
     arm(&mut c, &job);

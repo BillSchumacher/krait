@@ -307,6 +307,9 @@ def test_telemetry_out_error_paths(tmp: pathlib.Path) -> None:
     missing = run_krait("check", src, "--telemetry-out")
     if missing.returncode == 0 or "--telemetry-out" not in missing.stderr:
         raise AssertionError(f"missing telemetry-out path: {missing.returncode}\n{missing.stderr}")
+    flagged = run_krait("check", src, "--telemetry-out", "--json")
+    if flagged.returncode == 0 or "--telemetry-out" not in flagged.stderr:
+        raise AssertionError(f"flag telemetry-out path: {flagged.returncode}\n{flagged.stderr}")
 
     bad = run_krait("check", src, "--telemetry-out", str(tmp / "missing" / "report.txt"))
     if bad.returncode == 0 or "could not write telemetry" not in bad.stderr:
@@ -332,6 +335,96 @@ def test_telemetry_out_error_paths(tmp: pathlib.Path) -> None:
         raise AssertionError(f"-o collision: {clash.returncode}\n{clash.stderr}")
     if out.read_bytes() != before:
         raise AssertionError("telemetry-out overwrote the -o binary")
+
+
+def _assert_collision(proc: subprocess.CompletedProcess[str], label: str) -> None:
+    if proc.returncode == 0 or "collides" not in proc.stderr:
+        raise AssertionError(f"{label}: {proc.returncode}\n{proc.stderr}")
+
+
+def test_telemetry_out_path_spellings(tmp: pathlib.Path) -> None:
+    src = _telemetry_src(tmp)
+    original = pathlib.Path(src).read_text(encoding="utf-8")
+    dotted = os.path.dirname(src) + "/./timed.kr"
+    relative = os.path.relpath(src, ROOT)
+    alias = tmp / "alias.kr"
+    alias.symlink_to(src)
+    hard = tmp / "hard.kr"
+    os.link(src, hard)
+    for label, outp in (
+        ("dot", dotted),
+        ("relative", relative),
+        ("symlink", str(alias)),
+        ("hard link", str(hard)),
+    ):
+        _assert_collision(run_krait("check", src, "--telemetry-out", outp), label)
+        if pathlib.Path(src).read_text(encoding="utf-8") != original:
+            raise AssertionError(f"{label} overwrote the input source")
+
+    out = tmp / "prog"
+    built = run_krait(
+        "build", src, "--unproved", "--debug", LINK_FLAG, *TARGET_ARGS, "-o", str(out),
+    )
+    assert_ok(built, "baseline spelling binary")
+    before = out.read_bytes()
+    dotted_out = str(tmp) + "/./prog"
+    relative_out = os.path.relpath(out, ROOT)
+    aout = tmp / "a.out"
+    built_aout = run_krait(
+        "build", src, "--unproved", "--debug", LINK_FLAG, *TARGET_ARGS, "-o", str(aout),
+    )
+    assert_ok(built_aout, "baseline a.out")
+    before_aout = aout.read_bytes()
+    for label, outp, binp, blob, original in (
+        ("dot -o", dotted_out, str(out), out, before),
+        ("relative -o", relative_out, str(out), out, before),
+        ("dot a.out", str(tmp) + "/./a.out", str(aout), aout, before_aout),
+        ("relative a.out", "./" + os.path.relpath(aout, ROOT), str(aout), aout, before_aout),
+    ):
+        clash = run_krait(
+            "build", src, "--unproved", "--debug", "--telemetry-out", outp,
+            LINK_FLAG, *TARGET_ARGS, "-o", binp,
+        )
+        _assert_collision(clash, label)
+        if blob.read_bytes() != original:
+            raise AssertionError(f"{label} overwrote the -o binary")
+
+
+def _clock_paths_during_check(src: str) -> set[str]:
+    before = set(pathlib.Path("/tmp").glob("krait-clock-*"))
+    proc = subprocess.Popen(
+        [KRAIT, "check", src, "--telemetry"],
+        cwd=ROOT,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    seen: set[str] = set()
+    while proc.poll() is None:
+        seen.update(str(path) for path in pathlib.Path("/tmp").glob("krait-clock-*") if path not in before)
+    stdout, stderr = proc.communicate()
+    if proc.returncode != 0:
+        raise AssertionError(f"telemetry check failed\n{stdout}\n{stderr}")
+    return seen
+
+
+def test_telemetry_clock_ignores_tmp_symlink(tmp: pathlib.Path) -> None:
+    src = _telemetry_src(tmp)
+    seen = _clock_paths_during_check(src)
+    victim = tmp / "victim.txt"
+    victim.write_text("keep-me\n", encoding="utf-8")
+    planted = pathlib.Path(min(seen) if seen else "/tmp/krait-clock-3174160")
+    if planted.exists() or planted.is_symlink():
+        planted.unlink()
+    planted.symlink_to(victim)
+    try:
+        checked = run_krait("check", src, "--telemetry")
+        assert_ok(checked, "telemetry with planted clock symlink")
+        if victim.read_text(encoding="utf-8") != "keep-me\n":
+            raise AssertionError("telemetry overwrote a symlink target in /tmp")
+    finally:
+        if planted.is_symlink() or planted.exists():
+            planted.unlink()
 
 
 def test_cli_opt_levels(tmp: pathlib.Path) -> None:

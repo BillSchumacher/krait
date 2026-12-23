@@ -8,20 +8,54 @@ use cx::Cc;
 use util::emit_str;
 use util::emit_usize;
 
-fn str_eq(a: str, b: str) -> i32 {
-    if str_len(a) != str_len(b) { return 0; }
+fn cpath(path: str) -> usize {
+    let p: usize = as_addr(path);
+    if p == 0 { return 0; }
+    p + 8
+}
+
+fn eprint_line(s: str) {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, s);
+    util::emit_nl(&mut b);
+    eprint_str(buf_str(&b));
+}
+
+fn emit_hex(out: &mut Buf, b: u8) {
+    let hi: u8 = b / 16;
+    let lo: u8 = b % 16;
+    if hi < 10 { buf_push(out, 48 + hi); }
+    else { buf_push(out, 87 + hi); }
+    if lo < 10 { buf_push(out, 48 + lo); }
+    else { buf_push(out, 87 + lo); }
+}
+
+fn random_hex() -> str {
+    let fd: i32 = sys_open(cpath("/dev/urandom"), 0, 0);
+    if fd < 0 { return ""; }
+    let mem: usize = sys_mmap(16);
+    if mem == 0 {
+        sys_close(fd as usize);
+        return "";
+    }
+    let n: i32 = sys_read(fd as usize, mem, 8);
+    sys_close(fd as usize);
+    if n < 8 { return ""; }
+    let mut out: Buf = buf_new();
     let mut i: usize = 0;
-    while i < str_len(a) {
-        if str_byte(a, i) != str_byte(b, i) { return 0; }
+    while i < 8 {
+        emit_hex(&mut out, mem_load_u8(mem + i));
         i = i + 1;
     }
-    1
+    buf_str(&out)
 }
 
 fn scratch() -> str {
+    let hex: str = random_hex();
+    if str_len(hex) == 0 { return ""; }
     let mut path: Buf = buf_new();
     emit_str(&mut path, "/tmp/krait-clock-");
-    emit_usize(&mut path, anchor());
+    emit_str(&mut path, hex);
     buf_str(&path)
 }
 
@@ -30,6 +64,33 @@ fn drop_clock(path: str) {
     smt_cache::push_arg(&mut args, "-f");
     smt_cache::push_arg(&mut args, path);
     let _st: i32 = exec("rm", &args);
+}
+
+fn read_fd(fd: i32) -> str {
+    let mut out: Buf = buf_new();
+    let mem: usize = sys_mmap(256);
+    if mem == 0 { return ""; }
+    let mut n: i32 = sys_read(fd as usize, mem, 256);
+    while n > 0 {
+        let mut i: usize = 0;
+        while i < (n as usize) {
+            buf_push(&mut out, mem_load_u8(mem + i));
+            i = i + 1;
+        }
+        n = sys_read(fd as usize, mem, 256);
+    }
+    buf_str(&out)
+}
+
+fn write_clock(fd: i32, cmd: str) -> i32 {
+    let mut full: Buf = buf_new();
+    emit_str(&mut full, cmd);
+    emit_str(&mut full, " >&");
+    emit_usize(&mut full, fd as usize);
+    let mut args: Buf = buf_new();
+    smt_cache::push_arg(&mut args, "-c");
+    smt_cache::push_arg(&mut args, buf_str(&full));
+    exec("/bin/sh", &args)
 }
 
 fn digits_only(text: str) -> i32 {
@@ -66,14 +127,50 @@ fn python_clock() -> str {
     buf_str(&cmd)
 }
 
-fn now_ns() -> usize {
-    let path: str = scratch();
-    let dated: str = smt_cache::run_capture("date +%s%N", path);
-    let mut ns: usize = 0;
-    if digits_only(dated) == 1 { ns = parse_ns(dated); }
-    else { ns = parse_ns(smt_cache::run_capture(python_clock(), path)); }
+fn sample_clock(path: str) -> str {
+    let fd: i32 = sys_open(cpath(path), 131265, 384);
+    if fd < 0 { return ""; }
+    let _dated: i32 = write_clock(fd, "date +%s%N");
+    sys_close(fd as usize);
+    let rfd: i32 = sys_open(cpath(path), 131072, 0);
+    if rfd < 0 {
+        drop_clock(path);
+        return "";
+    }
+    let text: str = read_fd(rfd);
+    sys_close(rfd as usize);
+    if digits_only(text) == 1 {
+        drop_clock(path);
+        return text;
+    }
+    let wfd: i32 = sys_open(cpath(path), 131585, 384);
+    if wfd < 0 {
+        drop_clock(path);
+        return "";
+    }
+    let _py: i32 = write_clock(wfd, python_clock());
+    sys_close(wfd as usize);
+    let pfd: i32 = sys_open(cpath(path), 131072, 0);
+    if pfd < 0 {
+        drop_clock(path);
+        return "";
+    }
+    let again: str = read_fd(pfd);
+    sys_close(pfd as usize);
     drop_clock(path);
-    ns
+    again
+}
+
+fn now_ns() -> usize {
+    let mut tries: i32 = 0;
+    while tries < 8 {
+        let path: str = scratch();
+        if str_len(path) == 0 { return 0; }
+        let text: str = sample_clock(path);
+        if str_len(text) > 0 { return parse_ns(text); }
+        tries = tries + 1;
+    }
+    0
 }
 
 fn note(c: &mut Cc, line: str) {
@@ -86,21 +183,30 @@ fn note(c: &mut Cc, line: str) {
     }
 }
 
-fn eprint_line(s: str) {
-    let mut b: Buf = buf_new();
-    emit_str(&mut b, s);
-    util::emit_nl(&mut b);
-    eprint_str(buf_str(&b));
+fn same_path(a: str, b: str) -> i32 {
+    if str_len(a) == 0 || str_len(b) == 0 { return 0; }
+    let mut args: Buf = buf_new();
+    smt_cache::push_arg(&mut args, "-c");
+    smt_cache::push_arg(&mut args, "import os,sys; a=sys.argv[1]; b=sys.argv[2]; ea=os.path.exists(a); eb=os.path.exists(b); same=(ea and eb and os.stat(a).st_dev==os.stat(b).st_dev and os.stat(a).st_ino==os.stat(b).st_ino) or ((not ea or not eb) and os.path.realpath(a)==os.path.realpath(b)); sys.exit(0 if same else 1)");
+    smt_cache::push_arg(&mut args, a);
+    smt_cache::push_arg(&mut args, b);
+    let st: i32 = exec("python3", &args);
+    if st == 0 { return 1; }
+    0
 }
 
-fn blocked(outp: str, src: str, bin: str) -> i32 {
+fn blocked(outp: str, src: str, bin: str, extra: str) -> i32 {
     if str_len(outp) == 0 { return 0; }
-    if str_eq(outp, src) == 1 {
+    if same_path(outp, src) == 1 {
         eprint_line("telemetry output path collides with the input source");
         return 2;
     }
-    if str_len(bin) > 0 && str_eq(outp, bin) == 1 {
+    if same_path(outp, bin) == 1 {
         eprint_line("telemetry output path collides with the -o output");
+        return 2;
+    }
+    if same_path(outp, extra) == 1 {
+        eprint_line("telemetry output path collides with the --emit-c output");
         return 2;
     }
     0
