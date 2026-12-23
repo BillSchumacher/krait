@@ -59,9 +59,22 @@ Inline `mod name { ... }` is unchanged and does not look at the filesystem.
 ### 3.3 Visibility
 
 - Items in the same module prefix (any member file, or the single `N.kr`) see each other without `pub`.
-- **`pub`** marks the **export surface** of the module: names other modules may `use` or name as `N::item`.
-- Non-`pub` items remain callable as `N::item` only from inside module `N` (same prefix). Outside the module, a non-`pub` path is `K0102` (unresolved), matching the learn-docs intent that `pub` gates parent visibility.
-- Until this lands, `pub` is accepted and ignored for C emit; the new rules are the target semantics for issue #161.
+- **`pub`** marks an item as part of the module's **export surface** when the module is in explicit mode (below).
+- Today `selfhost/*.kr` has **zero** `pub` items; every cross-module `use` / `mod::item` targets a plain `fn` / `struct` / `enum`. #161 must not break that.
+
+**Direct export set of module `M` (compatibility rule for #161):**
+
+1. **Legacy-open** — if `M` defines **no** `pub` items, every top-level `fn` / `struct` / `enum` **defined** in `M` is a direct export. Cross-module `M::item` and `use M::…` of those names succeed (today's selfhost behavior).
+2. **Explicit** — if `M` defines **at least one** `pub` item, only `pub` items are direct exports. An outside path or `use` of a non-`pub` item in `M` is `K0102`.
+
+Intra-module access (same prefix) never requires `pub`. Aliases created by `use` inside `M` are never direct exports (no re-export chasing).
+
+**Migration / bootstrap safety:**
+
+- #161 implements the rule above. It does **not** require annotating `selfhost/` (or existing multi-module tests) with `pub` before the `v0.1.12` pin.
+- Learn docs and new examples that want private items must place the module in **explicit** mode (include ≥1 `pub` item) so `K0102` on non-`pub` is testable (matrix N6).
+- After `v0.1.12` is pinned, `selfhost/` may add `pub` per module and thereby opt that module into explicit mode. A later change may require crate-wide explicit mode; that is out of scope for #161.
+- Until #161 lands, `pub` remains accepted and ignored for C emit.
 
 ### 3.4 Duplicates
 
@@ -79,14 +92,22 @@ Extend `scan_use` beyond `use PathIdent :: Ident ;`.
 UseItem     := 'use' UseTree ';'
 UseTree     := PathIdent '::' UseTail
 UseTail     := Ident UseRename?
+             | Ident '::' UseTail          # use a::b::c; / use a::{b::c};
              | '*'
              | '{' UseList '}'
 UseList     := UseListItem (',' UseListItem)* ','?
 UseListItem := Ident UseRename?
-             | Ident '::' UseTail          # nested: use foo::{bar::baz, qux};
+             | Ident '::' UseTail
 UseRename   := 'as' Ident
-PathIdent   := Ident                       # one segment; nested paths use UseListItem
+PathIdent   := Ident ('::' Ident)*         # multi-segment module path
 ```
+
+`PathIdent` may be one or more segments. Prefer the longest `PathIdent` such that a following `:: UseTail` remains; equivalently, a recursive `Ident '::' UseTail` in `UseTail` accepts the same strings. Both styles must parse identically for:
+
+- `use a::b::c;`
+- `use a::b::*;`
+- `use a::b::{c, d};`
+- `use a::{b::c};`
 
 Accepted forms:
 
@@ -97,6 +118,9 @@ use util::{emit_str as es, emit_nl};
 use util::*;
 use tab::{Ty, intern_join as join};
 use cx::{Cc, peek, bump};
+use outer::inner::item;           // multi-segment path
+use outer::inner::*;
+use outer::inner::{a, b as c};
 ```
 
 Rejected (parse `K0001`): empty group `use mod::{};`, trailing `::` without a tail, `use *;`, `use {a, b};` without a module path.
@@ -109,17 +133,18 @@ For each `Ident` (or `Ident as Alias`) in the group, bind exactly as today's `ad
 - `use m::{a as x};` binds local name `x` → `m::a`
 - Nested `use m::{n::f};` binds `f` → `m::n::f` (path must resolve to a known fn/struct/enum)
 
-Each listed name must exist as a **direct export** of that module (`pub` item defined in the module). Otherwise `K0102`.
+Each listed name must exist as a **direct export** of that module under §3.3 (legacy-open or explicit). Otherwise `K0102`.
 
 ### 4.3 Glob import semantics
 
-`use m::*;` binds every **direct export** of `m`:
+`use m::*;` (and `use a::b::*;`) binds every **direct export** of the named module under §3.3:
 
-- Direct export = `pub` fn, struct, or enum **defined** in `m`'s file(s), under prefix `m`.
+- Legacy-open `m` (no `pub` items): every top-level `fn` / `struct` / `enum` **defined** in `m`.
+- Explicit `m` (≥1 `pub` item): only those `pub` defs.
 - **Does not** import:
-  - private (non-`pub`) items
+  - non-`pub` items when `m` is explicit
   - names that exist only as `use` aliases inside `m` (no re-export chasing)
-  - child module names themselves unless a `pub` item is named that way
+  - child module names themselves unless a defined item is named that way
 
 This keeps globs finite and avoids re-export loops (`a` globs `b` which globs `a`).
 
@@ -203,12 +228,12 @@ No new global invalidation: unchanged modules stay cache hits.
 `selfhost/` is compiled by the **pinned** bootstrap binary (`scripts/ci-bootstrap.sh`, today `v0.1.10`).
 
 1. Land this spec (issue #160).
-2. Implement parser/resolution/tests in a compiler that still bootstraps from the old pin (issue #161). New syntax may appear in **tests and examples**, not yet in `selfhost/` sources.
-3. Cut release **`v0.1.12`** whose binary understands multi-file modules and grouped/glob `use`.
+2. Implement parser/resolution/tests in a compiler that still bootstraps from the old pin (issue #161). New syntax may appear in **tests and examples**, not yet in `selfhost/` sources. Visibility follows §3.3 **legacy-open** for modules with no `pub` (including all of today's `selfhost/`), so stage2/stage3 keep compiling without a mass `pub` annotation.
+3. Cut release **`v0.1.12`** whose binary understands multi-file modules and grouped/glob `use` (and the §3.3 export rule).
 4. Pin `KRAIT_BOOTSTRAP_TAG=v0.1.12` in `scripts/ci-bootstrap.sh`.
-5. Only then may `selfhost/` adopt the new syntax (split oversized files, shorten import blocks).
+5. Only then may `selfhost/` adopt the new syntax (split oversized files, shorten import blocks) and optionally opt modules into explicit mode with `pub`.
 
-Using the new syntax in `selfhost/` before step 4 breaks bootstrap: stage0 cannot parse the tree it must compile.
+Using the new syntax in `selfhost/` before step 4 breaks bootstrap: stage0 cannot parse the tree it must compile. Enforcing explicit-only exports on legacy-open `selfhost/` modules before they gain `pub` likewise breaks stage2/stage3.
 
 ---
 
@@ -274,9 +299,10 @@ Strict TDD: each case is a failing test before production code. Prefer `tests/se
 |---|---|
 | P1 | `use m::{a, b};` resolves both; `main` returns 0 |
 | P2 | `use m::{a as x};` — call `x()`, not `a` |
-| P3 | `use m::*;` brings all `pub` items; private name still `K0102` if used bare |
+| P3 | Explicit `m` (≥1 `pub`): `use m::*;` brings `pub` items; bare non-`pub` is `K0102` |
+| P3b | Legacy-open `m` (no `pub`): `use m::*;` and `m::item` bind all top-level defs |
 | P4 | Directory module `mod m;` with `m/a.kr` + `m/b.kr`, bare cross-calls, parent uses `m::a` |
-| P5 | Nested group `use m::{n::f};` |
+| P5 | Nested group `use m::{n::f};` and path forms `use m::n::f;`, `use m::n::*;`, `use m::n::{f, g}` |
 | P6 | Idempotent double `use m::a;` / glob overlap of the same target |
 
 ### Mutual reference
@@ -297,7 +323,7 @@ Strict TDD: each case is a failing test before production code. Prefer `tests/se
 | N3 | `use a::*; use b::*;` both export `f` | `K0103` |
 | N4 | `use m::{a as x}; use m::{b as x};` | `K0103` |
 | N5 | Duplicate `fn f` in two member files | `K0101` |
-| N6 | `use m::*;` then bare use of non-`pub` item | `K0102` |
+| N6 | Explicit `m` (`pub fn a` + non-`pub fn b`): `use m::*;` then bare `b` | `K0102` |
 | N7 | Empty group `use m::{};` | `K0001` |
 | N8 | Glob does not pull re-exports: `m` only `use n::f;`, `use m::*;` does not bind `f` | `K0102` on bare `f` |
 
@@ -330,5 +356,6 @@ Do not edit these in the spec-only PR for #160.
 
 - Prefer directory modules when a file would exceed ~400–800 lines or mix unrelated helpers.
 - Prefer `use m::{a, b};` over long single-item lists; use `use m::*;` only for small, stable export sets.
-- Never rely on re-exports for globs; define `pub` items in the module you glob.
+- Never rely on re-exports for globs; put the defs in the module you glob (and use `pub` once the module is explicit).
+- Modules with no `pub` stay legacy-open (all top-level defs export) so `selfhost/` keeps compiling under #161.
 - After `v0.1.12` is pinned, split `selfhost/` with directory modules and grouped imports; not before.
