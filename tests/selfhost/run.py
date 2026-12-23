@@ -41,6 +41,7 @@ CASE_MODULES = [
     "cases_pages",
     "cases_bench",
     "cases_imports",
+    "cases_runtime",
 ]
 
 
