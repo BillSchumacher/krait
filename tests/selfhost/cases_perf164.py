@@ -366,19 +366,51 @@ def test_rss_fast_timed_command_wall_ms(tmp: pathlib.Path) -> None:
 def _compile_patched_launcher(
     rss: object, patched_src: pathlib.Path, build_dir: pathlib.Path
 ) -> pathlib.Path:
-    """Compile a patched rss_measure.c with the same helper as production tests."""
-    old_source = rss.SOURCE  # type: ignore[attr-defined]
-    try:
-        rss.SOURCE = patched_src  # type: ignore[attr-defined]
-        return rss.compile_launcher(build_dir)  # type: ignore[attr-defined]
-    finally:
-        rss.SOURCE = old_source  # type: ignore[attr-defined]
+    """Compile a patched rss_measure.c without touching module-global rss.SOURCE.
+
+    Suite threads share the rss_measure module (run.py ThreadPoolExecutor), so
+    mutating SOURCE would race with concurrent compile_launcher callers.
+    Flags match scripts/rss_measure.py compile_launcher (no -D).
+    """
+    build_dir.mkdir(parents=True, exist_ok=True)
+    binary = build_dir / "rss_measure"
+    built = subprocess.run(
+        [
+            rss.cc_bin(),  # type: ignore[attr-defined]
+            "-std=c11",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            str(patched_src),
+            "-o",
+            str(binary),
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    if built.returncode != 0 or not binary.is_file():
+        detail = (built.stderr or built.stdout or "").strip()
+        raise AssertionError(
+            f"patched RSS launcher compile failed (exit {built.returncode}): {detail}"
+        )
+    binary.chmod(0o755)
+    return binary
+
+
+def _is_setpgid_race_error(exc: BaseException) -> bool:
+    """True only for the Darwin concurrent setpgid race surface (issue #212)."""
+    return "failed at setpgid" in str(exc)
 
 
 def _measure_true_timed_untimed_retry_setpgid(
     launcher: pathlib.Path, tmp: pathlib.Path, *, rounds: int = 5, attempts: int = 5
 ) -> tuple[list[float], list[float]]:
-    """Retry Darwin setpgid EPERM races that can hit a freshly compiled launcher."""
+    """Retry Darwin setpgid EPERM races that can hit a freshly compiled launcher.
+
+    Temporary until issue #212 hardens scripts/rss_measure.c; remove with that fix.
+    """
     last_err: Exception | None = None
     for attempt in range(attempts):
         try:
@@ -387,16 +419,63 @@ def _measure_true_timed_untimed_retry_setpgid(
             )
         except AssertionError as exc:
             last_err = exc
-            if "setpgid" not in str(exc):
+            if not _is_setpgid_race_error(exc):
                 raise
+            print(
+                f"warning: retrying injected launcher after setpgid race "
+                f"(attempt {attempt + 1}/{attempts}): {exc}",
+                file=sys.stderr,
+            )
     raise AssertionError(
         f"injected launcher kept failing setpgid after {attempts} attempts: {last_err}"
     )
 
 
+def test_rss_compile_patched_launcher_leaves_source_untouched(tmp: pathlib.Path) -> None:
+    """Patched compile must not mutate rss.SOURCE (suite runs threaded)."""
+    rss = _load_rss()
+    before = rss.SOURCE
+    if before != RSS_C:
+        raise AssertionError(f"expected SOURCE={RSS_C}, got {before}")
+    build = tmp / "rss-patched-src-guard"
+    patched_src = build / "rss_measure.c"
+    build.mkdir(parents=True, exist_ok=True)
+    # Minimal valid C so compile succeeds; path must differ from rss.SOURCE.
+    patched_src.write_text(
+        RSS_C.read_text(encoding="utf-8").replace(
+            "    *timed_out = 0;\n    for (;;) {",
+            "    *timed_out = 0;\n"
+            "    /* SOURCE-guard marker */\n"
+            "    for (;;) {",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    binary = _compile_patched_launcher(rss, patched_src, build)
+    if rss.SOURCE is not before or rss.SOURCE != RSS_C:
+        raise AssertionError(
+            f"rss.SOURCE mutated during patched compile: before={before} after={rss.SOURCE}"
+        )
+    if not binary.is_file():
+        raise AssertionError("patched compile wrote no binary")
+    # Non-setpgid AssertionError must not be retried as a Darwin race.
+    try:
+        raise AssertionError("launcher exited 126: unrelated setpgid mention only")
+    except AssertionError as exc:
+        if _is_setpgid_race_error(exc):
+            raise AssertionError("bare 'setpgid' must not match race retry") from exc
+    race = AssertionError(
+        "launcher exited 126: rss_measure: child setup or exec failed at setpgid: "
+        "Operation not permitted"
+    )
+    if not _is_setpgid_race_error(race):
+        raise AssertionError("expected 'failed at setpgid' to match race retry")
+
+
 def test_rss_timed_overhead_catches_injected_wait_sleep(tmp: pathlib.Path) -> None:
     """Red-path: 50 ms timed-only wait delay must trip the overhead gate."""
     rss = _load_rss()
+    source_before = rss.SOURCE
     src = RSS_C.read_text(encoding="utf-8")
     needle = "    *timed_out = 0;\n    for (;;) {"
     if needle not in src:
@@ -417,13 +496,17 @@ def test_rss_timed_overhead_catches_injected_wait_sleep(tmp: pathlib.Path) -> No
         "    for (;;) {",
         1,
     )
-    if "getpgrp()" not in patched or "EPERM" not in patched:
+    if "getpgrp() == getpid()" not in patched or "EPERM" not in patched:
         raise AssertionError("injected launcher must keep Darwin setpgid race guard")
     build = tmp / "rss-injected"
     build.mkdir(parents=True, exist_ok=True)
     injected_src = build / "rss_measure.c"
     injected_src.write_text(patched, encoding="utf-8")
     binary = _compile_patched_launcher(rss, injected_src, build)
+    if rss.SOURCE is not source_before:
+        raise AssertionError(
+            f"rss.SOURCE mutated during injected compile: {rss.SOURCE!r}"
+        )
     untimed, timed = _measure_true_timed_untimed_retry_setpgid(
         binary, tmp / "inj", rounds=3
     )
