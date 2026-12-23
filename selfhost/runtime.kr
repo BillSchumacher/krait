@@ -1,6 +1,12 @@
 // Subset runtime. Strings, buffers, files, args, and exec are Krait.
 // Syscalls and raw memory live in selfhost/rt_amd64.s and selfhost/rt_arm64.s.
 // Exported names are prefixed with krait_ when this file is compiled.
+//
+// ABI: process-global bump heap. `anchor()` points at 64 bytes:
+//   +0 cursor, +8 chunk end, +16 argc, +24 argv, +32 lock level.
+// ABI: `str` is a pointer to `{ usize len; u8 bytes[len]; u8 0 }`.
+// ABI: `Buf` is a pointer to a 24-byte object `{ usize data; usize len; usize cap }`.
+// ABI: `alloc` never frees. Failed mmap returns 0.
 
 fn copy_bytes(dst: usize, src: usize, n: usize) {
     let mut i: usize = 0;
@@ -11,6 +17,7 @@ fn copy_bytes(dst: usize, src: usize, n: usize) {
 }
 
 fn alloc(n: usize) -> usize {
+    // ABI: round `n` up to 8 bytes, then bump the current 64 KiB mmap chunk.
     let mut need: usize = n;
     if need == 0 { need = 8; }
     let r: usize = need % 8;
@@ -190,6 +197,7 @@ fn file_ok(path: str) -> i32 {
 }
 
 fn grow_buf(obj: usize) -> i32 {
+    // ABI: capacity starts at 8 and doubles. The previous payload is abandoned.
     let cap: usize = mem_load_usize(obj + 16);
     let mut ncap: usize = 8;
     if cap != 0 { ncap = cap * 2; }

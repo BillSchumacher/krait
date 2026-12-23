@@ -1,6 +1,11 @@
 """Thin Python wrapper over a proved Krait cdylib C ABI.
 
 Krait is source-available under MITNC-1.0 (not OSI-approved open source).
+
+ABI: `krait_dot_bf16(a: uint16*, b: uint16*) -> float32` reads eight bf16 lanes.
+ABI: `krait_dot_bf16_boundary(a, b, len, out) -> int32` returns 0, or 1/2 on error.
+ABI: `krait_dot_bf16_checked(n: int32) -> int32` requires `n == 8`.
+ABI: bf16 bits are the high 16 bits of IEEE float32 (truncation, not rounding).
 """
 
 from __future__ import annotations

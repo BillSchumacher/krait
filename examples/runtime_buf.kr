@@ -1,0 +1,13 @@
+// Canonical runtime example: grow a Buf, read bytes back, and pack a str.
+// Buf is linear. `&mut b` is the exclusive borrow used by buf_push.
+
+fn main() -> i32 {
+    let mut b: Buf = buf_new();
+    let mut i: i32 = 0;
+    while i < 4 {
+        buf_push(&mut b, 65);
+        i = i + 1;
+    }
+    let s: str = buf_str(&b);
+    if buf_len(&b) == 4 && str_len(s) == 4 && buf_byte(&b, 3) == 65 { 0 } else { 1 }
+}

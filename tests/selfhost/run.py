@@ -37,6 +37,7 @@ CASE_MODULES = [
     "cases_async",
     "cases_learn",
     "cases_pages",
+    "cases_bench",
 ]
 
 
