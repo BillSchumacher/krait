@@ -586,3 +586,102 @@ def test_runtime_sys_spawn_shared_pic_links(tmp: pathlib.Path) -> None:
         )
     if not out.is_file():
         raise AssertionError(f"missing shared object {out}")
+
+
+def write_exec(path: pathlib.Path, body: str) -> None:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def spawn_exit_src(path: str, extra_args: list[str] | None = None) -> str:
+    """Krait program that execs `path` and returns the spawn status."""
+    lines = [
+        push_cstr_helpers(),
+        "fn main() -> i32 {",
+        "    let mut args: Buf = buf_new();",
+    ]
+    for arg in extra_args or []:
+        if '"' in arg or "\\" in arg:
+            raise AssertionError(f"arg is not a safe Krait string: {arg}")
+        lines.append(f'    push_cstr(&mut args, "{arg}");')
+    if '"' in path or "\\" in path:
+        raise AssertionError(f"path is not a safe Krait string: {path}")
+    lines.append(f'    exec("{path}", &args)')
+    lines.append("}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def run_spawn_expect(
+    tmp: pathlib.Path,
+    name: str,
+    path: str,
+    expect: int,
+    extra_args: list[str] | None = None,
+    cwd: pathlib.Path | None = None,
+    env: dict[str, str] | None = None,
+) -> None:
+    src = spawn_exit_src(path, extra_args)
+    bin_path, _ = build_runtime_bin(tmp, name, src)
+    ran = subprocess.run(
+        [str(bin_path)],
+        cwd=cwd if cwd is not None else tmp,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        check=False,
+    )
+    if ran.returncode != expect:
+        raise AssertionError(
+            f"{name}: exec({path!r}) expected {expect}, got {ran.returncode}\n"
+            f"stderr={ran.stderr}"
+        )
+
+
+def test_runtime_sys_spawn_noshebang_enoexec(tmp: pathlib.Path) -> None:
+    """posix_spawnp ENOEXEC must fall back to /bin/sh like execvp (main ABI)."""
+    noshebang = tmp / "noshebang.sh"
+    write_exec(noshebang, "exit 31\n")
+    text_args = tmp / "text_args.sh"
+    write_exec(text_args, "exit $1\n")
+    empty = tmp / "empty_exec"
+    empty.write_bytes(b"")
+    empty.chmod(0o755)
+    shebang = tmp / "shebang.sh"
+    write_exec(shebang, "#!/bin/sh\nexit 33\n")
+
+    run_spawn_expect(tmp, "enoexec_abs", krait_path(noshebang), 31)
+    run_spawn_expect(
+        tmp, "enoexec_dot", "./noshebang.sh", 31, cwd=tmp
+    )
+    run_spawn_expect(
+        tmp, "enoexec_args", krait_path(text_args), 44, extra_args=["44"]
+    )
+    run_spawn_expect(tmp, "enoexec_empty", krait_path(empty), 0)
+    run_spawn_expect(tmp, "enoexec_shebang", krait_path(shebang), 33)
+
+    # Directory and non-executable paths stay 127.
+    run_spawn_expect(tmp, "enoexec_dir", krait_path(tmp), 127)
+    noexec = tmp / "not_exec.sh"
+    noexec.write_text("exit 9\n", encoding="utf-8")
+    noexec.chmod(0o644)
+    run_spawn_expect(tmp, "enoexec_eacces", krait_path(noexec), 127)
+
+
+def test_runtime_sys_spawn_noshebang_path_lookup(tmp: pathlib.Path) -> None:
+    """Bare PATH name without #! must resolve and pass the script path to /bin/sh."""
+    bindir = tmp / "pathbin"
+    bindir.mkdir()
+    script = bindir / "krait_noshebang_path"
+    write_exec(script, "exit $1\n")
+    env = os.environ.copy()
+    env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
+    run_spawn_expect(
+        tmp,
+        "enoexec_path",
+        "krait_noshebang_path",
+        44,
+        extra_args=["44"],
+        env=env,
+    )
