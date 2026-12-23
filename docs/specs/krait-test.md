@@ -60,25 +60,33 @@ For each `.kr` file under consideration, choose exactly one mode:
 | Priority | Condition | Mode | Action |
 |---|---|---|---|
 | 1 | Any `// expect-*` directive (§7) | `fixture` | Run as a declarative fixture; do not execute `#[test]` or `main` |
-| 2 | One or more `#[test]` functions | `unit` | Compile a generated harness that calls each matching `#[test]`; do not call `main` |
+| 2 | One or more `#[test]` functions | `unit` | Compile once; run each selected `#[test]` as its own case via argv dispatch (§3.3); do not call `main` |
 | 3 | Else, and `main` exists | `main` | Legacy: compile and run `main` (back-compat) |
 | 4 | Else | skip | Not a test file (library/`mod` source). Silent skip unless `--json` lists it under `skipped` when `--list` is set |
 
 A file that mixes `// expect-*` with `#[test]` is an error: diagnostic `K0601` (`kind: "test"`, message names the conflict).
 
-### 3.3 Generated unit harness
+### 3.3 Generated unit harness (per-test execution)
 
-For mode `unit`, the runner synthesizes a private entry (not user-visible source) equivalent to:
+Each selected `#[test]` is its own case in the §8 report (`id`, `status`, `exit_code`, `duration_ms`). The runner must attribute failures and timings to that function; it must not stop the suite early in a way that skips remaining selected tests in the same file.
+
+**v1 contract:** compile the file **once** into one binary whose private entry dispatches on `argv`:
 
 ```kr
 fn __krait_test_main() -> i32 {
-    // call each selected #[test] in discovery order;
-    // on first non-zero status, return that status
-    0
+    // argv[1] is the selected #[test] function name (exact match).
+    // Call only that function; return its i32 status.
+    // If argv[1] is missing or names no #[test] in this file, return 2.
 }
 ```
 
-Link and execute that entry. Discovery order is source order (first `#[test]` in the file first). Filter (§5) may select a subset; if the subset is empty, the file contributes no cases.
+For each selected test id `<path>::<fn>` (discovery order = source order; filter §5 may drop some):
+
+1. Invoke the binary once with `argv = [bin, "<fn>"]` under that case's timer.
+2. Record one `tests[]` row: `kind: "unit"`, `exit_code` from the process, `status: "passed"` iff `exit_code == 0`, else `"failed"`.
+3. Continue to the next selected `#[test]` even when the previous case failed.
+
+If the filtered subset is empty, the file contributes no cases. Shared helpers in the file are linked into the same binary; only the dispatched `#[test]` runs per invocation. Implementations may later add a single-process multi-test mode that emits structured per-test records on stdout, but that is not required for v1 as long as §8 attribution holds.
 
 ## 4. CLI
 
@@ -162,18 +170,19 @@ Small `.kr` files carry expectations in `//` line comments. Directives are case-
 
 ```text
 directive     := '//' ws* expect-token rest? ws*
-expect-token  := 'expect-error' | 'expect-prove-fail' | 'expect-exit' | 'expect-check'
+expect-token  := 'expect-error' | 'expect-prove-fail' | 'expect-exit'
+              | 'expect-check' | 'unproved'
 rest          := ws+ payload
 payload       := code (ws* ':' ws* needle)?     ; for expect-error / expect-prove-fail
               | integer                         ; for expect-exit
-              | ε                               ; for expect-check / bare expect-prove-fail
+              | ε                               ; for expect-check / bare expect-prove-fail / unproved
 code          := 'K' digit digit digit digit    ; e.g. K0201, K0301, K0320
 needle        := non-empty text without newline ; substring matched against human or JSON diagnostics
 integer       := '0' | [1-9] digit*
 ws            := space | tab
 ```
 
-Unrecognized `// expect-...` tokens are hard errors (`K0602`) so typos fail loudly.
+Unrecognized `// expect-...` tokens are hard errors (`K0602`) so typos fail loudly. Bare `// unproved` is a recognized modifier (§7.2), not an `expect-...` token, and does not alone select fixture mode—at least one `expect-*` directive is still required (§3.2).
 
 ### 7.2 Semantics
 
@@ -183,7 +192,7 @@ Unrecognized `// expect-...` tokens are hard errors (`K0602`) so typos fail loud
 | `// expect-error K0xxx` | `krait check [--unproved]` with `--json` internally | Exit `1` and at least one diagnostic `code == K0xxx`; if `needle` present, it appears in `message` or `obligation` |
 | `// expect-prove-fail` | `krait check` proved (no `--unproved`) | Exit `1` with a proof-related code (`K0301`/`K0302`/`K0303`/`K0304`/`K0310`/`K0320`/…) |
 | `// expect-prove-fail K0xxx` | Same, restricted code | That code is present |
-| `// expect-exit N` | Compile, link, run `main` (or the sole `#[test]` if no `main`) | Process exit status equals `N` |
+| `// expect-exit N` | Compile, link, run `main` only (fixture mode; never a `#[test]`) | Process exit status equals `N`; missing `main` is `K0601` |
 | `// unproved` | Modifier: pass `--unproved` to check/build for this file | Combined with the expect-* above |
 
 Multiple `expect-error` lines in one file are **all** required (AND). Mixing `expect-exit` with `expect-error` / `expect-prove-fail` is `K0601`.
