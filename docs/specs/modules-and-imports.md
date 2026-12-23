@@ -145,10 +145,33 @@ Each listed name must exist as a **direct export** of that module under §3.3 (l
   - non-`pub` items when `m` is explicit
   - names that exist only as `use` aliases inside `m` (no re-export chasing)
   - child module names themselves unless a defined item is named that way
+  - **reserved names** that would shadow language builtins, primitive types, or proof/spec names (§4.3.1)
 
 This keeps globs finite and avoids re-export loops (`a` globs `b` which globs `a`).
 
-Binding order: sort export names lexicographically, then `add_alias` each. Order matters only for diagnostics when a conflict is reported.
+Binding order: sort export names lexicographically, then `add_alias` each eligible name. Order matters only for diagnostics when a conflict is reported.
+
+#### 4.3.1 Glob must not shadow builtins / primitives / proof names
+
+A glob **must not** install an alias for any name in the **reserved import set** below. Formal verification stays sound when `selfhost/` splits into multi-file modules after `v0.1.12`: a `use util::*;` (or similar) must never quietly replace `requires` / `ensures` / `forall` / `result` / a builtin / a primitive type in the importing file.
+
+**Reserved import set (normative for glob expansion):**
+
+1. **Language keywords** (lexer keywords), including at least: `fn`, `let`, `if`, `else`, `return`, `requires`, `ensures`, `true`, `false`, `mut`, `while`, `struct`, `mod`, `use`, `as`, `enum`, `match`, `pub`, `const`, `for`, `in`, `extern`, `invariant`, `async`.
+2. **Proof / spec names** used in contracts and VCs, including at least: `requires`, `ensures`, `invariant`, `forall`, `old`, `result`.
+3. **Primitive / built-in type names**, including at least: `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `isize`, `bool`, `str`, `f16`, `bf16`, `f32`, `f64`, `fp8_e4m3`, `fp8_e5m2`, `Buf`, `Tensor`, `DeviceTensor`, `Simd`.
+4. **Language builtins** recognized by `is_builtin` / the runtime surface (e.g. `str_len`, `print_str`, `buf_new`, `exec`, `block_on`, `pin`, and the other names in `selfhost/tab.kr` `builtin_ret` / `builtin_low`). The implementation uses the live builtin table, not a frozen copy of this paragraph.
+
+**Required behavior when a glob export name is reserved:**
+
+- The alias **must not** be installed (`add_alias` is skipped for that name).
+- The implementation **must** either:
+  - **ignore** the name silently (skip only; other exports still bind), or
+  - **diagnose** cleanly with `K0104` (`glob import skips reserved name \`N\``) and still skip the bind.
+- It **must not** treat the collision as a successful bind, and **must not** let the imported item shadow the language meaning of that name in the importing file.
+- Explicit single-item or grouped imports of a reserved name (`use m::requires;`, `use m::{result};`) are outside this glob rule; implementations MAY reject those with `K0104` as well for consistency, but that is not required for #161.
+
+Soundness intent: after `v0.1.12`, splitting `selfhost/` must not make `use foo::*;` turn a proved `requires` / `ensures` clause, a `forall` binder, `old`/`result` in postconditions, a primitive type, or a runtime builtin into an ordinary alias to a user function.
 
 ### 4.4 Ambiguity (hard error)
 
@@ -326,6 +349,7 @@ Strict TDD: each case is a failing test before production code. Prefer `tests/se
 | N6 | Explicit `m` (`pub fn a` + non-`pub fn b`): `use m::*;` then bare `b` | `K0102` |
 | N7 | Empty group `use m::{};` | `K0001` |
 | N8 | Glob does not pull re-exports: `m` only `use n::f;`, `use m::*;` does not bind `f` | `K0102` on bare `f` |
+| N9 | Module exports `fn requires()` (or `ensures` / `forall` / `result` / `str_len` / `i32`); importer `use m::*;` then uses a real `requires { ... }` (or builtin / primitive) | reserved name not bound; contract/builtin/type still resolves; optional `K0104` |
 
 ### LSP / cache (smoke)
 
@@ -344,7 +368,7 @@ Strict TDD: each case is a failing test before production code. Prefer `tests/se
 | Use parse | `selfhost/cc.kr` `scan_use` (+ brace / star / `as`) |
 | Aliases / ambiguity | `selfhost/tab.kr` `add_alias` (reject conflicting `to`) |
 | Export set | record `pub` on fn/struct/enum during collect; glob reads that set |
-| Diagnostics | `K0003`, `K0103` in `diag` / JSON |
+| Diagnostics | `K0003`, `K0103`, optional `K0104` (reserved glob name) in `diag` / JSON |
 | LSP | `selfhost/lsp.kr` symbol paths for member files |
 | Docs / train | `docs/learn/09-modules-generics-async.md`, `examples/learn/`, `train.jsonl` |
 
@@ -357,5 +381,6 @@ Do not edit these in the spec-only PR for #160.
 - Prefer directory modules when a file would exceed ~400–800 lines or mix unrelated helpers.
 - Prefer `use m::{a, b};` over long single-item lists; use `use m::*;` only for small, stable export sets.
 - Never rely on re-exports for globs; put the defs in the module you glob (and use `pub` once the module is explicit).
+- Do not expect a glob to import names that collide with keywords, proof/spec names (`requires`, `ensures`, `invariant`, `forall`, `old`, `result`, …), primitives, or builtins — those binds are skipped (§4.3.1).
 - Modules with no `pub` stay legacy-open (all top-level defs export) so `selfhost/` keeps compiling under #161.
 - After `v0.1.12` is pinned, split `selfhost/` with directory modules and grouped imports; not before.
