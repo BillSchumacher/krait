@@ -163,6 +163,56 @@ def test_bench_baseline_compare_thresholds(tmp: pathlib.Path) -> None:
         raise AssertionError(text)
 
 
+def test_baseline_ci_release_wiring(tmp: pathlib.Path) -> None:
+    """Opt-in capture/compare wiring stays out of fast PR CI by default."""
+    _ = tmp
+    bootstrap = (ROOT / "scripts" / "ci-bootstrap.sh").read_text(encoding="utf-8")
+    for needle in (
+        "KRAIT_RECORD_BASELINE",
+        "KRAIT_BASELINE_OUT",
+        "KRAIT_COMPARE_BASELINE",
+        "bench-baseline.py",
+        "--compare",
+    ):
+        if needle not in bootstrap:
+            raise AssertionError(f"ci-bootstrap.sh missing {needle!r}")
+    if "${KRAIT_RECORD_BASELINE" not in bootstrap:
+        raise AssertionError("baseline capture must read KRAIT_RECORD_BASELINE")
+    if 'KRAIT_RECORD_BASELINE:-}" != "1"' not in bootstrap:
+        raise AssertionError("KRAIT_RECORD_BASELINE must be an explicit == 1 gate")
+    # Darwin and Linux must reuse the same STAGE3 variable for capture.
+    if 'STAGE3="' not in bootstrap and "STAGE3='" not in bootstrap:
+        raise AssertionError("ci-bootstrap.sh must assign STAGE3 for both platforms")
+
+    release = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    for needle in (
+        "workflow_dispatch:",
+        "capture_baseline",
+        "compare_tag",
+        "KRAIT_RECORD_BASELINE",
+        "upload-artifact@v4",
+        "baseline-",
+    ):
+        if needle not in release:
+            raise AssertionError(f"release.yml missing {needle!r}")
+    if "prerelease" not in release:
+        raise AssertionError("release.yml must keep SemVer -rc.N prerelease logic")
+
+    remaining = (ROOT / "docs" / "REMAINING.md").read_text(encoding="utf-8")
+    for needle in (
+        "baseline",
+        "compare_tag",
+        "workflow_dispatch",
+        "docs/perf/baselines.jsonl",
+        "source-available",
+        "MITNC-1.0",
+    ):
+        if needle not in remaining:
+            raise AssertionError(f"REMAINING.md missing baseline checklist {needle!r}")
+    if "open source" in remaining.lower() and "not osi-approved open source" not in remaining.lower():
+        raise AssertionError("REMAINING.md must not call the license open source")
+
+
 def test_bench_baseline_compare_cli_v0111(tmp: pathlib.Path) -> None:
     """Smoke --compare against real docs/perf/baselines.jsonl without mutating it."""
     cand = tmp / "candidate.jsonl"

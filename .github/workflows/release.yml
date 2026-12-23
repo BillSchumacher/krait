@@ -11,6 +11,16 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      capture_baseline:
+        description: "Record a perf/RSS/disk baseline JSONL row after stage3"
+        type: boolean
+        default: true
+      compare_tag:
+        description: "Optional previous release_tag for report-only --compare"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -50,12 +60,26 @@ jobs:
           KRAIT_TARGET: ${{ matrix.target }}
           KRAIT_REQUIRE_STATIC: ${{ matrix.require_static }}
           KRAIT_DIST: ${{ github.workspace }}/dist
+          # Prefer workflow_dispatch for baseline capture so pre-tag checks stay
+          # clean without slowing or risking tag-push publishes. Tag pushes skip
+          # capture unless KRAIT_RECORD_BASELINE is set externally.
+          KRAIT_RECORD_BASELINE: ${{ github.event_name == 'workflow_dispatch' && inputs.capture_baseline && '1' || '' }}
+          KRAIT_COMPARE_BASELINE: ${{ github.event_name == 'workflow_dispatch' && inputs.compare_tag || '' }}
+          KRAIT_BASELINE_OUT: ${{ github.workspace }}/baseline-${{ matrix.target }}.jsonl
+          KRAIT_BASELINE_TAG: ${{ github.ref_name }}
         run: ./scripts/ci-bootstrap.sh
       - name: Upload target archives
         uses: actions/upload-artifact@v4
         with:
           name: krait-${{ matrix.target }}
           path: dist/*.tar.gz
+          if-no-files-found: error
+      - name: Upload baseline JSONL
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.capture_baseline }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: baseline-${{ matrix.target }}
+          path: baseline-${{ matrix.target }}.jsonl
           if-no-files-found: error
 
   publish:
@@ -72,6 +96,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: krait-*
           merge-multiple: true
       - name: Write SHA256SUMS
         run: |

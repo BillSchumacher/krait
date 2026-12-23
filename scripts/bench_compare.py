@@ -341,7 +341,7 @@ def rows_for_tag(rows: list[dict], tag: str) -> tuple[str, list[dict]]:
 def run_compare(args: argparse.Namespace) -> int:
     baselines_path = pathlib.Path(args.baselines)
     baseline_rows = load_jsonl(baselines_path)
-    prev_tag, prev_rows = rows_for_tag(baseline_rows, args.compare)
+    _prev_tag, prev_rows = rows_for_tag(baseline_rows, args.compare)
     if not prev_rows:
         raise SystemExit(f"no baseline rows for --compare tag {args.compare!r}")
 
