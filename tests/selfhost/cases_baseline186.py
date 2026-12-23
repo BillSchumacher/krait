@@ -178,6 +178,7 @@ def test_baseline_ci_release_wiring(tmp: pathlib.Path) -> None:
         "--compare",
         "KRAIT_BASELINE_QUICK",
         "baseline_env_true",
+        "--target",
     ):
         if needle not in bootstrap:
             raise AssertionError(f"ci-bootstrap.sh missing {needle!r}")
@@ -204,6 +205,7 @@ def test_baseline_ci_release_wiring(tmp: pathlib.Path) -> None:
         "upload-artifact@v4",
         "baseline-",
         "compare_tag requires capture_baseline=true",
+        'scripts/bench_compare.py --check-tag "${COMPARE_TAG}"',
     ):
         if needle not in release:
             raise AssertionError(f"release.yml missing {needle!r}")
@@ -422,6 +424,149 @@ def test_bench_compare_rejects_nonfinite_and_dupes(tmp: pathlib.Path) -> None:
     report = bench.compare_rows([prev], [quick], bench.CompareThresholds())
     if report["summary"]["status"] != "NO_MATCH":
         raise AssertionError(f"quick mismatch must not compare: {report}")
+
+    # Reject boolean / string / negative metric values.
+    for bad_val in (True, "1.0", -1):
+        bad_row = _sample_row(tag="cand")
+        bad_row["compile"]["selfhost"]["wall_ms"] = bad_val
+        raised = False
+        try:
+            bench.compare_rows([prev], [bad_row], bench.CompareThresholds())
+        except SystemExit:
+            raised = True
+        if not raised:
+            raise AssertionError(f"metric value {bad_val!r} must fail closed")
+
+
+def _run_compare_cli(
+    tmp: pathlib.Path,
+    *,
+    prev_rows: list[dict],
+    cand_rows: list[dict],
+    extra: list[str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    tmp.mkdir(parents=True, exist_ok=True)
+    base = tmp / "prev.jsonl"
+    cand = tmp / "cand.jsonl"
+    with base.open("w", encoding="utf-8") as fh:
+        for row in prev_rows:
+            fh.write(json.dumps(row) + "\n")
+    with cand.open("w", encoding="utf-8") as fh:
+        for row in cand_rows:
+            fh.write(json.dumps(row) + "\n")
+    cmd = [
+        sys.executable,
+        str(BENCH_BASELINE),
+        "--compare",
+        "v0.1.11",
+        "--baselines",
+        str(base),
+        "--candidate",
+        str(cand),
+        "--fail-on-regression",
+    ]
+    if extra:
+        cmd.extend(extra)
+    return subprocess.run(
+        cmd,
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+
+
+def test_bench_compare_unmatched_prev_and_target(tmp: pathlib.Path) -> None:
+    """Prev-only keys must be INCOMPLETE; --target scopes multi-platform ledgers."""
+    bench = _load_bench_baseline()
+    thresholds = bench.CompareThresholds()
+    cold = _sample_row(tag="v0.1.11", cache_state="cold")
+    warm = _sample_row(tag="v0.1.11", cache_state="warm")
+    prev = [cold, warm]
+
+    # 1) Candidate missing warm → INCOMPLETE + fail-on-regression.
+    cold_cand = json.loads(json.dumps(cold))
+    cold_cand["release_tag"] = "cand"
+    report = bench.compare_rows(prev, [cold_cand], thresholds)
+    if report["summary"]["status"] != "INCOMPLETE":
+        raise AssertionError(f"missing warm must be INCOMPLETE: {report}")
+    if not any(
+        item.get("kind") == "incomplete"
+        and "no candidate row matched" in str(item.get("reason", ""))
+        for item in report["skipped"]
+    ):
+        raise AssertionError(f"missing warm must SKIPPED prev key: {report}")
+    ran = _run_compare_cli(tmp, prev_rows=prev, cand_rows=[cold_cand])
+    if ran.returncode == 0:
+        raise AssertionError(
+            f"missing warm must exit 1 under --fail-on-regression:\n{ran.stdout}"
+        )
+
+    # 2) Warm link flipped to --dynamic → INCOMPLETE.
+    warm_dyn = json.loads(json.dumps(warm))
+    warm_dyn["release_tag"] = "cand"
+    warm_dyn["link"] = "--dynamic"
+    cold_ok = json.loads(json.dumps(cold))
+    cold_ok["release_tag"] = "cand"
+    report = bench.compare_rows(prev, [cold_ok, warm_dyn], thresholds)
+    if report["summary"]["status"] != "INCOMPLETE":
+        raise AssertionError(f"warm link mismatch must be INCOMPLETE: {report}")
+    ran = _run_compare_cli(tmp / "link", prev_rows=prev, cand_rows=[cold_ok, warm_dyn])
+    if ran.returncode == 0:
+        raise AssertionError(
+            f"warm link mismatch must exit 1:\n{ran.stdout}\n{ran.stderr}"
+        )
+
+    # 3) Prev has linux + darwin; cand linux only; no --target → INCOMPLETE.
+    darwin_cold = _sample_row(
+        tag="v0.1.11", os_name="darwin", arch="arm64", link="--dynamic", cache_state="cold"
+    )
+    darwin_warm = _sample_row(
+        tag="v0.1.11", os_name="darwin", arch="arm64", link="--dynamic", cache_state="warm"
+    )
+    multi_prev = [cold, warm, darwin_cold, darwin_warm]
+    linux_cand = []
+    for src in (cold, warm):
+        row = json.loads(json.dumps(src))
+        row["release_tag"] = "cand"
+        linux_cand.append(row)
+    report = bench.compare_rows(multi_prev, linux_cand, thresholds)
+    if report["summary"]["status"] != "INCOMPLETE":
+        raise AssertionError(f"unscoped multi-target must be INCOMPLETE: {report}")
+    ran = _run_compare_cli(tmp / "multi", prev_rows=multi_prev, cand_rows=linux_cand)
+    if ran.returncode == 0:
+        raise AssertionError(f"unscoped multi-target must exit 1:\n{ran.stdout}")
+
+    # 4) --target linux-amd64 with linux cold+warm → PASS; cold-only still INCOMPLETE.
+    ran = _run_compare_cli(
+        tmp / "scoped",
+        prev_rows=multi_prev,
+        cand_rows=linux_cand,
+        extra=["--target", "linux-amd64"],
+    )
+    if ran.returncode != 0 or "STATUS: PASS" not in ran.stdout:
+        raise AssertionError(
+            f"--target linux-amd64 with full linux cand must PASS:\n{ran.stdout}\n{ran.stderr}"
+        )
+    ran = _run_compare_cli(
+        tmp / "scoped-cold",
+        prev_rows=multi_prev,
+        cand_rows=[linux_cand[0]],
+        extra=["--target", "linux-amd64"],
+    )
+    if ran.returncode == 0 or "INCOMPLETE" not in ran.stdout:
+        raise AssertionError(
+            f"--target linux-amd64 cold-only must be INCOMPLETE:\n{ran.stdout}"
+        )
+    bad_target = _run_compare_cli(
+        tmp / "bad-target",
+        prev_rows=multi_prev,
+        cand_rows=linux_cand,
+        extra=["--target", "linux-ppc64"],
+    )
+    if bad_target.returncode == 0:
+        raise AssertionError("unknown --target must fail closed")
 
 
 def test_bench_baseline_compare_cli_v0111(tmp: pathlib.Path) -> None:

@@ -30,8 +30,10 @@ from bench_compare import (
     DEFAULT_WALL_PCT,
     CompareThresholds,
     compare_rows,
+    filter_rows_by_target,
     format_compare_report,
     require_semver_tag,
+    resolve_target_os_arch,
     run_compare,
 )
 
@@ -47,8 +49,10 @@ DEFAULT_BASELINES = HERE.parent / "docs" / "perf" / "baselines.jsonl"
 __all__ = (
     "CompareThresholds",
     "compare_rows",
+    "filter_rows_by_target",
     "format_compare_report",
     "require_semver_tag",
+    "resolve_target_os_arch",
     "run_compare",
 )
 
@@ -596,8 +600,17 @@ def parse_args() -> argparse.Namespace:
         "--fail-on-regression",
         action="store_true",
         help=(
-            "exit 1 when compare finds REGRESSION rows; also honored when "
-            "KRAIT_BASELINE_FAIL_ON_REGRESSION=1 (for a future blocking gate)"
+            "exit 1 when compare finds REGRESSION, INCOMPLETE, or NO_MATCH; "
+            "also honored when KRAIT_BASELINE_FAIL_ON_REGRESSION=1"
+        ),
+    )
+    parser.add_argument(
+        "--target",
+        default="",
+        help=(
+            "optional CI matrix target (linux-amd64, linux-arm64, darwin-arm64) "
+            "to scope --compare to one (os, arch); omit to flag all unmatched "
+            "previous keys across every target as INCOMPLETE"
         ),
     )
     parser.add_argument("--rss-pct", type=float, default=DEFAULT_RSS_PCT)

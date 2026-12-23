@@ -73,6 +73,9 @@ jobs:
             exit 1
           fi
           python3 scripts/bench_compare.py --check-tag "${BASELINE_TAG}"
+          if [[ -n "${COMPARE_TAG}" ]]; then
+            python3 scripts/bench_compare.py --check-tag "${COMPARE_TAG}"
+          fi
       - name: Install Linux build tools
         if: runner.os == 'Linux'
         run: |

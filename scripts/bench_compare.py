@@ -106,19 +106,29 @@ def match_key(row: dict) -> tuple:
     )
 
 
+def _parse_nonneg_number(name: str, raw: object) -> float:
+    """Reject bools, strings, negatives, overflow, and non-finite values."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise SystemExit(f"{name} must be a numeric int/float, got {raw!r}")
+    if raw < 0:
+        raise SystemExit(f"{name} must be non-negative, got {raw!r}")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise SystemExit(f"{name} is not convertible to float: {raw!r}") from exc
+    return _require_finite(name, value)
+
+
 def _disk_binary_bytes(block: dict) -> int | None:
+    raw = None
     disk = block.get("disk_bytes")
     if isinstance(disk, dict) and "binary_bytes" in disk:
-        try:
-            return int(disk["binary_bytes"])
-        except (TypeError, ValueError):
-            return None
-    if "binary_bytes" in block:
-        try:
-            return int(block["binary_bytes"])
-        except (TypeError, ValueError):
-            return None
-    return None
+        raw = disk["binary_bytes"]
+    elif "binary_bytes" in block:
+        raw = block["binary_bytes"]
+    if raw is None:
+        return None
+    return int(_parse_nonneg_number("binary_bytes", raw))
 
 
 def _metric_value(block: dict, metric: str) -> float | None:
@@ -127,10 +137,7 @@ def _metric_value(block: dict, metric: str) -> float | None:
         return None if binary is None else float(binary)
     if metric not in block:
         return None
-    try:
-        return _require_finite(metric, float(block[metric]))
-    except (TypeError, ValueError) as exc:
-        raise SystemExit(f"non-numeric {metric}: {block.get(metric)!r}") from exc
+    return _parse_nonneg_number(metric, block[metric])
 
 
 def extract_metrics(row: dict) -> dict[str, dict]:
@@ -305,6 +312,52 @@ def _compare_matched_pair(
                 )
 
 
+TARGET_OS_ARCH: dict[str, tuple[str, str]] = {
+    "linux-amd64": ("linux", "x86_64"),
+    "linux-arm64": ("linux", "aarch64"),
+    "darwin-arm64": ("darwin", "arm64"),
+}
+
+
+def resolve_target_os_arch(target: str) -> tuple[str, str]:
+    """Map CI matrix target names to (os, arch) from platform.machine()."""
+    if not target:
+        raise SystemExit("--target must be a non-empty matrix target name")
+    mapped = TARGET_OS_ARCH.get(target)
+    if mapped is None:
+        known = ", ".join(sorted(TARGET_OS_ARCH))
+        raise SystemExit(f"unknown --target {target!r}; want one of: {known}")
+    return mapped
+
+
+def filter_rows_by_target(
+    rows: list[dict],
+    target: str,
+    *,
+    reject_other: bool = False,
+) -> list[dict]:
+    """Keep rows whose (os, arch) match the matrix target.
+
+    Previous ledger rows from other targets are dropped silently. Candidate
+    rows from a different (os, arch) fail closed when reject_other=True.
+    """
+    want_os, want_arch = resolve_target_os_arch(target)
+    kept: list[dict] = []
+    for row in rows:
+        os_name = row.get("os")
+        arch = row.get("arch")
+        if os_name == want_os and arch == want_arch:
+            kept.append(row)
+            continue
+        if reject_other:
+            raise SystemExit(
+                f"--target {target} expects os={want_os!r} arch={want_arch!r}, "
+                f"got os={os_name!r} arch={arch!r} "
+                f"in release_tag={row.get('release_tag')!r}"
+            )
+    return kept
+
+
 def compare_rows(
     prev_rows: list[dict],
     cand_rows: list[dict],
@@ -315,6 +368,7 @@ def compare_rows(
     passes: list[dict] = []
     regressions: list[dict] = []
     skipped: list[dict] = []
+    matched_prev_keys: set[tuple] = set()
 
     for cand in cand_rows:
         key = match_key(cand)
@@ -334,8 +388,22 @@ def compare_rows(
                 }
             )
             continue
+        matched_prev_keys.add(key)
         _compare_matched_pair(
             prev, cand, key, thresholds, passes, regressions, skipped
+        )
+
+    for key in sorted(prev_by_key.keys(), key=lambda item: repr(item)):
+        if key in matched_prev_keys:
+            continue
+        skipped.append(
+            {
+                "status": "SKIPPED",
+                "key": key,
+                "reason": "no candidate row matched previous baseline row",
+                "prev_tag": prev_by_key[key].get("release_tag"),
+                "kind": "incomplete",
+            }
         )
 
     incomplete = any(item.get("kind") == "incomplete" for item in skipped)
@@ -469,6 +537,21 @@ def run_compare(args: argparse.Namespace) -> int:
     if not candidate:
         raise SystemExit("--candidate is required with --compare (JSONL path or tag)")
     cand_rows = resolve_candidate_rows(candidate, baselines_path, baseline_rows)
+    target = getattr(args, "target", "") or ""
+    if target:
+        # Scope multi-target ledgers to one CI matrix job (cold+warm for one OS/arch).
+        prev_rows = filter_rows_by_target(prev_rows, target, reject_other=False)
+        cand_rows = filter_rows_by_target(cand_rows, target, reject_other=True)
+        if not prev_rows:
+            raise SystemExit(
+                f"no previous baseline rows for --compare {args.compare!r} "
+                f"with --target {target!r}"
+            )
+        if not cand_rows:
+            raise SystemExit(
+                f"no candidate rows for --target {target!r} "
+                f"(empty after os/arch filter)"
+            )
     thresholds = CompareThresholds(
         rss_pct=args.rss_pct,
         disk_pct=args.disk_pct,

@@ -97,11 +97,12 @@ record_baseline_if_requested() {
     exit 1
   fi
   if [[ -n "${KRAIT_COMPARE_BASELINE:-}" ]]; then
-    echo "compare baseline against ${KRAIT_COMPARE_BASELINE} (report-only)"
+    echo "compare baseline against ${KRAIT_COMPARE_BASELINE} (report-only, target ${TARGET})"
     KRAIT_BIN="${stage3}" python3 "${ROOT}/scripts/bench-baseline.py" \
       --compare "${KRAIT_COMPARE_BASELINE}" \
       --baselines "${KRAIT_BASELINES:-${ROOT}/docs/perf/baselines.jsonl}" \
       --candidate "${out}" \
+      --target "${TARGET}" \
       --markdown
   fi
 }
