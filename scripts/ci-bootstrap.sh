@@ -10,7 +10,30 @@ cd "$ROOT"
 
 TAG="${KRAIT_BOOTSTRAP_TAG:-v0.1.11}"
 VERSION="${TAG#v}"
-TARGET="${KRAIT_TARGET:-linux-amd64}"
+
+# Prefer an explicit KRAIT_TARGET (CI matrix sets it). When unset, detect the
+# host instead of silently defaulting to linux-amd64 on aarch64/arm64.
+detect_host_target() {
+  local os arch
+  os="$(uname -s)"
+  arch="$(uname -m)"
+  case "${os}/${arch}" in
+    Linux/x86_64) echo "linux-amd64" ;;
+    Linux/aarch64|Linux/arm64) echo "linux-arm64" ;;
+    Darwin/arm64|Darwin/aarch64) echo "darwin-arm64" ;;
+    *) echo "" ;;
+  esac
+}
+
+if [[ -n "${KRAIT_TARGET:-}" ]]; then
+  TARGET="${KRAIT_TARGET}"
+else
+  TARGET="$(detect_host_target)"
+  if [[ -z "${TARGET}" ]]; then
+    echo "KRAIT_TARGET is unset and host $(uname -s)/$(uname -m) is not a known release target" >&2
+    exit 1
+  fi
+fi
 ASSET="krait-selfhost-${VERSION}-${TARGET}.tar.gz"
 BASE="https://github.com/BillSchumacher/krait/releases/download/${TAG}"
 WORKDIR="${KRAIT_BOOTSTRAP_DL:-/tmp/krait-bootstrap-dl}"

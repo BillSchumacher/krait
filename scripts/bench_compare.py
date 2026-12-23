@@ -7,17 +7,51 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import pathlib
 import re
 import sys
 
-DEFAULT_RSS_PCT = 10.0
-DEFAULT_DISK_PCT = 10.0
-DEFAULT_WALL_PCT = 15.0
-DEFAULT_WALL_FLOOR_MS = 5.0
-METRIC_NAMES = ("wall_ms", "maxrss_kb", "binary_bytes")
+HERE = pathlib.Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from bench_compare_metrics import (
+    DEFAULT_DISK_FLOOR_BYTES,
+    DEFAULT_DISK_PCT,
+    DEFAULT_RSS_PCT,
+    DEFAULT_WALL_FLOOR_MS,
+    DEFAULT_WALL_PCT,
+    DISK_BYTE_METRICS,
+    METRIC_NAMES,
+    CompareThresholds,
+    _parse_byte_count,
+    _parse_nonneg_number,
+    _pct_delta,
+    extract_metrics,
+    is_regression,
+)
+
+# Re-export metrics helpers for direct test imports and bench-baseline.py.
+__all__ = (
+    "DEFAULT_DISK_FLOOR_BYTES",
+    "DEFAULT_DISK_PCT",
+    "DEFAULT_RSS_PCT",
+    "DEFAULT_WALL_FLOOR_MS",
+    "DEFAULT_WALL_PCT",
+    "DISK_BYTE_METRICS",
+    "METRIC_NAMES",
+    "CompareThresholds",
+    "_parse_byte_count",
+    "_parse_nonneg_number",
+    "compare_rows",
+    "extract_metrics",
+    "filter_rows_by_target",
+    "format_compare_report",
+    "require_semver_tag",
+    "resolve_target_os_arch",
+    "run_compare",
+)
 
 # Match scripts/release.sh SemVer: vMAJOR.MINOR.PATCH with optional -rc.N (N >= 1).
 SEMVER_TAG_RE = re.compile(
@@ -36,33 +70,6 @@ def require_semver_tag(tag: str) -> str:
             f"(want vMAJOR.MINOR.PATCH[-rc.N], N>=1)"
         )
     return tag
-
-
-def _require_finite(name: str, value: float) -> float:
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        raise SystemExit(f"{name} must be numeric, got {value!r}")
-    number = float(value)
-    if not math.isfinite(number):
-        raise SystemExit(f"{name} must be finite, got {value!r}")
-    return number
-
-
-class CompareThresholds:
-    """Configurable regression thresholds for --compare."""
-
-    def __init__(
-        self,
-        rss_pct: float = DEFAULT_RSS_PCT,
-        disk_pct: float = DEFAULT_DISK_PCT,
-        wall_pct: float = DEFAULT_WALL_PCT,
-        wall_floor_ms: float = DEFAULT_WALL_FLOOR_MS,
-    ) -> None:
-        self.rss_pct = _require_finite("rss_pct", rss_pct)
-        self.disk_pct = _require_finite("disk_pct", disk_pct)
-        self.wall_pct = _require_finite("wall_pct", wall_pct)
-        self.wall_floor_ms = _require_finite("wall_floor_ms", wall_floor_ms)
-        if self.rss_pct < 0 or self.disk_pct < 0 or self.wall_pct < 0 or self.wall_floor_ms < 0:
-            raise SystemExit("compare thresholds must be non-negative")
 
 
 def load_jsonl(path: pathlib.Path) -> list[dict]:
@@ -106,117 +113,6 @@ def match_key(row: dict) -> tuple:
     )
 
 
-def _parse_nonneg_number(name: str, raw: object) -> float:
-    """Reject bools, strings, negatives, overflow, and non-finite values."""
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        raise SystemExit(f"{name} must be a numeric int/float, got {raw!r}")
-    if raw < 0:
-        raise SystemExit(f"{name} must be non-negative, got {raw!r}")
-    try:
-        value = float(raw)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise SystemExit(f"{name} is not convertible to float: {raw!r}") from exc
-    return _require_finite(name, value)
-
-
-def _disk_binary_bytes(block: dict) -> int | None:
-    raw = None
-    disk = block.get("disk_bytes")
-    if isinstance(disk, dict) and "binary_bytes" in disk:
-        raw = disk["binary_bytes"]
-    elif "binary_bytes" in block:
-        raw = block["binary_bytes"]
-    if raw is None:
-        return None
-    return int(_parse_nonneg_number("binary_bytes", raw))
-
-
-def _metric_value(block: dict, metric: str) -> float | None:
-    if metric == "binary_bytes":
-        binary = _disk_binary_bytes(block)
-        return None if binary is None else float(binary)
-    if metric not in block:
-        return None
-    return _parse_nonneg_number(metric, block[metric])
-
-
-def extract_metrics(row: dict) -> dict[str, dict]:
-    """Flatten comparable wall/RSS/disk metrics keyed by path."""
-    metrics: dict[str, dict] = {}
-
-    def add(path: str, block: dict) -> None:
-        if not isinstance(block, dict):
-            return
-        entry: dict = {"path": path}
-        for metric in METRIC_NAMES:
-            value = _metric_value(block, metric)
-            if value is not None:
-                entry[metric] = value
-        if entry.keys() - {"path"}:
-            metrics[path] = entry
-
-    compile_block = row.get("compile")
-    if isinstance(compile_block, dict):
-        selfhost = compile_block.get("selfhost")
-        if isinstance(selfhost, dict):
-            add("compile.selfhost", selfhost)
-        incremental = compile_block.get("incremental")
-        if isinstance(incremental, dict):
-            for name, block in incremental.items():
-                if isinstance(block, dict):
-                    add(f"compile.incremental.{name}", block)
-        examples = compile_block.get("examples")
-        if isinstance(examples, list):
-            for i, block in enumerate(examples):
-                if not isinstance(block, dict):
-                    continue
-                label = block.get("target") or block.get("example") or str(i)
-                add(f"compile.examples.{label}", block)
-
-    runtime = row.get("runtime")
-    if isinstance(runtime, dict) and runtime.get("skipped") is not True:
-        results = runtime.get("results")
-        if isinstance(results, list):
-            for block in results:
-                if not isinstance(block, dict):
-                    continue
-                if block.get("runtime") != "krait":
-                    continue
-                kernel = block.get("kernel", "kernel")
-                add(f"runtime.krait.{kernel}", block)
-
-    prove = row.get("prove")
-    if isinstance(prove, dict) and prove.get("skipped") is not True:
-        add("prove", prove)
-    return metrics
-
-
-def _pct_delta(prev: float, cand: float) -> float:
-    if prev == 0:
-        return 0.0 if cand == 0 else float("inf")
-    return ((cand - prev) / abs(prev)) * 100.0
-
-
-def _is_regression(
-    metric: str,
-    prev: float,
-    cand: float,
-    thresholds: CompareThresholds,
-) -> bool:
-    if cand <= prev:
-        return False
-    delta_pct = _pct_delta(prev, cand)
-    if metric == "maxrss_kb":
-        return delta_pct > thresholds.rss_pct
-    if metric in ("binary_bytes", "disk_bytes"):
-        return delta_pct > thresholds.disk_pct
-    if metric == "wall_ms":
-        if (cand - prev) < thresholds.wall_floor_ms:
-            return False
-        return delta_pct > thresholds.wall_pct
-    return False
-
-
 def _date_key(row: dict) -> str:
     value = row.get("date_utc")
     return value if isinstance(value, str) else ""
@@ -238,6 +134,13 @@ def _index_prev_rows(prev_rows: list[dict]) -> dict[tuple, dict]:
         if _date_key(row) >= _date_key(existing):
             prev_by_key[key] = row
     return prev_by_key
+
+
+def _group_candidate_rows(cand_rows: list[dict]) -> dict[tuple, list[dict]]:
+    grouped: dict[tuple, list[dict]] = {}
+    for row in cand_rows:
+        grouped.setdefault(match_key(row), []).append(row)
+    return grouped
 
 
 def _compare_matched_pair(
@@ -292,7 +195,7 @@ def _compare_matched_pair(
                     "prev_tag": prev.get("release_tag"),
                     "candidate_tag": cand.get("release_tag"),
                 }
-                if _is_regression(metric, prev_v, cand_v, thresholds):
+                if is_regression(metric, prev_v, cand_v, thresholds):
                     item["status"] = "REGRESSION"
                     regressions.append(item)
                 else:
@@ -365,13 +268,28 @@ def compare_rows(
 ) -> dict:
     """Compare candidate rows to previous rows; only regressions are flagged."""
     prev_by_key = _index_prev_rows(prev_rows)
+    cand_by_key = _group_candidate_rows(cand_rows)
     passes: list[dict] = []
     regressions: list[dict] = []
     skipped: list[dict] = []
     matched_prev_keys: set[tuple] = set()
 
-    for cand in cand_rows:
-        key = match_key(cand)
+    for key, cands in cand_by_key.items():
+        if len(cands) > 1:
+            skipped.append(
+                {
+                    "status": "SKIPPED",
+                    "key": key,
+                    "reason": (
+                        f"duplicate candidate rows for match key "
+                        f"({len(cands)} rows); not comparing"
+                    ),
+                    "candidate_tag": cands[0].get("release_tag"),
+                    "kind": "incomplete",
+                }
+            )
+            continue
+        cand = cands[0]
         prev = prev_by_key.get(key)
         if prev is None:
             skipped.append(
@@ -396,6 +314,9 @@ def compare_rows(
     for key in sorted(prev_by_key.keys(), key=lambda item: repr(item)):
         if key in matched_prev_keys:
             continue
+        # Duplicate candidates already marked incomplete; still report unmatched prev.
+        if key in cand_by_key and len(cand_by_key[key]) > 1:
+            continue
         skipped.append(
             {
                 "status": "SKIPPED",
@@ -407,8 +328,15 @@ def compare_rows(
         )
 
     incomplete = any(item.get("kind") == "incomplete" for item in skipped)
+    dup_candidate = any(
+        "duplicate candidate" in str(item.get("reason", "")).lower()
+        for item in skipped
+    )
     if regressions:
         status = "REGRESSION"
+    elif dup_candidate:
+        # Fail closed even when no metrics were compared for the dup key.
+        status = "INCOMPLETE"
     elif not passes and not regressions:
         status = "NO_MATCH"
     elif incomplete:

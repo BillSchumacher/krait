@@ -71,7 +71,7 @@ def true_command() -> list[str]:
     return ["sh", "-c", "true"]
 
 
-def _parse_result(path: pathlib.Path) -> tuple[float, int, int, int]:
+def _parse_result(path: pathlib.Path) -> tuple[float, int, int, int, str]:
     if not path.is_file():
         raise RssMeasureError(f"launcher wrote no JSON at {path}")
     text = path.read_text(encoding="utf-8").strip()
@@ -92,7 +92,14 @@ def _parse_result(path: pathlib.Path) -> tuple[float, int, int, int]:
         raise RssMeasureError(f"launcher reported negative metrics: {data}")
     if exec_errno < 0:
         raise RssMeasureError(f"launcher reported negative exec_errno: {data}")
-    return wall_ms, maxrss_kb, exit_code, exec_errno
+    raw_stage = data.get("exec_stage", None)
+    if raw_stage is None:
+        exec_stage = ""
+    elif isinstance(raw_stage, str):
+        exec_stage = raw_stage
+    else:
+        raise RssMeasureError(f"launcher reported non-string exec_stage: {data}")
+    return wall_ms, maxrss_kb, exit_code, exec_errno, exec_stage
 
 
 def run_measured(
@@ -152,9 +159,11 @@ def run_measured(
         except OSError as exc:
             raise RssMeasureError(f"failed to start launcher: {exc}") from exc
         # Parse JSON even when the launcher exits 126 (exec/setup pipe error):
-        # wrappers may drop stderr, so exec_errno in JSON is the durable surface.
+        # wrappers may drop stderr, so exec_errno/exec_stage in JSON is durable.
         try:
-            wall_ms, maxrss_kb, exit_code, exec_errno = _parse_result(result_path)
+            wall_ms, maxrss_kb, exit_code, exec_errno, exec_stage = _parse_result(
+                result_path
+            )
         except RssMeasureError:
             if proc.returncode not in (0, 126):
                 detail = (proc.stderr or proc.stdout or "").strip()
@@ -165,8 +174,12 @@ def run_measured(
         # Launcher exits 126 only on exec/setup pipe failure. A child that
         # itself exits 126 (exec_errno=0, launcher rc=0) is a normal exit.
         if exec_errno != 0 or proc.returncode == 126:
+            stderr_detail = (proc.stderr or "").strip()
+            stage_part = f" exec_stage={exec_stage}" if exec_stage else ""
+            stderr_part = f" stderr={stderr_detail}" if stderr_detail else ""
             raise RssMeasureError(
-                f"exec failed for {cmd[0]}: exec_errno={exec_errno} exit_code={exit_code}"
+                f"exec failed for {cmd[0]}: exec_errno={exec_errno} "
+                f"exit_code={exit_code}{stage_part}{stderr_part}"
             )
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or "").strip()
