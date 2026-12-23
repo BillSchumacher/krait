@@ -760,43 +760,86 @@ def test_pkg_diamond_replace_re_resolves_transitive_deps(tmp: pathlib.Path) -> N
             raise AssertionError(f"{label}: {conflict.stderr}")
 
 
-def test_pkg_fan_in_seed_stays_bounded(tmp: pathlib.Path) -> None:
-    """Sixteen dependents of one pinned package must finish without seed blowup."""
-    repos = tmp / "repos"
-    core = repos / "github.com" / "example" / "core"
-    _multi_tagged_repo(core, "github.com/example/core", ["v1.0.0", "v1.1.0"])
-    env = {"KRAIT_PKG_ROOT": str(repos)}
-    deps_dir = tmp / "deps"
-    deps_dir.mkdir()
-    app_deps: list[str] = []
-    for i in range(16):
-        dep = deps_dir / f"d{i}"
-        dep.mkdir()
-        (dep / "krait.toml").write_text(
-            f'name = "d{i}"\n\n[dependencies]\n'
-            '"github.com/example/core" = "^1.0.0"\n',
-            encoding="utf-8",
-        )
-        app_deps.append(f'd{i} = "deps/d{i}"')
-    (tmp / "krait.toml").write_text(
-        'name = "app"\n\n[dependencies]\n' + "\n".join(app_deps) + "\n",
-        encoding="utf-8",
-    )
+def _run_pkg_bounded(
+    tmp: pathlib.Path,
+    env: dict[str, str],
+    label: str,
+    timeout_s: float = 5.0,
+) -> subprocess.CompletedProcess[str]:
     merged = os.environ.copy()
     merged.update(env)
     try:
-        proc = subprocess.run(
+        return subprocess.run(
             [KRAIT, "pkg"],
             cwd=tmp,
             env=merged,
             text=True,
             capture_output=True,
             check=False,
-            timeout=5,
+            timeout=timeout_s,
         )
     except subprocess.TimeoutExpired as exc:
-        raise AssertionError("fan-in pkg resolve exceeded 5s (seed blowup)") from exc
-    assert_ok(proc, "fan-in seed bounded")
+        raise AssertionError(f"{label} exceeded {timeout_s}s (seed blowup)") from exc
+
+
+def test_pkg_fan_in_seed_stays_bounded(tmp: pathlib.Path) -> None:
+    """Many dependents of one package must stay linear in constraint fan-in."""
+    repos = tmp / "repos"
+    core = repos / "github.com" / "example" / "core"
+    _multi_tagged_repo(
+        core,
+        "github.com/example/core",
+        ["v1.0.0", "v1.0.1", "v1.1.0", "v2.0.0"],
+    )
+    env = {"KRAIT_PKG_ROOT": str(repos)}
+    deps_dir = tmp / "deps"
+    deps_dir.mkdir()
+
+    # 24 identical dependents: without clause dedup, seed/prev doubling OOMs.
+    app_deps: list[str] = []
+    for i in range(24):
+        dep = deps_dir / f"same{i}"
+        dep.mkdir()
+        (dep / "krait.toml").write_text(
+            f'name = "same{i}"\n\n[dependencies]\n'
+            '"github.com/example/core" = "^1.0.0"\n',
+            encoding="utf-8",
+        )
+        app_deps.append(f'same{i} = "deps/same{i}"')
+    (tmp / "krait.toml").write_text(
+        'name = "app"\n\n[dependencies]\n' + "\n".join(app_deps) + "\n",
+        encoding="utf-8",
+    )
+    same = _run_pkg_bounded(tmp, env, "identical fan-in")
+    assert_ok(same, "identical fan-in")
+    lock = (tmp / "krait.lock").read_text(encoding="utf-8")
+    if 'package_version = "v1.1.0"' not in lock:
+        raise AssertionError(lock)
+    if lock.count('package = "github.com/example/core"') != 1:
+        raise AssertionError(lock)
+
+    # Distinct multi-clause constraints must also stay bounded (dedup by clause).
+    shutil.rmtree(deps_dir)
+    deps_dir.mkdir()
+    if (tmp / "krait.lock").exists():
+        (tmp / "krait.lock").unlink()
+    app_deps = []
+    for i in range(20):
+        dep = deps_dir / f"diff{i}"
+        dep.mkdir()
+        patch = i % 2
+        (dep / "krait.toml").write_text(
+            f'name = "diff{i}"\n\n[dependencies]\n'
+            f'"github.com/example/core" = ">=1.0.{patch}, <2.0.0"\n',
+            encoding="utf-8",
+        )
+        app_deps.append(f'diff{i} = "deps/diff{i}"')
+    (tmp / "krait.toml").write_text(
+        'name = "app"\n\n[dependencies]\n' + "\n".join(app_deps) + "\n",
+        encoding="utf-8",
+    )
+    distinct = _run_pkg_bounded(tmp, env, "distinct fan-in")
+    assert_ok(distinct, "distinct fan-in")
     lock = (tmp / "krait.lock").read_text(encoding="utf-8")
     if 'package_version = "v1.1.0"' not in lock:
         raise AssertionError(lock)

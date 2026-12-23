@@ -397,13 +397,65 @@ fn note_seed(st: &mut PkgState, name: str, spec: str) {
     st.seed_specs = rebuild_text_at(&st.seed_specs, idx as usize, spec);
 }
 
+fn slice_bytes(s: str, start: usize, end: usize) -> str {
+    let mut b: Buf = buf_new();
+    let mut i: usize = start;
+    while i < end && i < str_len(s) {
+        buf_push(&mut b, str_byte(s, i));
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn trim_clause(s: str) -> str {
+    let mut start: usize = 0;
+    while start < str_len(s) && (str_byte(s, start) == 32 || str_byte(s, start) == 9) {
+        start = start + 1;
+    }
+    let mut end: usize = str_len(s);
+    while end > start && (str_byte(s, end - 1) == 32 || str_byte(s, end - 1) == 9) {
+        end = end - 1;
+    }
+    slice_bytes(s, start, end)
+}
+
+fn has_clause(spec: str, want: str) -> i32 {
+    if str_len(want) == 0 { return 0; }
+    let n: usize = str_len(spec);
+    let mut i: usize = 0;
+    while i <= n {
+        let mut j: usize = i;
+        while j < n && str_byte(spec, j) != 44 { j = j + 1; }
+        let part: str = trim_clause(slice_bytes(spec, i, j));
+        if str_eq(part, want) { return 1; }
+        if j >= n { return 0; }
+        i = j + 1;
+    }
+    0
+}
+
+fn append_unique_clauses(out: &mut Buf, spec: str) {
+    let n: usize = str_len(spec);
+    let mut i: usize = 0;
+    while i <= n {
+        let mut j: usize = i;
+        while j < n && str_byte(spec, j) != 44 { j = j + 1; }
+        let part: str = trim_clause(slice_bytes(spec, i, j));
+        if str_len(part) != 0 && has_clause(buf_str(out), part) == 0 {
+            if buf_len(out) != 0 { buf_push(out, 44); }
+            emit_str(out, part);
+        }
+        if j >= n { return; }
+        i = j + 1;
+    }
+}
+
+// Join constraint specs, deduplicating exact trimmed comma-separated clauses so
+// fan-in and root restarts stay O(distinct clauses) instead of exponential.
 fn join_spec(a: str, b: str) -> str {
-    if str_len(a) == 0 { return b; }
-    if str_len(b) == 0 { return a; }
     let mut out: Buf = buf_new();
-    emit_str(&mut out, a);
-    buf_push(&mut out, 44);
-    emit_str(&mut out, b);
+    append_unique_clauses(&mut out, a);
+    append_unique_clauses(&mut out, b);
     buf_str(&out)
 }
 
@@ -577,7 +629,10 @@ fn install_git_tag(key: str, tag: str, constraint: str, st: &mut PkgState) -> i3
 fn resolve_git(key: str, spec: str, st: &mut PkgState) -> i32 {
     let prev: str = existing_constraint(st, key);
     let seed: str = seed_constraint(st, key);
-    let combined: str = join_spec(join_spec(seed, prev), spec);
+    // After install/set_constraint, prev already includes seed. After a root
+    // restart, prev is cleared and only seed carries the intersection forward.
+    let base: str = if str_len(prev) != 0 { prev } else { seed };
+    let combined: str = join_spec(base, spec);
     let picked: TagPick = resolve_spec_tag(key, combined);
     if str_len(picked.tag) == 0 {
         if picked.code == 2 || picked.code == 3 { return range_fail(picked.code); }
