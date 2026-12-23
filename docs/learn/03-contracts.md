@@ -93,7 +93,12 @@ fn inc(x: i32) -> i32
 }
 ```
 
-`krait check` reports `K0320`. The body returns a value below 100, so `x > 100` is false.
+`krait check examples/learn/false_ensures.kr --json` reports `K0320` with:
+
+- `assumptions` listing the `requires` clauses (`x >= 0`, `x < 100`)
+- `status` `false` and a `counterexample` model for `x` when Z3 or CVC5 finds the goal sat
+
+The body returns a value below 100, so `x > 100` is false under those assumptions.
 
 ## Unproved builds
 

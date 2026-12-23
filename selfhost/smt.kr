@@ -15,13 +15,17 @@
 // A counted `for i in LO..HI { s = i + 1; }` leaves HI when LO < HI.
 // A `while` with `invariant { ... }` is proved by initiation, preservation,
 // and the exit implication.
+// A sat answer asks for `(get-model)` and records Int bindings as a JSON
+// counterexample. CVC5 needs `--produce-models` for that path.
 mod cx;
+mod diag;
 mod lex;
 mod smt_cache;
 mod smt_loop;
 mod tab;
 mod util;
 use cx::Cc;
+use util::emit_byte;
 use util::emit_str;
 use util::emit_nl;
 
@@ -57,7 +61,7 @@ fn run_solver(c: &Cc, smt: str, outp: str) -> str {
     let solver: str = solver_name(c);
     let mut cmd: Buf = buf_new();
     if str_eq_lit(solver, "cvc5") {
-        emit_str(&mut cmd, "cvc5 --lang smt2 ");
+        emit_str(&mut cmd, "cvc5 --lang smt2 --produce-models ");
     } else {
         emit_str(&mut cmd, "z3 -smt2 ");
     }
@@ -71,6 +75,137 @@ fn run_solver(c: &Cc, smt: str, outp: str) -> str {
     read_file(outp)
 }
 
+fn append_get_model(q: &mut Buf) {
+    emit_str(q, "(get-model)");
+    emit_nl(q);
+}
+
+fn skip_ws(text: str, i: usize) -> usize {
+    let n: usize = str_len(text);
+    let mut at: usize = i;
+    while at < n {
+        let ch: u8 = str_byte(text, at);
+        if ch != 32 && ch != 9 && ch != 10 && ch != 13 { return at; }
+        at = at + 1;
+    }
+    at
+}
+
+fn sat_kind(text: str) -> i32 {
+    // 1 = unsat, 0 = sat, -1 = unknown / error.
+    let mut i: usize = skip_ws(text, 0);
+    let n: usize = str_len(text);
+    if i + 5 <= n && str_byte(text, i) == 117 && str_byte(text, i + 1) == 110 && str_byte(text, i + 2) == 115 && str_byte(text, i + 3) == 97 && str_byte(text, i + 4) == 116 {
+        return 1;
+    }
+    if i + 3 <= n && str_byte(text, i) == 115 && str_byte(text, i + 1) == 97 && str_byte(text, i + 2) == 116 {
+        return 0;
+    }
+    0 - 1
+}
+
+fn find_define_fun(text: str, from: usize) -> usize {
+    let pat: str = "(define-fun ";
+    let n: usize = str_len(text);
+    let m: usize = str_len(pat);
+    let mut i: usize = from;
+    while i + m <= n {
+        let mut k: usize = 0;
+        let mut ok: i32 = 1;
+        while k < m {
+            if str_byte(text, i + k) != str_byte(pat, k) { ok = 0; }
+            k = k + 1;
+        }
+        if ok == 1 { return i + m; }
+        i = i + 1;
+    }
+    n
+}
+
+fn read_ident(text: str, i0: usize) -> usize {
+    let n: usize = str_len(text);
+    let mut i: usize = i0;
+    while i < n {
+        let ch: u8 = str_byte(text, i);
+        let letter: i32 = if (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95 { 1 } else { 0 };
+        let digit: i32 = if ch >= 48 && ch <= 57 { 1 } else { 0 };
+        if letter == 0 && (digit == 0 || i == i0) { return i; }
+        i = i + 1;
+    }
+    i
+}
+
+fn slice_text(text: str, a: usize, b: usize) -> str {
+    let mut out: Buf = buf_new();
+    let mut i: usize = a;
+    while i < b && i < str_len(text) {
+        buf_push(&mut out, str_byte(text, i));
+        i = i + 1;
+    }
+    buf_str(&out)
+}
+
+fn parse_int_at(text: str, i0: usize) -> usize {
+    let n: usize = str_len(text);
+    let mut i: usize = i0;
+    if i < n && str_byte(text, i) == 45 { i = i + 1; }
+    if i >= n || str_byte(text, i) < 48 || str_byte(text, i) > 57 { return i0; }
+    while i < n && str_byte(text, i) >= 48 && str_byte(text, i) <= 57 { i = i + 1; }
+    i
+}
+
+fn model_json(text: str) -> str {
+    let n: usize = str_len(text);
+    let mut b: Buf = buf_new();
+    emit_byte(&mut b, 123);
+    let mut first: i32 = 1;
+    let mut at: usize = 0;
+    while at < n {
+        let name_a: usize = find_define_fun(text, at);
+        if name_a >= n {
+            at = n;
+        } else {
+            let name_b: usize = read_ident(text, name_a);
+            if name_b <= name_a {
+                at = n;
+            } else {
+                let mut i: usize = skip_ws(text, name_b);
+                let mut ok: i32 = 1;
+                if i + 2 > n || str_byte(text, i) != 40 || str_byte(text, i + 1) != 41 { ok = 0; }
+                if ok == 1 {
+                    i = skip_ws(text, i + 2);
+                    let sort_b: usize = read_ident(text, i);
+                    if sort_b <= i || str_eq_lit(slice_text(text, i, sort_b), "Int") == false { ok = 0; }
+                    else {
+                        i = skip_ws(text, sort_b);
+                        let val_b: usize = parse_int_at(text, i);
+                        if val_b <= i { ok = 0; }
+                        else {
+                            if first == 0 { emit_str(&mut b, ", "); }
+                            first = 0;
+                            emit_byte(&mut b, 34);
+                            emit_str(&mut b, slice_text(text, name_a, name_b));
+                            emit_byte(&mut b, 34);
+                            emit_str(&mut b, ": ");
+                            emit_str(&mut b, slice_text(text, i, val_b));
+                            at = val_b;
+                        }
+                    }
+                }
+                if ok == 0 { at = name_a + 1; }
+            }
+        }
+    }
+    emit_byte(&mut b, 125);
+    buf_str(&b)
+}
+
+fn note_sat_model(c: &mut Cc, text: str) {
+    let model: str = model_json(text);
+    if str_len(model) <= 2 { return; }
+    diag::note_counter(c, model);
+}
+
 fn str_eq_lit(a: str, lit: str) -> bool {
     if str_len(a) != str_len(lit) { return false; }
     let mut i: usize = 0;
@@ -79,24 +214,6 @@ fn str_eq_lit(a: str, lit: str) -> bool {
         i = i + 1;
     }
     true
-}
-
-fn has_word(s: str, word: str) -> bool {
-    let n: usize = str_len(s);
-    let m: usize = str_len(word);
-    if m == 0 || m > n { return false; }
-    let mut i: usize = 0;
-    while i + m <= n {
-        let mut k: usize = 0;
-        let mut ok: i32 = 1;
-        while k < m {
-            if str_byte(s, i + k) != str_byte(word, k) { ok = 0; }
-            k = k + 1;
-        }
-        if ok == 1 { return true; }
-        i = i + 1;
-    }
-    false
 }
 
 fn tok_at(c: &Cc, i: usize) -> u8 {
@@ -564,11 +681,12 @@ fn build_vc(c: &mut Cc, param_a: usize, param_b: usize, req_a: usize, req_b: usi
     emit_nl(&mut q);
     emit_str(&mut q, "(check-sat)");
     emit_nl(&mut q);
+    append_get_model(&mut q);
     c.vc = buf_str(&q);
     1
 }
 
-fn proved_unsat(c: &Cc) -> bool {
+fn proved_unsat(c: &mut Cc) -> bool {
     let mut smt: Buf = buf_new();
     emit_str(&mut smt, c.path);
     emit_str(&mut smt, ".");
@@ -581,10 +699,12 @@ fn proved_unsat(c: &Cc) -> bool {
     emit_str(&mut outb, smt_path);
     emit_str(&mut outb, ".out");
     let text: str = run_solver(c, smt_path, buf_str(&outb));
-    if has_word(text, "unsat") {
+    let kind: i32 = sat_kind(text);
+    if kind == 1 {
         smt_cache::store(c, smt_path);
         return true;
     }
+    if kind == 0 { note_sat_model(c, text); }
     false
 }
 

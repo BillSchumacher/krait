@@ -12,7 +12,8 @@ A failed check exits `1`. With `--json`, stdout is a JSON array. Each record can
 - `kind`: `type`, `bounds`, `overflow`, `division`, or `contract`
 - `status`: `false` when a counterexample exists, `unknown` when the checker has no proof, `error` for a type or parse failure
 - `function`, `span`, `obligation`
-- `counterexample`: concrete values when the goal is false
+- `assumptions`: `requires` facts in scope for the failed goal (empty when there are none)
+- `counterexample`: concrete values when the goal is false (constant OOB indices, or SMT Int model bindings)
 - `suggested_fixes`: hints for the repair
 - `message`
 
@@ -55,9 +56,14 @@ For `examples/learn/oob.kr`, the counterexample shows index 4 in an array of len
   "kind": "bounds",
   "status": "false",
   "obligation": "4 < 4",
+  "assumptions": [],
   "counterexample": {"index": 4, "len": 4}
 }
 ```
+
+## JSON for a false ensures goal
+
+`krait check examples/learn/false_ensures.kr --json` includes `K0320` with non-empty `assumptions` from `requires` and a solver `counterexample` for parameter `x` when the negated VC is sat.
 
 ## Practice
 

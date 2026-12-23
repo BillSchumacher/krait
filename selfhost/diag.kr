@@ -1,9 +1,11 @@
 // Host-shaped diagnostics for the self-hosted compiler.
 mod cx;
+mod lex;
 mod tab;
 mod util;
 use cx::Cc;
 use cx::buf_name;
+use cx::tok_len;
 use cx::tok_start;
 use tab::Ty;
 use util::emit_byte;
@@ -402,7 +404,7 @@ fn json_diag(c: &Cc) -> str {
     emit_str(&mut b, "},");
     nl(&mut b);
     field_str(&mut b, 4, "obligation", obligation_of(c), 1);
-    field_raw(&mut b, 4, "assumptions", "[]", 1);
+    field_raw(&mut b, 4, "assumptions", assumptions_of(c), 1);
     field_raw(&mut b, 4, "counterexample", counter_of(c), 1);
     spaces(&mut b, 4);
     q(&mut b, "suggested_fixes");
@@ -449,8 +451,108 @@ fn obligation_of(c: &Cc) -> str {
 }
 
 fn counter_of(c: &Cc) -> str {
-    if str_eq_code(code_of(c), "K0301") && str_len(c.diag_cx) > 0 { return c.diag_cx; }
+    if str_len(c.diag_cx) > 0 { return c.diag_cx; }
     "{}"
+}
+
+fn proof_diag(code: str) -> bool {
+    str_eq_code(code, "K0301") || str_eq_code(code, "K0302") || str_eq_code(code, "K0303") || str_eq_code(code, "K0320")
+}
+
+fn src_range(c: &Cc, a: usize, b: usize) -> str {
+    if b <= a { return ""; }
+    let s: usize = tok_start(c, a);
+    let e: usize = tok_start(c, b - 1) + tok_len(c, b - 1);
+    let mut out: Buf = buf_new();
+    let mut i: usize = s;
+    while i < e && i < str_len(c.src) {
+        buf_push(&mut out, str_byte(c.src, i));
+        i = i + 1;
+    }
+    buf_str(&out)
+}
+
+fn trim_spaces(s: str) -> str {
+    let n: usize = str_len(s);
+    let mut a: usize = 0;
+    while a < n && (str_byte(s, a) == 32 || str_byte(s, a) == 10 || str_byte(s, a) == 9) {
+        a = a + 1;
+    }
+    let mut b: usize = n;
+    while b > a && (str_byte(s, b - 1) == 32 || str_byte(s, b - 1) == 10 || str_byte(s, b - 1) == 9) {
+        b = b - 1;
+    }
+    if a == 0 && b == n { return s; }
+    let mut out: Buf = buf_new();
+    let mut i: usize = a;
+    while i < b {
+        buf_push(&mut out, str_byte(s, i));
+        i = i + 1;
+    }
+    buf_str(&out)
+}
+
+fn json_quote(out: &mut Buf, s: str) {
+    emit_byte(out, 34);
+    let mut i: usize = 0;
+    while i < str_len(s) {
+        let ch: u8 = str_byte(s, i);
+        if ch == 34 || ch == 92 {
+            emit_byte(out, 92);
+            emit_byte(out, ch);
+        } else if ch == 10 {
+            emit_byte(out, 92);
+            emit_byte(out, 110);
+        } else {
+            emit_byte(out, ch);
+        }
+        i = i + 1;
+    }
+    emit_byte(out, 34);
+}
+
+fn push_assumption(b: &mut Buf, first: i32, piece: str) -> i32 {
+    if str_len(piece) == 0 { return first; }
+    if first == 0 { emit_str(b, ", "); }
+    json_quote(b, piece);
+    0
+}
+
+fn build_assumptions(c: &Cc) -> str {
+    if c.req_b <= c.req_a { return "[]"; }
+    let mut b: Buf = buf_new();
+    emit_byte(&mut b, 91);
+    let mut first: i32 = 1;
+    let mut clause_a: usize = c.req_a;
+    let mut i: usize = c.req_a;
+    let mut depth: i32 = 0;
+    while i < c.req_b {
+        let k: u8 = buf_byte(&c.kinds, i);
+        if k == lex::kind_lparen() || k == lex::kind_lbrace() || k == lex::kind_lbracket() {
+            depth = depth + 1;
+        } else if k == lex::kind_rparen() || k == lex::kind_rbrace() || k == lex::kind_rbracket() {
+            if depth > 0 { depth = depth - 1; }
+        }
+        if depth == 0 && k == lex::kind_ampamp() {
+            first = push_assumption(&mut b, first, trim_spaces(src_range(c, clause_a, i)));
+            clause_a = i + 1;
+        }
+        i = i + 1;
+    }
+    let _done: i32 = push_assumption(&mut b, first, trim_spaces(src_range(c, clause_a, c.req_b)));
+    emit_byte(&mut b, 93);
+    buf_str(&b)
+}
+
+fn note_assumptions(c: &mut Cc) {
+    // Snapshot before later functions clear req_a/req_b.
+    c.diag_asmp = build_assumptions(c);
+}
+
+fn assumptions_of(c: &Cc) -> str {
+    if proof_diag(code_of(c)) == false { return "[]"; }
+    if str_len(c.diag_asmp) > 0 { return c.diag_asmp; }
+    "[]"
 }
 
 fn emit_fixes(b: &mut Buf, c: &Cc) {
@@ -537,6 +639,7 @@ fn mark_now(c: &mut Cc, code: str, msg: str) {
     emit_str(&mut m, msg);
     c.tab.diag_msg = m;
     note_goal(c, msg);
+    if proof_diag(code) { note_assumptions(c); }
 }
 
 fn mark_bounds(c: &mut Cc, tok: usize, msg: str) {
@@ -550,6 +653,7 @@ fn mark_bounds(c: &mut Cc, tok: usize, msg: str) {
     emit_str(&mut m, msg);
     c.ovf_msg = m;
     note_goal(c, msg);
+    note_assumptions(c);
 }
 
 fn mark_overflow(c: &mut Cc, tok: usize, lhs: str, rhs: str, op: str, code: str, divz: i32) {
@@ -573,6 +677,7 @@ fn mark_overflow(c: &mut Cc, tok: usize, lhs: str, rhs: str, op: str, code: str,
     }
     c.ovf_msg = m;
     note_goal(c, buf_str(&c.ovf_msg));
+    note_assumptions(c);
 }
 
 fn note_counter(c: &mut Cc, text: str) {

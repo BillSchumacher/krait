@@ -416,6 +416,7 @@ fn annot_smt(c: &Cc, param_a: usize, param_b: usize, req_a: usize, req_b: usize,
     if emit_annot_body(c, &mut q, req_a, req_b, ens_a, ens_b, body_a, body_b) == 0 { return ""; }
     emit_str(&mut q, "(check-sat)");
     emit_nl(&mut q);
+    smt::append_get_model(&mut q);
     buf_str(&q)
 }
 
