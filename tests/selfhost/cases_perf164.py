@@ -5,6 +5,7 @@ License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import pathlib
@@ -194,6 +195,137 @@ def test_rss_exit_signal_and_missing(tmp: pathlib.Path) -> None:
     )
     if miss_rc == 0:
         raise AssertionError("missing executable must not exit 0")
+
+
+def test_rss_fast_timed_command_wall_ms(tmp: pathlib.Path) -> None:
+    rss = _load_rss()
+    launcher = rss.compile_launcher(tmp / "rss-build")
+    true = "/bin/true" if pathlib.Path("/bin/true").is_file() else "true"
+    wall_ms, maxrss_kb, rc = rss.run_measured(
+        [true], timeout=10.0, check=False, launcher=launcher
+    )
+    if rc != 0:
+        raise AssertionError(f"/bin/true exited {rc}")
+    if maxrss_kb <= 0:
+        raise AssertionError(f"maxrss_kb must be positive: {maxrss_kb}")
+    if wall_ms >= 5.0:
+        raise AssertionError(
+            f"timed /bin/true wall_ms={wall_ms} looks like poll inflation (want < 5.0)"
+        )
+
+
+def test_rss_timeout_reaps_grandchild(tmp: pathlib.Path) -> None:
+    rss = _load_rss()
+    launcher = rss.compile_launcher(tmp / "rss-build")
+    pidfile = tmp / "grandchild.pid"
+    script = tmp / "spawn_sleep.py"
+    script.write_text(
+        "import os, time, pathlib, sys\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    time.sleep(30)\n"
+        "    os._exit(0)\n"
+        "pathlib.Path(sys.argv[1]).write_text(str(pid), encoding='utf-8')\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    wall_ms, _rss_kb, rc = rss.run_measured(
+        [sys.executable, str(script), str(pidfile)],
+        timeout=0.4,
+        check=False,
+        launcher=launcher,
+    )
+    if rc != 124:
+        raise AssertionError(f"timeout expected exit 124, got {rc}")
+    if wall_ms > 3000:
+        raise AssertionError(f"timeout wall_ms too large: {wall_ms}")
+    if not pidfile.is_file():
+        raise AssertionError("grandchild pid file was not written")
+    gpid = int(pidfile.read_text(encoding="utf-8").strip())
+    try:
+        os.kill(gpid, 0)
+    except OSError:
+        return
+    raise AssertionError(f"timeout left grandchild {gpid} running")
+
+
+def test_rss_timeout_ms_rejects_invalid(tmp: pathlib.Path) -> None:
+    rss = _load_rss()
+    launcher = rss.compile_launcher(tmp / "rss-build")
+    ran = subprocess.run(
+        [str(launcher), "--timeout-ms", "abc", "--", "/bin/true"],
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    if ran.returncode == 0:
+        raise AssertionError("invalid --timeout-ms must fail closed")
+
+
+def test_selfhost_edit_invalidates_cached_unit(tmp: pathlib.Path) -> None:
+    spec = importlib.util.spec_from_file_location("bench_baseline", BENCH_BASELINE)
+    if spec is None or spec.loader is None:
+        raise AssertionError(f"cannot load {BENCH_BASELINE}")
+    bench_baseline = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bench_baseline)
+
+    tree = tmp / "selfhost"
+    src_util = ROOT / "selfhost" / "util.kr"
+    if not src_util.is_file():
+        raise AssertionError(f"missing {src_util}")
+    tree.mkdir()
+    (tree / "util.kr").write_text(src_util.read_text(encoding="utf-8"), encoding="utf-8")
+    edited = bench_baseline.touch_one_selfhost_file(tree)
+    text = edited.read_text(encoding="utf-8")
+    if "b3 * 16777216 + 0" not in text and "+ 0" not in text:
+        raise AssertionError("selfhost edit must change a real token, not only whitespace")
+    if text == src_util.read_text(encoding="utf-8"):
+        raise AssertionError("selfhost edit left util.kr unchanged")
+
+    env = os.environ.copy()
+    env["KRAIT_BIN"] = KRAIT
+    env["KRAIT_TEST_LINK"] = LINK_FLAG
+    crate = tmp / "miss.kr"
+    crate.write_text(
+        "fn f0(x: i32) -> i32 { x + 1 }\nfn main() -> i32 { f0(1) }\n",
+        encoding="utf-8",
+    )
+    cache = tmp / "miss-cache"
+    out = tmp / "miss-bin"
+    tel = tmp / "miss-tel.txt"
+    cmd = [
+        KRAIT,
+        "build",
+        str(crate),
+        "--debug",
+        LINK_FLAG,
+        "--cache-dir",
+        str(cache),
+        "--telemetry",
+        "--telemetry-out",
+        str(tel),
+        "-o",
+        str(out),
+        *TARGET_ARGS,
+    ]
+    first = subprocess.run(
+        cmd, cwd=ROOT, env=env, text=True, capture_output=True, check=False, timeout=60
+    )
+    if first.returncode != 0:
+        raise AssertionError(first.stderr or first.stdout)
+    crate.write_text(
+        "fn f0(x: i32) -> i32 { x + 2 }\nfn main() -> i32 { f0(1) }\n",
+        encoding="utf-8",
+    )
+    second = subprocess.run(
+        cmd, cwd=ROOT, env=env, text=True, capture_output=True, check=False, timeout=60
+    )
+    if second.returncode != 0:
+        raise AssertionError(second.stderr or second.stdout)
+    parsed = bench_baseline.parse_telemetry(tel.read_text(encoding="utf-8"))
+    if parsed.get("misses", 0) < 1:
+        raise AssertionError(f"edited unit must miss the object cache: {parsed}")
 
 
 def test_rss_child_stdout_does_not_corrupt_json(tmp: pathlib.Path) -> None:
@@ -397,6 +529,14 @@ def test_baselines_jsonl_schema_v0111(tmp: pathlib.Path) -> None:
             results = runtime.get("results")
             if not isinstance(results, list) or not results:
                 raise AssertionError("runtime results missing")
+        host_edit = compile_block.get("incremental", {}).get("selfhost_edit")
+        if not isinstance(host_edit, dict):
+            raise TypeError("v0.1.11 rows must include selfhost_edit")
+        misses = host_edit.get("telemetry", {}).get("misses", 0)
+        if misses < 1:
+            raise AssertionError(
+                f"selfhost 1-file edit must invalidate a unit, misses={misses}"
+            )
     if states != {"cold", "warm"}:
         raise AssertionError(f"JSONL must contain cold and warm rows, got {states}")
     if not REPORT.is_file():

@@ -262,7 +262,11 @@ def touch_one_selfhost_file(tree: pathlib.Path) -> pathlib.Path:
     if not victim.is_file():
         raise SystemExit(f"missing {victim} for incremental selfhost edit")
     text = victim.read_text(encoding="utf-8")
-    victim.write_text(text + "\n", encoding="utf-8")
+    old = "    b0 + b1 * 256 + b2 * 65536 + b3 * 16777216\n"
+    new = "    b0 + b1 * 256 + b2 * 65536 + b3 * 16777216 + 0\n"
+    if old not in text:
+        raise SystemExit("util.kr read_u32 return not found for incremental edit")
+    victim.write_text(text.replace(old, new, 1), encoding="utf-8")
     return victim
 
 

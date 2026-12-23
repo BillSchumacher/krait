@@ -11,6 +11,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +22,8 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+static int g_sigchld_pipe[2] = {-1, -1};
 
 static void die(const char *msg) {
     fprintf(stderr, "rss_measure: %s\n", msg);
@@ -50,6 +53,57 @@ static double monotonic_ms(void) {
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
 }
 
+static int set_cloexec(int fd) {
+    int flags = fcntl(fd, F_GETFD);
+    if (flags < 0) {
+        return -1;
+    }
+    return fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+}
+
+static int set_nonblock(int fd) {
+    int flags = fcntl(fd, F_GETFL);
+    if (flags < 0) {
+        return -1;
+    }
+    return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+static void on_sigchld(int sig) {
+    char byte = 1;
+    (void)sig;
+    if (g_sigchld_pipe[1] >= 0) {
+        ssize_t wrote = write(g_sigchld_pipe[1], &byte, 1);
+        (void)wrote;
+    }
+}
+
+static void drain_sigchld_pipe(void) {
+    char buf[32];
+    while (read(g_sigchld_pipe[0], buf, sizeof(buf)) > 0) {
+    }
+}
+
+static void install_sigchld_pipe(void) {
+    struct sigaction sa;
+    if (pipe(g_sigchld_pipe) != 0) {
+        die_errno("pipe");
+    }
+    if (set_cloexec(g_sigchld_pipe[0]) != 0 || set_cloexec(g_sigchld_pipe[1]) != 0) {
+        die_errno("fcntl cloexec");
+    }
+    if (set_nonblock(g_sigchld_pipe[0]) != 0 || set_nonblock(g_sigchld_pipe[1]) != 0) {
+        die_errno("fcntl nonblock");
+    }
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_sigchld;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    if (sigaction(SIGCHLD, &sa, NULL) != 0) {
+        die_errno("sigaction");
+    }
+}
+
 static int redirect_path(const char *path, int fd) {
     int opened;
     if (path == NULL) {
@@ -58,18 +112,16 @@ static int redirect_path(const char *path, int fd) {
     if (strcmp(path, "-") == 0) {
         return 0;
     }
-    if (strcmp(path, "/dev/null") == 0 || path[0] != '\0') {
-        opened = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (opened < 0) {
-            return -1;
-        }
-        if (dup2(opened, fd) < 0) {
-            close(opened);
-            return -1;
-        }
-        if (opened != fd) {
-            close(opened);
-        }
+    opened = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (opened < 0) {
+        return -1;
+    }
+    if (dup2(opened, fd) < 0) {
+        close(opened);
+        return -1;
+    }
+    if (opened != fd) {
+        close(opened);
     }
     return 0;
 }
@@ -94,40 +146,125 @@ static void write_json(FILE *fp, double wall_ms, long rss_kb, int exit_code) {
     }
 }
 
-int main(int argc, char **argv) {
-    const char *out_path = NULL;
-    const char *cwd = NULL;
-    const char *stdout_path = "/dev/null";
-    const char *stderr_path = "/dev/null";
-    long timeout_ms = 0;
-    int i = 1;
-    int cmd_at = -1;
+static long parse_timeout_ms(const char *text) {
+    char *end = NULL;
+    long value;
+    errno = 0;
+    value = strtol(text, &end, 10);
+    if (errno != 0 || end == text || end == NULL || *end != '\0' || value < 0) {
+        die("timeout-ms must be a non-negative integer");
+    }
+    return value;
+}
 
+static void child_fail(int err_fd, int code) {
+    int saved = errno;
+    ssize_t wrote = write(err_fd, &saved, sizeof(saved));
+    (void)wrote;
+    _exit(code);
+}
+
+static void kill_child_group(pid_t pid) {
+    kill(-pid, SIGKILL);
+    kill(pid, SIGKILL);
+}
+
+static int wait_for_child(pid_t pid, long timeout_ms, double t0, int *status,
+                          struct rusage *usage, int *timed_out) {
+    *timed_out = 0;
+    for (;;) {
+        pid_t waited = wait4(pid, status, WNOHANG, usage);
+        if (waited == pid) {
+            return 0;
+        }
+        if (waited < 0 && errno != EINTR) {
+            die_errno("wait4");
+        }
+        int poll_ms = -1;
+        if (timeout_ms > 0) {
+            double elapsed = monotonic_ms() - t0;
+            if (elapsed >= (double)timeout_ms) {
+                *timed_out = 1;
+                kill_child_group(pid);
+                do {
+                    waited = wait4(pid, status, 0, usage);
+                } while (waited < 0 && errno == EINTR);
+                if (waited < 0) {
+                    die_errno("wait4");
+                }
+                return 0;
+            }
+            poll_ms = (int)((double)timeout_ms - elapsed);
+            if (poll_ms < 1) {
+                poll_ms = 1;
+            }
+        }
+        struct pollfd pfd;
+        pfd.fd = g_sigchld_pipe[0];
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (poll(&pfd, 1, poll_ms) < 0 && errno != EINTR) {
+            die_errno("poll");
+        }
+        drain_sigchld_pipe();
+    }
+}
+
+struct cli_opts {
+    const char *out_path;
+    const char *cwd;
+    const char *stdout_path;
+    const char *stderr_path;
+    long timeout_ms;
+    int cmd_at;
+};
+
+static void parse_cli(int argc, char **argv, struct cli_opts *opts) {
+    int i = 1;
+    opts->out_path = NULL;
+    opts->cwd = NULL;
+    opts->stdout_path = "/dev/null";
+    opts->stderr_path = "/dev/null";
+    opts->timeout_ms = 0;
+    opts->cmd_at = -1;
     while (i < argc) {
         if (strcmp(argv[i], "--") == 0) {
-            cmd_at = i + 1;
+            opts->cmd_at = i + 1;
             break;
         }
         if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
-            out_path = argv[++i];
+            opts->out_path = argv[++i];
         } else if (strcmp(argv[i], "--cwd") == 0 && i + 1 < argc) {
-            cwd = argv[++i];
+            opts->cwd = argv[++i];
         } else if (strcmp(argv[i], "--stdout") == 0 && i + 1 < argc) {
-            stdout_path = argv[++i];
+            opts->stdout_path = argv[++i];
         } else if (strcmp(argv[i], "--stderr") == 0 && i + 1 < argc) {
-            stderr_path = argv[++i];
+            opts->stderr_path = argv[++i];
         } else if (strcmp(argv[i], "--timeout-ms") == 0 && i + 1 < argc) {
-            timeout_ms = strtol(argv[++i], NULL, 10);
-            if (timeout_ms < 0) {
-                die("timeout-ms must be >= 0");
-            }
+            opts->timeout_ms = parse_timeout_ms(argv[++i]);
         } else {
             die("unknown or incomplete flag");
         }
         i++;
     }
-    if (cmd_at < 0 || cmd_at >= argc) {
+    if (opts->cmd_at < 0 || opts->cmd_at >= argc) {
         die("missing command after --");
+    }
+}
+
+int main(int argc, char **argv) {
+    struct cli_opts opts;
+    int err_pipe[2];
+    int exec_errno = 0;
+    ssize_t err_n;
+
+    parse_cli(argc, argv, &opts);
+    install_sigchld_pipe();
+    if (pipe(err_pipe) != 0) {
+        die_errno("exec pipe");
+    }
+    if (set_cloexec(err_pipe[1]) != 0) {
+        die_errno("exec pipe cloexec");
     }
 
     double t0 = monotonic_ms();
@@ -136,69 +273,49 @@ int main(int argc, char **argv) {
         die_errno("fork");
     }
     if (pid == 0) {
+        close(err_pipe[0]);
         if (setpgid(0, 0) != 0) {
-            _exit(127);
+            child_fail(err_pipe[1], 127);
         }
-        if (cwd != NULL && chdir(cwd) != 0) {
-            _exit(127);
+        if (opts.cwd != NULL && chdir(opts.cwd) != 0) {
+            child_fail(err_pipe[1], 127);
         }
-        if (redirect_path(stdout_path, STDOUT_FILENO) != 0) {
-            _exit(127);
+        if (redirect_path(opts.stdout_path, STDOUT_FILENO) != 0) {
+            child_fail(err_pipe[1], 127);
         }
-        if (redirect_path(stderr_path, STDERR_FILENO) != 0) {
-            _exit(127);
+        if (redirect_path(opts.stderr_path, STDERR_FILENO) != 0) {
+            child_fail(err_pipe[1], 127);
         }
-        execvp(argv[cmd_at], &argv[cmd_at]);
-        _exit(127);
+        execvp(argv[opts.cmd_at], &argv[opts.cmd_at]);
+        child_fail(err_pipe[1], 127);
     }
+    close(err_pipe[1]);
     if (setpgid(pid, pid) != 0 && errno != EACCES && errno != ESRCH) {
         /* Child may already have exec'd; ignore benign races. */
     }
+    err_n = read(err_pipe[0], &exec_errno, sizeof(exec_errno));
+    close(err_pipe[0]);
+    if (err_n < 0) {
+        die_errno("exec pipe read");
+    }
+    if (err_n > 0) {
+        fprintf(stderr, "rss_measure: child setup or exec failed: %s\n",
+                strerror(exec_errno));
+    }
 
     int status = 0;
+    int timed_out = 0;
     struct rusage usage;
     memset(&usage, 0, sizeof(usage));
-    for (;;) {
-        pid_t waited;
-        if (timeout_ms > 0) {
-            waited = wait4(pid, &status, WNOHANG, &usage);
-            if (waited == 0) {
-                double elapsed = monotonic_ms() - t0;
-                if (elapsed >= (double)timeout_ms) {
-                    kill(-pid, SIGKILL);
-                    kill(pid, SIGKILL);
-                    do {
-                        waited = wait4(pid, &status, 0, &usage);
-                    } while (waited < 0 && errno == EINTR);
-                    break;
-                }
-                struct timespec nap = {0, 10 * 1000 * 1000};
-                nanosleep(&nap, NULL);
-                continue;
-            }
-        } else {
-            waited = wait4(pid, &status, 0, &usage);
-        }
-        if (waited < 0 && errno == EINTR) {
-            continue;
-        }
-        if (waited < 0) {
-            die_errno("wait4");
-        }
-        break;
-    }
+    wait_for_child(pid, opts.timeout_ms, t0, &status, &usage, &timed_out);
 
     double wall_ms = monotonic_ms() - t0;
-    int exit_code = map_status(status);
-    if (timeout_ms > 0 && (monotonic_ms() - t0) >= (double)timeout_ms &&
-        !WIFEXITED(status) && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL) {
-        exit_code = 124;
-    }
+    int exit_code = timed_out ? 124 : map_status(status);
     long rss_kb = maxrss_kb(&usage);
 
     FILE *fp = stdout;
-    if (out_path != NULL) {
-        fp = fopen(out_path, "w");
+    if (opts.out_path != NULL) {
+        fp = fopen(opts.out_path, "w");
         if (fp == NULL) {
             die_errno("open --out");
         }
