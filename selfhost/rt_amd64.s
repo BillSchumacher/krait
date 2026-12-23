@@ -318,9 +318,7 @@ krait_sys_spawn:
     leaq .Lpath_name(%rip), %rdi
     call getenv@PLT
     testq %rax, %rax
-    jz .Lresolve_def
-    cmpb $0, (%rax)
-    jne .Lresolve_walk
+    jnz .Lresolve_walk
 .Lresolve_def:
     leaq .Ldef_path(%rip), %rax
 .Lresolve_walk:

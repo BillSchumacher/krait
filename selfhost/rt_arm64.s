@@ -299,9 +299,7 @@ krait_sys_spawn:
     adrp x0, .Lpath_name
     add x0, x0, :lo12:.Lpath_name
     bl getenv
-    cbz x0, .Lresolve_def
-    ldrb w1, [x0]
-    cbnz w1, .Lresolve_walk
+    cbnz x0, .Lresolve_walk
 .Lresolve_def:
     adrp x0, .Ldef_path
     add x0, x0, :lo12:.Ldef_path

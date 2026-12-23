@@ -142,7 +142,7 @@ static char *resolve_script(const char *path, int *owned) {
         return (char *)path;
     }
     penv = getenv("PATH");
-    if (penv == 0 || penv[0] == 0) {
+    if (penv == 0) {
         penv = "/bin:/usr/bin";
     }
     p = penv;

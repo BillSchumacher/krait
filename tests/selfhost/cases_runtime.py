@@ -707,3 +707,53 @@ def test_runtime_sys_spawn_noshebang_path_lookup(tmp: pathlib.Path) -> None:
         extra_args=["44"],
         env=env_shadow,
     )
+
+
+def test_runtime_sys_spawn_noshebang_empty_path(tmp: pathlib.Path) -> None:
+    """PATH='' and empty ':' components mean '.'; only unset PATH uses /bin:/usr/bin."""
+    cwd = tmp / "empty_path_cwd"
+    cwd.mkdir()
+    write_exec(cwd / "krait_empty_path_script", "exit $1\n")
+    missing = tmp / "empty_path_missing"
+    missing.mkdir()
+
+    env_empty = os.environ.copy()
+    env_empty["PATH"] = ""
+    run_spawn_expect(
+        tmp,
+        "enoexec_path_empty",
+        "krait_empty_path_script",
+        44,
+        extra_args=["44"],
+        cwd=cwd,
+        env=env_empty,
+    )
+
+    env_unset = os.environ.copy()
+    env_unset.pop("PATH", None)
+    run_spawn_expect(
+        tmp,
+        "enoexec_path_unset",
+        "krait_empty_path_script",
+        127,
+        extra_args=["44"],
+        cwd=cwd,
+        env=env_unset,
+    )
+
+    for name, path_value in (
+        ("enoexec_path_lead_colon", f":{missing}"),
+        ("enoexec_path_trail_colon", f"{missing}:"),
+        ("enoexec_path_mid_colon", f"{missing}::{missing}"),
+    ):
+        env_colon = os.environ.copy()
+        env_colon["PATH"] = path_value
+        run_spawn_expect(
+            tmp,
+            name,
+            "krait_empty_path_script",
+            44,
+            extra_args=["44"],
+            cwd=cwd,
+            env=env_colon,
+        )
