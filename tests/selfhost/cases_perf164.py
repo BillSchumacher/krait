@@ -12,6 +12,7 @@ import pathlib
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 from harness import KRAIT, LINK_FLAG, ROOT, TARGET_ARGS
@@ -399,38 +400,6 @@ def _compile_patched_launcher(
     return binary
 
 
-def _is_setpgid_race_error(exc: BaseException) -> bool:
-    """True only for the Darwin concurrent setpgid race surface (issue #212)."""
-    return "failed at setpgid" in str(exc)
-
-
-def _measure_true_timed_untimed_retry_setpgid(
-    launcher: pathlib.Path, tmp: pathlib.Path, *, rounds: int = 5, attempts: int = 5
-) -> tuple[list[float], list[float]]:
-    """Retry Darwin setpgid EPERM races that can hit a freshly compiled launcher.
-
-    Temporary until issue #212 hardens scripts/rss_measure.c; remove with that fix.
-    """
-    last_err: Exception | None = None
-    for attempt in range(attempts):
-        try:
-            return _measure_true_timed_untimed(
-                launcher, tmp / f"try-{attempt}", rounds=rounds
-            )
-        except AssertionError as exc:
-            last_err = exc
-            if not _is_setpgid_race_error(exc):
-                raise
-            print(
-                f"warning: retrying injected launcher after setpgid race "
-                f"(attempt {attempt + 1}/{attempts}): {exc}",
-                file=sys.stderr,
-            )
-    raise AssertionError(
-        f"injected launcher kept failing setpgid after {attempts} attempts: {last_err}"
-    )
-
-
 def test_rss_compile_patched_launcher_leaves_source_untouched(tmp: pathlib.Path) -> None:
     """Patched compile must not mutate rss.SOURCE (suite runs threaded)."""
     rss = _load_rss()
@@ -451,25 +420,36 @@ def test_rss_compile_patched_launcher_leaves_source_untouched(tmp: pathlib.Path)
         ),
         encoding="utf-8",
     )
-    binary = _compile_patched_launcher(rss, patched_src, build)
+    # Concurrent sampler (PR #211 R4): SOURCE must stay identity-stable while
+    # compile runs, not only after it returns.
+    samples: list[bool] = []
+    stop = threading.Event()
+
+    def _sample_source() -> None:
+        while not stop.is_set():
+            samples.append(rss.SOURCE is before)
+
+    sampler = threading.Thread(target=_sample_source, name="rss-source-guard", daemon=True)
+    sampler.start()
+    try:
+        binary = _compile_patched_launcher(rss, patched_src, build)
+    finally:
+        stop.set()
+        sampler.join(timeout=5.0)
+    if not samples:
+        raise AssertionError("SOURCE sampler collected no concurrent samples")
+    if not all(samples):
+        bad = sum(1 for ok in samples if not ok)
+        raise AssertionError(
+            f"rss.SOURCE mutated transiently during patched compile "
+            f"({bad}/{len(samples)} samples)"
+        )
     if rss.SOURCE is not before or rss.SOURCE != RSS_C:
         raise AssertionError(
             f"rss.SOURCE mutated during patched compile: before={before} after={rss.SOURCE}"
         )
     if not binary.is_file():
         raise AssertionError("patched compile wrote no binary")
-    # Non-setpgid AssertionError must not be retried as a Darwin race.
-    try:
-        raise AssertionError("launcher exited 126: unrelated setpgid mention only")
-    except AssertionError as exc:
-        if _is_setpgid_race_error(exc):
-            raise AssertionError("bare 'setpgid' must not match race retry") from exc
-    race = AssertionError(
-        "launcher exited 126: rss_measure: child setup or exec failed at setpgid: "
-        "Operation not permitted"
-    )
-    if not _is_setpgid_race_error(race):
-        raise AssertionError("expected 'failed at setpgid' to match race retry")
 
 
 def test_rss_timed_overhead_catches_injected_wait_sleep(tmp: pathlib.Path) -> None:
@@ -507,9 +487,7 @@ def test_rss_timed_overhead_catches_injected_wait_sleep(tmp: pathlib.Path) -> No
         raise AssertionError(
             f"rss.SOURCE mutated during injected compile: {rss.SOURCE!r}"
         )
-    untimed, timed = _measure_true_timed_untimed_retry_setpgid(
-        binary, tmp / "inj", rounds=3
-    )
+    untimed, timed = _measure_true_timed_untimed(binary, tmp / "inj", rounds=3)
     try:
         _assert_fast_timed_overhead(untimed, timed)
     except AssertionError as exc:
