@@ -256,28 +256,85 @@ fn list_tags_in(dir: str, dst: &mut Buf) -> i32 {
     0
 }
 
+fn tag_from_ls_remote_line(line: str) -> str {
+    let mut tab: usize = 0;
+    let mut found: i32 = 0;
+    let mut i: usize = 0;
+    while i < str_len(line) {
+        if str_byte(line, i) == 9 {
+            tab = i;
+            found = 1;
+        }
+        i = i + 1;
+    }
+    if found == 0 { return ""; }
+    let refn: str = slice_after(line, tab + 1);
+    if starts_with(refn, "refs/tags/") == 0 { return ""; }
+    slice_after(refn, 10)
+}
+
+fn slice_after(s: str, start: usize) -> str {
+    let mut b: Buf = buf_new();
+    let mut i: usize = start;
+    while i < str_len(s) {
+        buf_push(&mut b, str_byte(s, i));
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn starts_with(s: str, lit: str) -> i32 {
+    if str_len(s) < str_len(lit) { return 0; }
+    let mut i: usize = 0;
+    while i < str_len(lit) {
+        if str_byte(s, i) != str_byte(lit, i) { return 0; }
+        i = i + 1;
+    }
+    1
+}
+
+// List tags from git ls-remote --tags --refs <url-or-path>.
+fn list_tags_remote(url: str, dst: &mut Buf) -> i32 {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "git ls-remote --tags --refs ");
+    emit_str(&mut cmd, quote(url));
+    let outp: str = ".krait-cache/git-ls-remote.txt";
+    let mut full: Buf = buf_new();
+    emit_str(&mut full, "( ");
+    emit_str(&mut full, buf_str(&cmd));
+    emit_str(&mut full, " ) > ");
+    emit_str(&mut full, quote(outp));
+    emit_str(&mut full, " 2>/dev/null");
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-c");
+    push_arg(&mut args, buf_str(&full));
+    if exec("/bin/sh", &args) != 0 { return 1; }
+    if file_ok(outp) == 0 { return 1; }
+    let src: str = read_file(outp);
+    let mut lines: Buf = buf_new();
+    split_lines(src, &mut lines);
+    let n: usize = text_count(&lines);
+    let mut i: usize = 0;
+    while i < n {
+        let tag: str = tag_from_ls_remote_line(text_at(&lines, i));
+        if str_len(tag) != 0 { push_text(dst, tag); }
+        i = i + 1;
+    }
+    0
+}
+
 struct TagPick {
     tag: str,
     code: i32,
 }
 
-// Pick the highest tag that satisfies range.
-// code: 0 ok, 2 malformed range, 3 malformed version, 8 unsatisfiable.
-fn best_tag_for(dir: str, range: str) -> TagPick {
-    let status: i32 = ver_range::range_status(range);
-    if status != 0 {
-        return TagPick { tag: "", code: status };
-    }
-    let mut tags: Buf = buf_new();
-    if list_tags_in(dir, &mut tags) != 0 {
-        return TagPick { tag: "", code: 8 };
-    }
-    let n: usize = text_count(&tags);
+fn pick_best_tag(tags: &Buf, range: str) -> TagPick {
+    let n: usize = text_count(tags);
     let mut best: str = "";
     let mut best_ver: Ver = ver_range::bad_ver();
     let mut i: usize = 0;
     while i < n {
-        let tag: str = text_at(&tags, i);
+        let tag: str = text_at(tags, i);
         if is_tag(tag) == 1 {
             if ver_range::matches_range(tag, range) == 1 {
                 let cur: Ver = ver_range::parse_tag(tag);
@@ -293,4 +350,31 @@ fn best_tag_for(dir: str, range: str) -> TagPick {
         return TagPick { tag: best, code: 0 };
     }
     TagPick { tag: "", code: 8 }
+}
+
+// Pick the highest tag that satisfies range from a local checkout.
+// code: 0 ok, 2 malformed range, 3 malformed version, 8 unsatisfiable.
+fn best_tag_for(dir: str, range: str) -> TagPick {
+    let status: i32 = ver_range::range_status(range);
+    if status != 0 {
+        return TagPick { tag: "", code: status };
+    }
+    let mut tags: Buf = buf_new();
+    if list_tags_in(dir, &mut tags) != 0 {
+        return TagPick { tag: "", code: 8 };
+    }
+    pick_best_tag(&tags, range)
+}
+
+// Pick the highest tag that satisfies range via git ls-remote.
+fn best_tag_for_url(url: str, range: str) -> TagPick {
+    let status: i32 = ver_range::range_status(range);
+    if status != 0 {
+        return TagPick { tag: "", code: status };
+    }
+    let mut tags: Buf = buf_new();
+    if list_tags_remote(url, &mut tags) != 0 {
+        return TagPick { tag: "", code: 8 };
+    }
+    pick_best_tag(&tags, range)
 }

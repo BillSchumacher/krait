@@ -58,11 +58,18 @@ fn parse_num(s: str, start: usize) -> NumParse {
     }
     let mut v: i32 = 0;
     let mut i: usize = start;
+    let mut digits: usize = 0;
     while i < str_len(s) && is_digit(str_byte(s, i)) == 1 {
-        v = v * 10 + ((str_byte(s, i) - 48) as i32);
+        // Reject values that would overflow signed 32-bit multiply/add.
+        if digits >= 9 { return bad_num(); }
+        let d: i32 = (str_byte(s, i) - 48) as i32;
+        if v > 214748364 { return bad_num(); }
+        if v == 214748364 && d > 7 { return bad_num(); }
+        v = v * 10 + d;
+        digits = digits + 1;
         i = i + 1;
     }
-    if i == start { return bad_num(); }
+    if digits == 0 { return bad_num(); }
     NumParse { val: v, end: i, ok: 1 }
 }
 
@@ -148,14 +155,17 @@ fn str_eq_lit(a: str, lit: str) -> i32 {
 }
 
 fn bump_major(v: Ver) -> Ver {
+    if v.major >= 2147483647 { return bad_ver(); }
     Ver { major: v.major + 1, minor: 0, patch: 0, rc: 0, ok: 1 }
 }
 
 fn bump_minor(v: Ver) -> Ver {
+    if v.minor >= 2147483647 { return bad_ver(); }
     Ver { major: v.major, minor: v.minor + 1, patch: 0, rc: 0, ok: 1 }
 }
 
 fn bump_patch(v: Ver) -> Ver {
+    if v.patch >= 2147483647 { return bad_ver(); }
     Ver { major: v.major, minor: v.minor, patch: v.patch + 1, rc: 0, ok: 1 }
 }
 
@@ -231,11 +241,13 @@ fn matches_bound(cand: Ver, b: Bound) -> i32 {
     if b.ok == 0 || cand.ok == 0 { return 0; }
     if str_eq_lit(b.op, "^") == 1 {
         let upper: Ver = caret_upper(b.ver);
+        if upper.ok == 0 { return 0; }
         if matches_op(cand, ">=", b.ver) == 0 { return 0; }
         return matches_op(cand, "<", upper);
     }
     if str_eq_lit(b.op, "~") == 1 {
         let upper: Ver = tilde_upper(b.ver);
+        if upper.ok == 0 { return 0; }
         if matches_op(cand, ">=", b.ver) == 0 { return 0; }
         return matches_op(cand, "<", upper);
     }

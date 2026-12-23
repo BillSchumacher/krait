@@ -408,17 +408,146 @@ def test_pkg_range_errors_and_prerelease_exclusion(tmp: pathlib.Path) -> None:
     if bad_ver.returncode == 0 or "malformed version" not in bad_ver.stderr:
         raise AssertionError(bad_ver.stderr)
 
+    (tmp / "krait.toml").write_text(
+        'name = "app"\n\n[dependencies]\n"github.com/example/core" = "=99999999999.0.0"\n',
+        encoding="utf-8",
+    )
+    overflow = _pkg(tmp, env)
+    if overflow.returncode == 0 or "malformed version" not in overflow.stderr:
+        raise AssertionError(overflow.stderr)
+    if overflow.returncode == 134 or "overflow" in overflow.stderr.lower():
+        raise AssertionError(f"version overflow should be a clean error:\n{overflow.stderr}")
+
+    _git(core, "tag", "v99999999999.0.0")
+    (tmp / "krait.toml").write_text(
+        'name = "app"\n\n[dependencies]\n"github.com/example/core" = ">=26.12.0"\n',
+        encoding="utf-8",
+    )
+    skip_huge = _pkg(tmp, env)
+    assert_ok(skip_huge, "skip oversized tag")
+    lock = (tmp / "krait.lock").read_text(encoding="utf-8")
+    if 'package_version = "v26.12.1"' not in lock:
+        raise AssertionError(lock)
+
+
+def test_pkg_range_resolves_without_pkg_root(tmp: pathlib.Path) -> None:
+    repos = tmp / "repos"
+    core = repos / "github.com" / "example" / "core"
+    _multi_tagged_repo(
+        core,
+        "github.com/example/core",
+        ["v26.12.0", "v26.12.1", "v27.1.0"],
+    )
+    home = tmp / "home"
+    home.mkdir()
+    conf = home / ".gitconfig"
+    conf.write_text(
+        f'[url "{repos.as_posix()}/"]\n\tinsteadOf = https://\n',
+        encoding="utf-8",
+    )
+    env = {
+        "HOME": str(home),
+        "GIT_CONFIG_GLOBAL": str(conf),
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    env.pop("KRAIT_PKG_ROOT", None)
+    # Ensure the child process does not inherit a host KRAIT_PKG_ROOT.
+    merged = os.environ.copy()
+    merged.update(env)
+    merged.pop("KRAIT_PKG_ROOT", None)
+
+    (tmp / "krait.toml").write_text(
+        'name = "app"\n\n[dependencies]\n"github.com/example/core" = "^26.12.0"\n',
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [KRAIT, "pkg"],
+        cwd=tmp,
+        env=merged,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert_ok(proc, "pkg range without KRAIT_PKG_ROOT")
+    lock = (tmp / "krait.lock").read_text(encoding="utf-8")
+    if 'package_version = "v26.12.1"' not in lock:
+        raise AssertionError(lock)
+
+
+def test_pkg_diamond_range_intersection_is_order_independent(tmp: pathlib.Path) -> None:
+    repos = tmp / "repos"
+    core = repos / "github.com" / "example" / "core"
+    _multi_tagged_repo(
+        core,
+        "github.com/example/core",
+        ["v26.12.0", "v26.12.1", "v26.13.0", "v27.1.0"],
+    )
+    env = {"KRAIT_PKG_ROOT": str(repos)}
     util = tmp / "deps" / "util"
     util.mkdir(parents=True)
+
+    def run_diamond(app_toml: str, want: str, label: str) -> None:
+        (tmp / "krait.toml").write_text(app_toml, encoding="utf-8")
+        proc = _pkg(tmp, env)
+        assert_ok(proc, label)
+        lock = (tmp / "krait.lock").read_text(encoding="utf-8")
+        if f'package_version = "{want}"' not in lock:
+            raise AssertionError(f"{label} wanted {want}:\n{lock}")
+
     (util / "krait.toml").write_text(
         'name = "util"\n\n[dependencies]\n"github.com/example/core" = "^26.12.0"\n',
         encoding="utf-8",
     )
-    (tmp / "krait.toml").write_text(
+    run_diamond(
         'name = "app"\n\n[dependencies]\nutil = "deps/util"\n'
         '"github.com/example/core" = "=26.12.0"\n',
+        "v26.12.0",
+        "util-first pin intersection",
+    )
+    run_diamond(
+        'name = "app"\n\n[dependencies]\n'
+        '"github.com/example/core" = "=26.12.0"\n'
+        "util = \"deps/util\"\n",
+        "v26.12.0",
+        "app-first pin intersection",
+    )
+    run_diamond(
+        'name = "app"\n\n[dependencies]\nutil = "deps/util"\n'
+        '"github.com/example/core" = ">=26.12.1"\n',
+        "v26.13.0",
+        "util-first lower-bound intersection",
+    )
+    run_diamond(
+        'name = "app"\n\n[dependencies]\n'
+        '"github.com/example/core" = ">=26.12.1"\n'
+        "util = \"deps/util\"\n",
+        "v26.13.0",
+        "app-first lower-bound intersection",
+    )
+
+    (util / "krait.toml").write_text(
+        'name = "util"\n\n[dependencies]\n"github.com/example/core" = "=26.12.0"\n',
         encoding="utf-8",
     )
-    conflict = _pkg(tmp, env)
-    if conflict.returncode == 0 or "dependency version conflict" not in conflict.stderr:
-        raise AssertionError(conflict.stderr)
+    for app_toml, label in (
+        (
+            'name = "app"\n\n[dependencies]\nutil = "deps/util"\n'
+            '"github.com/example/core" = "=26.12.1"\n',
+            "util-first unsatisfiable",
+        ),
+        (
+            'name = "app"\n\n[dependencies]\n'
+            '"github.com/example/core" = "=26.12.1"\n'
+            "util = \"deps/util\"\n",
+            "app-first unsatisfiable",
+        ),
+    ):
+        (tmp / "krait.toml").write_text(app_toml, encoding="utf-8")
+        conflict = _pkg(tmp, env)
+        if conflict.returncode == 0:
+            raise AssertionError(f"{label} should fail")
+        if (
+            "dependency version conflict" not in conflict.stderr
+            and "unsatisfiable version constraint" not in conflict.stderr
+        ):
+            raise AssertionError(f"{label}: {conflict.stderr}")

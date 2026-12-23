@@ -122,6 +122,7 @@ struct PkgState {
     stack: Buf,
     names: Buf,
     versions: Buf,
+    constraints: Buf,
     commits: Buf,
     hashes: Buf,
     paths: Buf,
@@ -322,7 +323,7 @@ fn locked_sha256(name: str, version: str) -> str {
     ""
 }
 
-fn note_dep(st: &mut PkgState, name: str, version: str, commit: str, hash: str, path: str) -> i32 {
+fn note_dep(st: &mut PkgState, name: str, version: str, constraint: str, commit: str, hash: str, path: str) -> i32 {
     let n: usize = text_count(&st.names);
     let mut i: usize = 0;
     while i < n {
@@ -336,26 +337,89 @@ fn note_dep(st: &mut PkgState, name: str, version: str, commit: str, hash: str, 
     }
     push_text(&mut st.names, name);
     push_text(&mut st.versions, version);
+    push_text(&mut st.constraints, constraint);
     push_text(&mut st.commits, commit);
     push_text(&mut st.hashes, hash);
     push_text(&mut st.paths, path);
     0
 }
 
-fn existing_version(st: &PkgState, name: str) -> str {
+fn dep_index(st: &PkgState, name: str) -> i32 {
     let n: usize = text_count(&st.names);
     let mut i: usize = 0;
     while i < n {
-        if str_eq(text_at(&st.names, i), name) { return text_at(&st.versions, i); }
+        if str_eq(text_at(&st.names, i), name) { return i as i32; }
         i = i + 1;
     }
-    ""
+    0 - 1
+}
+
+fn existing_version(st: &PkgState, name: str) -> str {
+    let idx: i32 = dep_index(st, name);
+    if idx < 0 { return ""; }
+    text_at(&st.versions, idx as usize)
+}
+
+fn existing_constraint(st: &PkgState, name: str) -> str {
+    let idx: i32 = dep_index(st, name);
+    if idx < 0 { return ""; }
+    text_at(&st.constraints, idx as usize)
+}
+
+fn join_spec(a: str, b: str) -> str {
+    if str_len(a) == 0 { return b; }
+    if str_len(b) == 0 { return a; }
+    let mut out: Buf = buf_new();
+    emit_str(&mut out, a);
+    buf_push(&mut out, 44);
+    emit_str(&mut out, b);
+    buf_str(&out)
+}
+
+fn rebuild_text_at(src: &Buf, want: usize, value: str) -> Buf {
+    let n: usize = text_count(src);
+    let mut out: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < n {
+        if i == want {
+            push_text(&mut out, value);
+        } else {
+            push_text(&mut out, text_at(src, i));
+        }
+        i = i + 1;
+    }
+    out
+}
+
+fn set_constraint(st: &mut PkgState, name: str, constraint: str) {
+    let idx: i32 = dep_index(st, name);
+    if idx < 0 { return; }
+    st.constraints = rebuild_text_at(&st.constraints, idx as usize, constraint);
+}
+
+fn update_dep(st: &mut PkgState, name: str, version: str, constraint: str, commit: str, hash: str, path: str) -> i32 {
+    let idx: i32 = dep_index(st, name);
+    if idx < 0 { return 1; }
+    let i: usize = idx as usize;
+    st.versions = rebuild_text_at(&st.versions, i, version);
+    st.constraints = rebuild_text_at(&st.constraints, i, constraint);
+    st.commits = rebuild_text_at(&st.commits, i, commit);
+    st.hashes = rebuild_text_at(&st.hashes, i, hash);
+    st.paths = rebuild_text_at(&st.paths, i, path);
+    0
 }
 
 fn module_src(module: str) -> str {
     let root: str = pkg_root();
     if str_len(root) == 0 { return ""; }
     join_path(root, module)
+}
+
+fn module_https(module: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "https://");
+    emit_str(&mut b, module);
+    buf_str(&b)
 }
 
 // Map ver_range / best_tag codes onto pkg resolve codes.
@@ -376,10 +440,10 @@ fn resolve_spec_tag(module: str, spec: str) -> TagPick {
         return TagPick { tag: "", code: status };
     }
     let src: str = module_src(module);
-    if str_len(src) == 0 {
-        return TagPick { tag: "", code: 8 };
+    if str_len(src) != 0 {
+        return ver::best_tag_for(src, spec);
     }
-    ver::best_tag_for(src, spec)
+    ver::best_tag_for_url(module_https(module), spec)
 }
 
 fn parent_dir(path: str) -> str {
@@ -457,7 +521,9 @@ fn resolve_path(dir: str, key: str, rel: str, st: &mut PkgState) -> i32 {
     let commit: str = ver::commit_in(child);
     let mut hash: str = "";
     if str_len(commit) != 0 { hash = ver::tree_sha256(child); }
-    let seen: i32 = note_dep(st, child_name, tag, commit, hash, child);
+    let mut pin: str = "";
+    if str_len(tag) != 0 { pin = tag; }
+    let seen: i32 = note_dep(st, child_name, tag, pin, commit, hash, child);
     if seen == 1 { return 4; }
     if seen == 0 {
         let nested: i32 = resolve_dir(child, child_name, st);
@@ -466,18 +532,7 @@ fn resolve_path(dir: str, key: str, rel: str, st: &mut PkgState) -> i32 {
     0
 }
 
-fn resolve_git(key: str, spec: str, st: &mut PkgState) -> i32 {
-    let have: str = existing_version(st, key);
-    if str_len(have) != 0 {
-        let m: i32 = ver_range::matches_range(have, spec);
-        if m == 1 { return 0; }
-        if m == 2 { return 7; }
-        if m == 3 { return 5; }
-        return 4;
-    }
-    let picked: TagPick = resolve_spec_tag(key, spec);
-    if str_len(picked.tag) == 0 { return range_fail(picked.code); }
-    let tag: str = picked.tag;
+fn install_git_tag(key: str, tag: str, constraint: str, st: &mut PkgState, replace: i32) -> i32 {
     let child: str = fetch_tag(key, tag);
     if str_len(child) == 0 { return 1; }
     let child_src: str = read_file(manifest_path(child));
@@ -491,13 +546,37 @@ fn resolve_git(key: str, spec: str, st: &mut PkgState) -> i32 {
         let checked: i32 = checksum_or_warn(st);
         if checked != 0 { return checked; }
     }
-    let seen: i32 = note_dep(st, child_name, tag, commit, hash, child);
+    if replace == 1 {
+        if update_dep(st, child_name, tag, constraint, commit, hash, child) != 0 { return 1; }
+        return 0;
+    }
+    let seen: i32 = note_dep(st, child_name, tag, constraint, commit, hash, child);
     if seen == 1 { return 4; }
     if seen == 0 {
         let nested: i32 = resolve_dir(child, child_name, st);
         if nested != 0 { return nested; }
     }
     0
+}
+
+fn resolve_git(key: str, spec: str, st: &mut PkgState) -> i32 {
+    let prev: str = existing_constraint(st, key);
+    let combined: str = join_spec(prev, spec);
+    let picked: TagPick = resolve_spec_tag(key, combined);
+    if str_len(picked.tag) == 0 {
+        if picked.code == 2 || picked.code == 3 { return range_fail(picked.code); }
+        if str_len(existing_version(st, key)) != 0 { return 4; }
+        return range_fail(picked.code);
+    }
+    let have: str = existing_version(st, key);
+    if str_len(have) != 0 {
+        if str_eq(have, picked.tag) {
+            set_constraint(st, key, combined);
+            return 0;
+        }
+        return install_git_tag(key, picked.tag, combined, st, 1);
+    }
+    install_git_tag(key, picked.tag, combined, st, 0)
 }
 
 fn resolve_dep(dir: str, key: str, rel: str, st: &mut PkgState) -> i32 {
@@ -570,7 +649,7 @@ fn run() -> i32 {
     let name: str = manifest_field(src, "name");
     if str_len(name) == 0 { return fail("krait.toml needs name"); }
     let _ready: i32 = ver::ensure_cache();
-    let mut st: PkgState = PkgState { stack: buf_new(), names: buf_new(), versions: buf_new(), commits: buf_new(), hashes: buf_new(), paths: buf_new(), warn: wants_warn() };
+    let mut st: PkgState = PkgState { stack: buf_new(), names: buf_new(), versions: buf_new(), constraints: buf_new(), commits: buf_new(), hashes: buf_new(), paths: buf_new(), warn: wants_warn() };
     let resolved: i32 = resolve_dir("", name, &mut st);
     if resolved == 3 { return fail("dependency cycle"); }
     if resolved == 4 { return fail("dependency version conflict"); }
