@@ -295,7 +295,11 @@ fn reserved_type(c: &Cc, name: usize) -> bool {
     if reserved_word(c, name, "Buf") { return true; }
     if reserved_word(c, name, "Tensor") { return true; }
     if reserved_word(c, name, "DeviceTensor") { return true; }
-    reserved_word(c, name, "Simd")
+    if reserved_word(c, name, "Simd") { return true; }
+    if reserved_word(c, name, "Future") { return true; }
+    if reserved_word(c, name, "PinnedFuture") { return true; }
+    if reserved_word(c, name, "MappedSlice") { return true; }
+    reserved_word(c, name, "SealedSlice")
 }
 
 fn reserved_glob(c: &Cc, name: usize) -> bool {

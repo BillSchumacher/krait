@@ -6,9 +6,11 @@ License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
 from __future__ import annotations
 
 import pathlib
+import re
 
 from harness import (
     LINK_FLAG,
+    ROOT,
     TARGET_ARGS,
     assert_err_contains,
     assert_ok,
@@ -285,10 +287,11 @@ def test_single_item_use_does_not_chase_reexports(tmp: pathlib.Path) -> None:
 def test_glob_skips_reserved_names(tmp: pathlib.Path) -> None:
     write_file(
         tmp / "m.kr",
+        "struct Buf { n: i32 }\n"
         "fn str_len() -> i32 { 3 }\n"
         "fn i32() -> i32 { 4 }\n"
         "fn forall() -> i32 { 5 }\n"
-        "fn result() -> i32 { 6 }\n"
+        "fn result(x: i32) -> i32 { x }\n"
         "fn old() -> i32 { 8 }\n"
         "fn ok() -> i32 { 7 }\n",
     )
@@ -297,17 +300,19 @@ def test_glob_skips_reserved_names(tmp: pathlib.Path) -> None:
         "mod m;\nuse m::*;\n"
         "fn id(x: i32) -> i32 ensures { result == x } { x }\n"
         "fn main() -> i32 {\n"
-        "    if str_len(\"hi\") == 2 && id(1) == 1 && ok() == 7 { 0 } else { 1 }\n"
+        "    let mut b: Buf = buf_new();\n"
+        "    buf_push(&mut b, 1);\n"
+        "    if str_len(\"hi\") == 2 && id(1) == 1 && ok() == 7 && buf_len(&b) == 1 { 0 } else { 1 }\n"
         "}\n",
     )
     _check_ok(main, "N9 reserved glob keeps language names")
     proved = run_krait("prove", main)
     assert_ok(proved, "N9 prove reserved glob")
     build_and_run(tmp, "n9", main, extra=["--unproved"])
-    for name in ("result", "old", "i32"):
+    for name, call in (("result", "result(1)"), ("old", "old()"), ("i32", "i32()")):
         bare = write_file(
             tmp / f"bare_{name}.kr",
-            f"mod m;\nuse m::*;\nfn main() -> i32 {{ {name}() }}\n",
+            f"mod m;\nuse m::*;\nfn main() -> i32 {{ {call} }}\n",
         )
         assert_err_contains(run_krait("check", bare), "K0102", name, f"N9 unbound {name}")
     bare_forall = write_file(
@@ -319,9 +324,132 @@ def test_glob_skips_reserved_names(tmp: pathlib.Path) -> None:
         raise AssertionError("N9 glob must not bind forall as a callable import")
     qualified = write_file(
         tmp / "qual_forall.kr",
-        "mod m;\nfn main() -> i32 { if m::forall() == 5 { 0 } else { 1 } }\n",
+        "mod m;\nfn main() -> i32 { if m::forall() == 5 && m::result(1) == 1 { 0 } else { 1 } }\n",
     )
     _check_ok(qualified, "N9 qualified reserved export still resolves")
+    qualified_buf = write_file(
+        tmp / "qual_buf.kr",
+        "mod m;\nfn main() -> i32 {\n"
+        "    let b: m::Buf = m::Buf { n: 1 };\n"
+        "    if b.n == 1 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    _check_ok(qualified_buf, "N9 qualified Buf export still resolves")
+
+
+def _fn_body(src: str, name: str) -> str:
+    start = src.index(f"fn {name}(")
+    nxt = src.find("\nfn ", start + 1)
+    return src[start:] if nxt < 0 else src[start:nxt]
+
+
+def test_reserved_glob_covers_lexer_keywords_and_builtin_types(tmp: pathlib.Path) -> None:
+    del tmp
+    lex = (ROOT / "selfhost" / "lex.kr").read_text(encoding="utf-8")
+    cx_ty = (ROOT / "selfhost" / "cx_ty.kr").read_text(encoding="utf-8")
+    imp = (ROOT / "selfhost" / "imp.kr").read_text(encoding="utf-8")
+    keywords = set(re.findall(r'ident_is\(src, start, end, "([^"]+)"\)', _fn_body(lex, "keyword_kind")))
+    builtin_types = set(re.findall(r'name_eq_lit\(&c\.tab, id, "([^"]+)"\)', _fn_body(cx_ty, "parse_type")))
+    reserved_keywords = set(re.findall(r'reserved_word\(c, name, "([^"]+)"\)', _fn_body(imp, "reserved_keyword")))
+    reserved_types = set(re.findall(r'reserved_word\(c, name, "([^"]+)"\)', _fn_body(imp, "reserved_type")))
+    missing_keywords = sorted(keywords - reserved_keywords)
+    missing_types = sorted(builtin_types - reserved_types)
+    if missing_keywords or missing_types:
+        raise AssertionError(
+            "reserved glob set drifted from language sources: "
+            f"keywords={missing_keywords} types={missing_types}"
+        )
+
+
+def test_glob_skips_reserved_async_and_slice_types(tmp: pathlib.Path) -> None:
+    write_file(
+        tmp / "m.kr",
+        "pub struct Future { x: i32 }\n"
+        "pub struct PinnedFuture { x: i32 }\n"
+        "pub struct MappedSlice { x: i32 }\n"
+        "pub struct SealedSlice { x: i32 }\n"
+        "pub fn ok() -> i32 { 1 }\n",
+    )
+    future_main = write_file(
+        tmp / "future.kr",
+        "mod m;\nuse m::*;\n"
+        "async fn add(a: i32, b: i32) -> i32 { a + b }\n"
+        "fn main() -> i32 {\n"
+        "    let f: Future = add(2, 3);\n"
+        "    let pinned: PinnedFuture = pin(f);\n"
+        "    if block_on(pinned) == 5 && ok() == 1 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    _check_ok(future_main, "N9 Future and PinnedFuture keep builtin meaning")
+    build_and_run(tmp, "n9_future", future_main, extra=["--unproved"])
+
+    mapped = tmp / "slice.bin"
+    mapped.write_bytes(b"hello-map")
+    slice_main = write_file(
+        tmp / "slice.kr",
+        "mod m;\nuse m::*;\n"
+        "fn main() -> i32 {\n"
+        f"    let path: str = \"{mapped}\";\n"
+        "    let opened: usize = map_open(path);\n"
+        "    if opened == 0 { return 1; }\n"
+        "    let slice: MappedSlice = map_slice();\n"
+        "    let sealed: SealedSlice = slice_seal(slice);\n"
+        "    if slice_len(sealed) == 0 { return 2; }\n"
+        "    if sealed[0] != 104 { return 3; }\n"
+        "    if ok() == 1 { 0 } else { 4 }\n"
+        "}\n",
+    )
+    _check_ok(slice_main, "N9 MappedSlice and SealedSlice keep builtin meaning")
+    build_and_run(tmp, "n9_slice", slice_main, extra=["--unproved"])
+
+    no_glob = write_file(
+        tmp / "no_glob.kr",
+        "mod m;\n"
+        "async fn add(a: i32, b: i32) -> i32 { a + b }\n"
+        "fn main() -> i32 {\n"
+        "    let f: Future = add(2, 3);\n"
+        "    if block_on(pin(f)) == 5 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    _check_ok(no_glob, "N9 Future works without glob")
+    qualified = write_file(
+        tmp / "qual_future.kr",
+        "mod m;\nfn main() -> i32 {\n"
+        "    let f: m::Future = m::Future { x: 1 };\n"
+        "    if f.x == 1 { 0 } else { 1 }\n"
+        "}\n",
+    )
+    _check_ok(qualified, "N9 qualified Future export still resolves")
+
+
+def _predictable_list_tmp(dir_path: str) -> pathlib.Path:
+    sanitized = dir_path.replace("/", "_")
+    return pathlib.Path(f"/tmp/krait-ls-{sanitized}.txt")
+
+
+def test_directory_listing_temp_path_is_unique(tmp: pathlib.Path) -> None:
+    math = tmp / "math"
+    math.mkdir()
+    write_file(math / "add.kr", "fn add(x: i32, y: i32) -> i32 { x + y }\n")
+    main = write_file(
+        tmp / "main.kr",
+        "mod math;\nfn main() -> i32 { if math::add(1, 2) == 3 { 0 } else { 1 } }\n",
+    )
+    predictable = _predictable_list_tmp(str(math))
+    if predictable.exists():
+        if predictable.is_dir():
+            predictable.rmdir()
+        else:
+            predictable.unlink()
+    predictable.mkdir()
+    try:
+        _check_ok(main, "directory listing ignores predictable temp path")
+        build_and_run(tmp, "list_tmp", main, extra=["--unproved"])
+    finally:
+        if predictable.is_dir():
+            predictable.rmdir()
+        elif predictable.exists():
+            predictable.unlink()
 
 
 def test_glob_does_not_chase_reexports(tmp: pathlib.Path) -> None:
