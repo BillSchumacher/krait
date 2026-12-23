@@ -241,14 +241,14 @@ def _median(values: list[float]) -> float:
     return ordered[len(ordered) // 2]
 
 
-def _timed_overhead_budget_ms(untimed_ms: float) -> float:
-    """Allow ~10 ms macOS load jitter; still catch 20 ms+ poll-sleep inflation.
+def _timed_overhead_budget_ms() -> float:
+    """Fixed 15 ms paired-delta budget for timed vs untimed /bin/true.
 
-    Absolute floor 15 ms covers fast hosts where untimed /bin/true is ~1 ms.
-    Scaling with untimed_ms covers darwin-arm64 CI where /bin/true itself is
-    ~23-26 ms under parallel load (issue #204 Part 1 flake deltas were 3-9 ms).
+    Clears the worst recorded darwin-arm64 flake (~9.285 ms) with ~5.7 ms
+    headroom, and fails closed on >=15 ms timed-path inflation on any host
+    (a scaled 0.75*untimed budget exceeded 20 ms near untimed≈27 ms).
     """
-    return max(15.0, 0.75 * untimed_ms)
+    return 15.0
 
 
 def _assert_fast_timed_overhead(
@@ -266,7 +266,7 @@ def _assert_fast_timed_overhead(
     delta = _median(pair_deltas)
     untimed_ms = _median(untimed)
     timed_ms = _median(timed)
-    budget = _timed_overhead_budget_ms(untimed_ms)
+    budget = _timed_overhead_budget_ms()
     if delta >= budget:
         raise AssertionError(
             f"timed-untimed /bin/true paired-median delta={delta:.3f} ms "
@@ -301,7 +301,7 @@ def _measure_true_timed_untimed(
 
 
 def test_rss_timed_overhead_budget_rejects_poll_sleep(tmp: pathlib.Path) -> None:
-    """Synthetic gate: CI-shaped jitter passes; 20/50 ms timed inflation fails."""
+    """Synthetic gate: CI jitter passes; Darwin/fast 20 ms and 50 ms inflation fail."""
     del tmp  # harness always passes a temp dir
     # darwin-arm64 CI flake shape (~4-9 ms paired deltas under load) must pass.
     _assert_fast_timed_overhead(
@@ -319,7 +319,20 @@ def test_rss_timed_overhead_budget_rejects_poll_sleep(tmp: pathlib.Path) -> None
             raise
     else:
         raise AssertionError("expected 20 ms timed inflation to fail overhead check")
-    # 50 ms timed-path sleep must fail under the scaled macOS budget too.
+    # Darwin-shaped host (~27 ms untimed): 20 ms timed inflation must still fail.
+    try:
+        _assert_fast_timed_overhead(
+            [27.0, 27.2, 26.9, 27.3, 27.1],
+            [47.0, 47.2, 46.9, 47.3, 47.1],
+        )
+    except AssertionError as exc:
+        if "poll inflation" not in str(exc):
+            raise
+    else:
+        raise AssertionError(
+            "expected Darwin-shaped 20 ms timed inflation to fail overhead check"
+        )
+    # 50 ms timed-path sleep must fail the fixed 15 ms budget too.
     try:
         _assert_fast_timed_overhead(
             [23.0, 24.0, 22.0, 26.0, 25.0],
