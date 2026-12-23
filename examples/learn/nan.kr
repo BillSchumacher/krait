@@ -1,0 +1,8 @@
+#[forbid_nan]
+fn mul(x: f32, y: f32) -> f32 {
+    x * y
+}
+
+fn main() -> i32 {
+    0
+}

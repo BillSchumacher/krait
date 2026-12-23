@@ -1,0 +1,107 @@
+{
+  "format": "krait-learn-v1",
+  "docs": [
+    "docs/learn/README.md",
+    "docs/learn/01-first-program.md",
+    "docs/learn/02-values-and-functions.md",
+    "docs/learn/03-contracts.md",
+    "docs/learn/04-arrays.md",
+    "docs/learn/05-structs-enums-loops.md",
+    "docs/learn/06-ownership.md",
+    "docs/learn/07-numbers.md",
+    "docs/learn/08-diagnostics.md",
+    "docs/learn/09-modules-generics-async.md",
+    "docs/learn/10-for-models.md"
+  ],
+  "lessons": [
+    {
+      "id": "01-first-program",
+      "doc": "docs/learn/01-first-program.md",
+      "examples": [
+        {"file": "examples/learn/first.kr", "check": "ok", "run": true},
+        {"file": "examples/learn/print.kr", "check": "ok", "run": true, "stdout": "sum=5\n"}
+      ]
+    },
+    {
+      "id": "02-values-and-functions",
+      "doc": "docs/learn/02-values-and-functions.md",
+      "examples": [
+        {"file": "examples/learn/values.kr", "check": "ok", "run": true},
+        {"file": "examples/learn/type_error.kr", "check": "K0201", "run": false}
+      ]
+    },
+    {
+      "id": "03-contracts",
+      "doc": "docs/learn/03-contracts.md",
+      "examples": [
+        {"file": "examples/learn/contracts.kr", "check": "ok", "run": true, "prove": true},
+        {"file": "examples/learn/overflow.kr", "check": "K0302", "run": false},
+        {"file": "examples/learn/div.kr", "check": "ok", "run": true},
+        {"file": "examples/learn/div0.kr", "check": "K0303", "run": false},
+        {"file": "examples/learn/false_ensures.kr", "check": "K0320", "run": false}
+      ]
+    },
+    {
+      "id": "04-arrays",
+      "doc": "docs/learn/04-arrays.md",
+      "examples": [
+        {"file": "examples/learn/at.kr", "check": "ok", "run": true},
+        {"file": "examples/learn/missing_bounds.kr", "check": "K0301", "run": false},
+        {"file": "examples/learn/oob.kr", "check": "K0301", "run": false},
+        {"file": "examples/learn/scan.kr", "check": "ok", "run": true}
+      ]
+    },
+    {
+      "id": "05-structs-enums-loops",
+      "doc": "docs/learn/05-structs-enums-loops.md",
+      "examples": [
+        {"file": "examples/learn/point.kr", "check": "ok", "run": true},
+        {"file": "examples/learn/color.kr", "check": "ok", "run": true},
+        {"file": "examples/learn/count.kr", "check": "ok", "run": true, "prove": true}
+      ]
+    },
+    {
+      "id": "06-ownership",
+      "doc": "docs/learn/06-ownership.md",
+      "examples": [
+        {"file": "examples/learn/buf.kr", "check": "ok", "run": true},
+        {"file": "examples/learn/moved_buf.kr", "check": "K0501", "run": false}
+      ]
+    },
+    {
+      "id": "07-numbers",
+      "doc": "docs/learn/07-numbers.md",
+      "examples": [
+        {"file": "examples/learn/scale.kr", "check": "ok", "run": true},
+        {"file": "examples/learn/nan.kr", "check": "K0304", "run": false},
+        {"file": "examples/learn/bf16.kr", "check": "ok", "run": true}
+      ]
+    },
+    {
+      "id": "08-diagnostics",
+      "doc": "docs/learn/08-diagnostics.md",
+      "examples": [
+        {"file": "examples/learn/missing_bounds.kr", "check": "K0301", "run": false},
+        {"file": "examples/learn/oob.kr", "check": "K0301", "run": false}
+      ]
+    },
+    {
+      "id": "09-modules-generics-async",
+      "doc": "docs/learn/09-modules-generics-async.md",
+      "examples": [
+        {"file": "examples/learn/greet.kr", "check": "ok", "run": false},
+        {"file": "examples/learn/greet_main.kr", "check": "ok", "run": true},
+        {"file": "examples/learn/id.kr", "check": "ok", "run": true},
+        {"file": "examples/learn/async_add.kr", "check": "ok", "run": true}
+      ]
+    },
+    {
+      "id": "10-for-models",
+      "doc": "docs/learn/10-for-models.md",
+      "examples": [
+        {"file": "examples/learn/first.kr", "check": "ok", "run": true},
+        {"file": "examples/learn/overflow.kr", "check": "K0302", "run": false}
+      ]
+    }
+  ]
+}

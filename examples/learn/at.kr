@@ -1,0 +1,11 @@
+pub fn at<const N: usize>(xs: &[i32; N], i: usize) -> i32
+    requires { i < N }
+{
+    xs[i]
+}
+
+fn main() -> i32 {
+    let xs: [i32; 4] = [10, 20, 30, 40];
+    let v: i32 = at(&xs, 2);
+    if v == 30 { 0 } else { 1 }
+}

@@ -1,0 +1,11 @@
+fn max2(a: i32, b: i32) -> i32 {
+    if a > b { a } else { b }
+}
+
+fn main() -> i32 {
+    let mut n: i32 = 1;
+    n = n + 1;
+    let best: i32 = max2(n, 5);
+    let ok: bool = best == 5 && true;
+    if ok { 0 } else { 1 }
+}

@@ -1,0 +1,13 @@
+fn count() -> i32
+    ensures { result == 10 }
+{
+    let mut i: i32 = 0;
+    while i < 10 {
+        i = i + 1;
+    }
+    i
+}
+
+fn main() -> i32 {
+    if count() == 10 { 0 } else { 1 }
+}

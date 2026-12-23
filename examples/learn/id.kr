@@ -1,0 +1,8 @@
+fn id<T>(x: T) -> T {
+    x
+}
+
+fn main() -> i32 {
+    let x: i32 = id::<i32>(7);
+    if x == 7 { 0 } else { 1 }
+}

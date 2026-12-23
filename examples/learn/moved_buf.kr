@@ -1,0 +1,10 @@
+fn take(b: Buf) -> i32 {
+    if buf_len(&b) == 0 { 0 } else { 1 }
+}
+
+fn main() -> i32 {
+    let b: Buf = buf_new();
+    let x: i32 = take(b);
+    let y: i32 = take(b);
+    x + y
+}

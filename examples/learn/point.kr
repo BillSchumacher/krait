@@ -1,0 +1,12 @@
+struct Point { x: i32, y: i32 }
+
+fn sum(x: i32, y: i32) -> i32
+    requires { x >= 0 && x <= 1000 && y >= 0 && y <= 1000 }
+{
+    x + y
+}
+
+fn main() -> i32 {
+    let p: Point = Point { x: 2, y: 3 };
+    if sum(p.x, p.y) == 5 { 0 } else { 1 }
+}
