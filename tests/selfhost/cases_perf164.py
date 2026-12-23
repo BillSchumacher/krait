@@ -363,9 +363,40 @@ def test_rss_fast_timed_command_wall_ms(tmp: pathlib.Path) -> None:
     _assert_fast_timed_overhead(untimed, timed)
 
 
+def _compile_patched_launcher(
+    rss: object, patched_src: pathlib.Path, build_dir: pathlib.Path
+) -> pathlib.Path:
+    """Compile a patched rss_measure.c with the same helper as production tests."""
+    old_source = rss.SOURCE  # type: ignore[attr-defined]
+    try:
+        rss.SOURCE = patched_src  # type: ignore[attr-defined]
+        return rss.compile_launcher(build_dir)  # type: ignore[attr-defined]
+    finally:
+        rss.SOURCE = old_source  # type: ignore[attr-defined]
+
+
+def _measure_true_timed_untimed_retry_setpgid(
+    launcher: pathlib.Path, tmp: pathlib.Path, *, rounds: int = 5, attempts: int = 5
+) -> tuple[list[float], list[float]]:
+    """Retry Darwin setpgid EPERM races that can hit a freshly compiled launcher."""
+    last_err: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            return _measure_true_timed_untimed(
+                launcher, tmp / f"try-{attempt}", rounds=rounds
+            )
+        except AssertionError as exc:
+            last_err = exc
+            if "setpgid" not in str(exc):
+                raise
+    raise AssertionError(
+        f"injected launcher kept failing setpgid after {attempts} attempts: {last_err}"
+    )
+
+
 def test_rss_timed_overhead_catches_injected_wait_sleep(tmp: pathlib.Path) -> None:
     """Red-path: 50 ms timed-only wait delay must trip the overhead gate."""
-    _load_rss()  # ensure launcher sources are present
+    rss = _load_rss()
     src = RSS_C.read_text(encoding="utf-8")
     needle = "    *timed_out = 0;\n    for (;;) {"
     if needle not in src:
@@ -386,23 +417,16 @@ def test_rss_timed_overhead_catches_injected_wait_sleep(tmp: pathlib.Path) -> No
         "    for (;;) {",
         1,
     )
+    if "getpgrp()" not in patched or "EPERM" not in patched:
+        raise AssertionError("injected launcher must keep Darwin setpgid race guard")
     build = tmp / "rss-injected"
     build.mkdir(parents=True, exist_ok=True)
     injected_src = build / "rss_measure.c"
     injected_src.write_text(patched, encoding="utf-8")
-    binary = build / "rss_measure"
-    cc = os.environ.get("CC", "cc")
-    built = subprocess.run(
-        [cc, "-std=c11", "-O2", "-Wall", "-Wextra", str(injected_src), "-o", str(binary)],
-        text=True,
-        capture_output=True,
-        check=False,
-        timeout=30,
+    binary = _compile_patched_launcher(rss, injected_src, build)
+    untimed, timed = _measure_true_timed_untimed_retry_setpgid(
+        binary, tmp / "inj", rounds=3
     )
-    if built.returncode != 0 or not binary.is_file():
-        raise AssertionError(built.stderr or built.stdout or "inject compile failed")
-    binary.chmod(0o755)
-    untimed, timed = _measure_true_timed_untimed(binary, tmp / "inj", rounds=3)
     try:
         _assert_fast_timed_overhead(untimed, timed)
     except AssertionError as exc:
