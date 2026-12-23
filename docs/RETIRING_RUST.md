@@ -71,10 +71,11 @@ Override the pin with `KRAIT_BOOTSTRAP_TAG` when a newer release should become t
 `selfhost/krait.kr` is the stage-6 compiler. It accepts the host commands:
 
 ```text
-krait check <file.kr> [--json]
-krait build <file.kr> [--target T] [--static|--dynamic] [--unproved] [--debug] [--release] [--runtime LIB] [--emit-c OUT.c] [-o BIN]
-krait test <file.kr> [--runtime LIB] [-o BIN]
-krait axioms <file.kr>
+krait check <file.kr> [--json] [--telemetry] [--telemetry-out PATH]
+krait build <file.kr> [--target T] [--static|--dynamic] [--unproved] [--debug] [--release] [--runtime LIB] [--emit-c OUT.c] [--telemetry] [--telemetry-out PATH] [-o BIN]
+krait test <file.kr> [--runtime LIB] [--telemetry] [--telemetry-out PATH] [-o BIN]
+krait axioms <file.kr> [--telemetry] [--telemetry-out PATH]
+krait prove <file.kr> [--telemetry] [--telemetry-out PATH]
 krait release [--out DIR] [--target T] [--selfhost]
 ```
 
@@ -96,7 +97,7 @@ krait release [--out DIR] [--target T] [--selfhost]
 - Unit `enum` declarations, `Enum::Variant` literals, and `match` with a variant arm or `_` are accepted. `extern "C"` blocks declare foreign functions as C prototypes. `examples/gpu_dot.kr` checks.
 - `--static` adds `-static -fuse-ld=lld`. `--dynamic` leaves the link shared. When `-o` is set and neither flag is given, the link is static.
 - An ordinary build passes `-O1` to clang. `--debug` passes `-O0` and keeps runtime checks. `--release` passes `-O3`.
-- A native build caches each function object under `.krait-cache/obj`, or under `--cache-dir`. The cache key is the preamble, the function text, the optimization level, and the target. An unchanged function keeps its object, and the link uses the cached objects. Cache misses compile in parallel. `KRAIT_JOBS` sets that limit; otherwise the compiler uses the CPU count, up to 16.
+- A native build caches each function object under `.krait-cache/obj`, or under `--cache-dir`. The cache key is the preamble, the function text, the optimization level, and the target. An unchanged function keeps its object, and the link uses the cached objects. Cache misses compile in parallel. `KRAIT_JOBS` sets that limit; otherwise the compiler uses the CPU count, up to 16. `--telemetry` prints collect, emit, object-cache, clang, and link timings on stderr. `--telemetry-out PATH` writes that report to a file. `check`, `prove`, `test`, and `axioms` accept both flags. The default build does not read the clock.
 - `scripts/bench-edit-latency.py` times a cold `--debug` build and an incremental rebuild after a one-function edit. CI runs that measurement. The Phase 1 target is under 100 ms from edit to binary. Missing the target is reported and does not fail the run.
 - `--target` accepts the same Go-style aliases and musl, GNU, and Darwin triples as the host table above. Any other value is forwarded to `clang` unchanged.
 - A proved build drops an overflow, division, or bounds check whose bounds were discharged, and rejects the rest with `K0302`, `K0303`, or `K0301`. A name assigned in a loop loses its initializer bounds. A `while` condition `name < LIMIT`, `name <= LIMIT`, `name > LIMIT`, or `name >= LIMIT` restores that bound for the body, so `step = step + 1` inside `while step < 40` discharges. An increment whose condition does not bound the name is still `K0302`. `--unproved` and `--debug` keep those checks as calls to `krait_panic_overflow` or `krait_panic_bounds`. An `--unproved` array index is an lvalue, so `w[0] = ...` compiles.
