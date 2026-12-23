@@ -697,6 +697,17 @@ def test_grok_plugin_and_project_lsp(tmp: pathlib.Path) -> None:
             raise AssertionError(rel)
 
 
+def _agents_section(text: str, heading: str) -> str:
+    start = text.find(heading)
+    if start < 0:
+        raise AssertionError(f"AGENTS.md missing section {heading}")
+    rest = text[start + len(heading) :]
+    nxt = rest.find("\n## ")
+    if nxt < 0:
+        return rest
+    return rest[:nxt]
+
+
 def test_agents_md_and_claude_md(tmp: pathlib.Path) -> None:
     _ = tmp
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
@@ -716,10 +727,15 @@ def test_agents_md_and_claude_md(tmp: pathlib.Path) -> None:
         "scripts/ci-bootstrap.sh",
         "scripts/test-selfhost.sh",
         "scripts/build_pages.py",
+        "scripts/install-solvers.sh",
         "docs/SPEC.md",
         "docs/REMAINING.md",
         "selfhost/krait.kr",
         "selfhost/cli.kr",
+        "selfhost/smt_loop.kr",
+        "selfhost/smt_cache.kr",
+        "selfhost/range.kr",
+        "selfhost/diag.kr",
         "docs/learn/",
         "train.jsonl",
         "LicenseRef-MITNC-1.0",
@@ -740,11 +756,42 @@ def test_agents_md_and_claude_md(tmp: pathlib.Path) -> None:
         "krait check",
         "krait prove",
         "krait test",
+        "o_nofollow",
+        "linux-amd64",
+        "linux-arm64",
+        "syscall",
     ):
         if phrase not in agents_l:
             raise AssertionError(f"AGENTS.md missing {phrase}")
     if "open source" in agents and "not OSI-approved open source" not in agents:
         raise AssertionError("AGENTS.md must call the license source-available, not open source")
+
+    commands = _agents_section(agents, "## Commands")
+    for needle in (
+        "scripts/install-solvers.sh",
+        "krait check",
+        "krait prove",
+    ):
+        if needle not in commands:
+            raise AssertionError(f"AGENTS.md Commands section missing {needle}")
+
+    architecture = _agents_section(agents, "## Spec and architecture entry points")
+    for path in (
+        "selfhost/smt_loop.kr",
+        "selfhost/smt_cache.kr",
+        "selfhost/range.kr",
+        "selfhost/diag.kr",
+    ):
+        if path not in architecture:
+            raise AssertionError(f"AGENTS.md architecture map missing {path}")
+        if not (ROOT / path).is_file():
+            raise AssertionError(f"documented path missing on disk: {path}")
+    if not (ROOT / "scripts/install-solvers.sh").is_file():
+        raise AssertionError("documented path missing on disk: scripts/install-solvers.sh")
+
+    pitfalls = _agents_section(agents, "## Common Review Pitfalls to Avoid")
+    if "O_NOFOLLOW" not in pitfalls:
+        raise AssertionError("AGENTS.md pitfalls must warn about O_NOFOLLOW")
 
     claude = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
     claude_l = claude.lower()
