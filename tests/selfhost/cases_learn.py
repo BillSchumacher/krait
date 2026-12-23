@@ -142,12 +142,18 @@ def test_learn_train_corpus(tmp: pathlib.Path) -> None:
 
 
 def _assert_train_row(row: dict) -> None:
-    expect = row["expect"]["check"]
+    expect = row.get("expect", {}).get("check")
     if row.get("completion_kind") == "diagnostic":
         if row.get("completion") != expect:
             raise AssertionError(f"{row['id']} diagnostic completion mismatch")
         path = row["file"]
         assert_err_contains(run_krait("check", path), expect, label=row["id"])
+        return
+    if row.get("completion_kind") == "manifest":
+        path = row["file"]
+        got = (ROOT / path).read_text(encoding="utf-8")
+        if row.get("completion") != got:
+            raise AssertionError(f"{row['id']} completion drifted from {path}")
         return
     if "files" in row:
         for path, text in row["completion"].items():

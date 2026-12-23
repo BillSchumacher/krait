@@ -41,7 +41,7 @@ The self-hosted compiler accepts `krait release --out dist --target linux-amd64 
 
 `<target>` is the Go-style name (`linux-amd64`, `linux-arm64`, `darwin-arm64`).
 
-Push a `vMAJOR.MINOR.PATCH` tag, for example `v0.1.0`, to run `.github/workflows/release.yml`. That tag is the compiler version. That workflow builds `linux-amd64`, `linux-arm64`, and `darwin-arm64` archives and publishes them with `SHA256SUMS` on a GitHub Release named `v0.1.0`. GitHub generates the release notes from the commits since the previous tag.
+Push a SemVer `vMAJOR.MINOR.PATCH` tag with optional `-rc.N`, for example `v0.1.0` or `v1.0.0-rc.1`, to run `.github/workflows/release.yml`. That tag is the compiler version. That workflow builds `linux-amd64`, `linux-arm64`, and `darwin-arm64` archives and publishes them with `SHA256SUMS` on a GitHub Release named after the tag (`-rc.N` tags are marked prerelease). GitHub generates the release notes from the commits since the previous tag.
 
 `workflow_dispatch` builds the same archives without creating a release unless the run is on a `v*` tag.
 

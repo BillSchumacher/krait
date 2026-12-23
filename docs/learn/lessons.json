@@ -11,7 +11,8 @@
     "docs/learn/07-numbers.md",
     "docs/learn/08-diagnostics.md",
     "docs/learn/09-modules-generics-async.md",
-    "docs/learn/10-for-models.md"
+    "docs/learn/10-for-models.md",
+    "docs/learn/11-packages.md"
   ],
   "lessons": [
     {
@@ -102,6 +103,11 @@
         {"file": "examples/learn/first.kr", "check": "ok", "run": true},
         {"file": "examples/learn/overflow.kr", "check": "K0302", "run": false}
       ]
+    },
+    {
+      "id": "11-packages",
+      "doc": "docs/learn/11-packages.md",
+      "examples": []
     }
   ]
 }
