@@ -622,6 +622,19 @@ def test_rss_setpgid_already_leader_is_benign(tmp: pathlib.Path) -> None:
         )
     if "EPERM" not in src:
         raise AssertionError("rss_measure.c setpgid race fix must check EPERM")
+    # Parent must not race the child with a concurrent setpgid (issue #212 /
+    # macOS FB25248676). After close(err_pipe[1]); only the child has called
+    # setpgid(0, 0), and err_pipe CLOEXEC already serializes leadership.
+    close_marker = "close(err_pipe[1]);"
+    close_at = src.find(close_marker)
+    if close_at < 0:
+        raise AssertionError("rss_measure.c missing close(err_pipe[1]); after fork")
+    parent_after_close = src[close_at + len(close_marker) :]
+    if "setpgid(" in parent_after_close:
+        raise AssertionError(
+            "rss_measure.c parent path after close(err_pipe[1]); must not call "
+            "setpgid (concurrent parent/child setpgid races EPERM on macOS)"
+        )
     # Behavioral: a normal /bin/true launch still succeeds (setpgid path exercised).
     rss = _load_rss()
     launcher = rss.compile_launcher(tmp / "rss-build-pg")
@@ -631,6 +644,17 @@ def test_rss_setpgid_already_leader_is_benign(tmp: pathlib.Path) -> None:
     )
     if rc != 0 or wall_ms < 0 or maxrss_kb <= 0:
         raise AssertionError(f"true under launcher failed: {wall_ms} {maxrss_kb} {rc}")
+    # Child must be its own process-group leader without a parent setpgid.
+    wall_ms, maxrss_kb, rc = rss.run_measured(
+        [sys.executable, "-c", "import os; assert os.getpgrp() == os.getpid()"],
+        timeout=10.0,
+        check=True,
+        launcher=launcher,
+    )
+    if rc != 0 or wall_ms < 0 or maxrss_kb <= 0:
+        raise AssertionError(
+            f"child process-group leader check failed: {wall_ms} {maxrss_kb} {rc}"
+        )
 
 
 def test_pid_is_zombie_darwin_fallback_without_proc(tmp: pathlib.Path) -> None:

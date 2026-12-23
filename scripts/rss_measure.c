@@ -341,9 +341,14 @@ int main(int argc, char **argv) {
     }
     if (pid == 0) {
         close(err_pipe[0]);
-        /* Parent also calls setpgid(pid, pid). On Darwin the parent may win
-         * the race: child then sees EPERM/EACCES but is already the leader.
-         * Scope the tolerance to Apple so Linux does not mask unexpected EPERM. */
+        /* Only the child calls setpgid(0, 0). The parent must not call
+         * setpgid(pid, pid) concurrently: on Darwin that races with EPERM
+         * (Apple Feedback FB25248676). err_pipe[1] is FD_CLOEXEC, so the
+         * parent's read below only unblocks after setpgid (and either a
+         * child_fail write or a successful execvp) — the child is already
+         * its own process-group leader before wait_for_child / kill_child_group.
+         * Keep the Apple-only EPERM/EACCES+already-leader tolerance so Linux
+         * stays strict and does not mask unexpected EPERM. */
         if (setpgid(0, 0) != 0) {
 #if defined(__APPLE__)
             if ((errno == EPERM || errno == EACCES) && getpgrp() == getpid()) {
@@ -368,10 +373,6 @@ int main(int argc, char **argv) {
         child_fail(err_pipe[1], STAGE_EXECVP, 127);
     }
     close(err_pipe[1]);
-    /* Best-effort: child may already have set its own pgid or exec'd.
-     * Ignore EACCES/ESRCH/EPERM races; other failures are non-fatal here
-     * because wait4 still reaps by pid. */
-    (void)setpgid(pid, pid);
     do {
         err_n = read(err_pipe[0], &err_msg, sizeof(err_msg));
     } while (err_n < 0 && errno == EINTR);
