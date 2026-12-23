@@ -1,0 +1,240 @@
+// Child-process worker pool for `krait test`. Runtime state is process-global,
+// so each compile unit runs in a fresh `krait test <file> --jobs 1` child.
+mod test_case;
+mod test_disc;
+mod test_os;
+mod util;
+use test_case::Cfg;
+use test_disc::Disc;
+use util::emit_byte;
+use util::emit_str;
+use util::emit_usize;
+
+fn py_line(b: &mut Buf, s: str) {
+    emit_str(b, s);
+    buf_push(b, 10);
+}
+
+fn pool_helper() -> str {
+    let mut b: Buf = buf_new();
+    py_line(&mut b, "import json,os,subprocess,sys,time");
+    py_line(&mut b, "jobs=int(sys.argv[1]); fail_fast=int(sys.argv[2]); units_path=sys.argv[3]");
+    py_line(&mut b, "out_dir=sys.argv[4]; krait=sys.argv[5]; extra=sys.argv[6:]");
+    py_line(&mut b, "units=[ln for ln in open(units_path).read().splitlines() if ln]");
+    py_line(&mut b, "n=len(units); nxt=0; running={}; stop=False");
+    py_line(&mut b, "def launch(i):");
+    py_line(&mut b, " env=os.environ.copy(); env['KRAIT_JOBS']='1'");
+    py_line(&mut b, " outp=os.path.join(out_dir,'w-%d.json'%i); errp=os.path.join(out_dir,'w-%d.err'%i)");
+    py_line(&mut b, " cmd=[krait,'test',units[i],'--jobs','1','--json']+extra");
+    py_line(&mut b, " so=open(outp,'w'); se=open(errp,'w')");
+    py_line(&mut b, " running[i]=(subprocess.Popen(cmd,env=env,stdout=so,stderr=se),so,se)");
+    py_line(&mut b, "while nxt<n or running:");
+    py_line(&mut b, " while (not stop) and nxt<n and len(running)<jobs:");
+    py_line(&mut b, "  launch(nxt); nxt+=1");
+    py_line(&mut b, " if not running: break");
+    py_line(&mut b, " finished=[]");
+    py_line(&mut b, " for i,(proc,so,se) in list(running.items()):");
+    py_line(&mut b, "  rc=proc.poll()");
+    py_line(&mut b, "  if rc is None: continue");
+    py_line(&mut b, "  so.close(); se.close(); finished.append(i)");
+    py_line(&mut b, "  bad= rc not in (0,)");
+    py_line(&mut b, "  try:");
+    py_line(&mut b, "   rows=(json.load(open(os.path.join(out_dir,'w-%d.json'%i))).get('tests') or [])");
+    py_line(&mut b, "   if any(r.get('status')!='passed' for r in rows): bad=True");
+    py_line(&mut b, "  except Exception:");
+    py_line(&mut b, "   bad=True");
+    py_line(&mut b, "  if fail_fast and bad: stop=True");
+    py_line(&mut b, "  open(os.path.join(out_dir,'w-%d.done'%i),'w').write(str(rc))");
+    py_line(&mut b, " for i in finished: del running[i]");
+    py_line(&mut b, " if not finished: time.sleep(0.01)");
+    py_line(&mut b, "for i in range(nxt,n):");
+    py_line(&mut b, " open(os.path.join(out_dir,'w-%d.skip'%i),'w').write('skip')");
+    buf_str(&b)
+}
+
+fn unit_matches(path: str, id: str, filters: str, nfilter: usize) -> i32 {
+    if test_os::is_file(path) == 0 { return 0; }
+    let d: Disc = test_disc::discover(read_file(path));
+    if d.mode == 0 { return 0; }
+    if d.mode == 2 {
+        let mut i: usize = 0;
+        while i < d.ntests {
+            let tid: str = unit_id(id, test_disc::nth_test(&d, i));
+            if id_match(tid, filters, nfilter) == 1 { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    id_match(id, filters, nfilter)
+}
+
+fn is_prove_fail(path: str) -> i32 {
+    if test_os::is_file(path) == 0 { return 0; }
+    let d: Disc = test_disc::discover(read_file(path));
+    if d.mode != 1 { return 0; }
+    if test_os::str_eq(test_disc::fixture_kind(&d), "expect-prove-fail") { 1 } else { 0 }
+}
+
+fn unit_id(path: str, name: str) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, path);
+    emit_str(&mut b, "::");
+    emit_str(&mut b, name);
+    buf_str(&b)
+}
+
+fn id_match(id: str, filters: str, nfilter: usize) -> i32 {
+    if nfilter == 0 { return 1; }
+    let n: usize = test_os::line_count(filters);
+    let mut i: usize = 0;
+    while i < n {
+        let one: str = test_os::nth_line(filters, i);
+        if str_len(one) > 0 && test_os::has_sub(id, one) { return 1; }
+        i = i + 1;
+    }
+    0
+}
+
+fn push_flag(cmd: &mut Buf, flag: str) {
+    emit_byte(cmd, 32);
+    emit_str(cmd, flag);
+}
+
+fn push_val(cmd: &mut Buf, flag: str, val: str) {
+    if str_len(val) == 0 { return; }
+    emit_byte(cmd, 32);
+    emit_str(cmd, flag);
+    emit_byte(cmd, 32);
+    emit_str(cmd, test_os::sh_quote(val));
+}
+
+fn extra_flags(cfg: &Cfg, filters: str, nfilter: usize, fail_fast: i32, keep: i32) -> str {
+    let mut b: Buf = buf_new();
+    if cfg.static_link == 0 { push_flag(&mut b, "--dynamic"); }
+    else { push_flag(&mut b, "--static"); }
+    if cfg.prove == 1 { push_flag(&mut b, "--prove"); }
+    if cfg.debug == 1 { push_flag(&mut b, "--debug"); }
+    if cfg.release == 1 { push_flag(&mut b, "--release"); }
+    if cfg.unproved == 1 && cfg.prove == 0 && cfg.debug == 0 { push_flag(&mut b, "--unproved"); }
+    if fail_fast == 1 { push_flag(&mut b, "--fail-fast"); }
+    if keep == 1 { push_flag(&mut b, "--keep-artifacts"); }
+    if cfg.telemetry == 1 { push_flag(&mut b, "--telemetry"); }
+    push_val(&mut b, "--target", cfg.target);
+    push_val(&mut b, "--runtime", cfg.runtime);
+    push_val(&mut b, "--solver", cfg.solver);
+    push_val(&mut b, "--cache-dir", cfg.cache_dir);
+    push_val(&mut b, "--telemetry-out", cfg.telemetry_out);
+    emit_str(&mut b, " --timeout-ms ");
+    emit_usize(&mut b, cfg.timeout_ms);
+    let mut i: usize = 0;
+    while i < nfilter {
+        push_val(&mut b, "--filter", test_os::nth_line(filters, i));
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn worker_json(dir: str, i: usize) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, dir);
+    emit_str(&mut b, "/w-");
+    emit_usize(&mut b, i);
+    emit_str(&mut b, ".json");
+    buf_str(&b)
+}
+
+fn worker_skip(dir: str, i: usize) -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, dir);
+    emit_str(&mut b, "/w-");
+    emit_usize(&mut b, i);
+    emit_str(&mut b, ".skip");
+    buf_str(&b)
+}
+
+fn quoted_key(name: str) -> str {
+    let mut b: Buf = buf_new();
+    buf_push(&mut b, 34);
+    emit_str(&mut b, name);
+    buf_push(&mut b, 34);
+    buf_str(&b)
+}
+
+fn extract_tests(report: str) -> str {
+    let key: str = quoted_key("tests");
+    let mut i: usize = 0;
+    while i + str_len(key) <= str_len(report) {
+        if slice_eq(report, i, key) {
+            let mut p: usize = i + str_len(key);
+            while p < str_len(report) && (str_byte(report, p) == 32 || str_byte(report, p) == 10 || str_byte(report, p) == 58) {
+                p = p + 1;
+            }
+            if p < str_len(report) && str_byte(report, p) == 91 {
+                return take_array(report, p);
+            }
+        }
+        i = i + 1;
+    }
+    ""
+}
+
+fn slice_eq(s: str, i: usize, pat: str) -> bool {
+    if i + str_len(pat) > str_len(s) { return false; }
+    let mut j: usize = 0;
+    while j < str_len(pat) {
+        if str_byte(s, i + j) != str_byte(pat, j) { return false; }
+        j = j + 1;
+    }
+    true
+}
+
+fn take_array(s: str, start: usize) -> str {
+    let mut depth: i32 = 0;
+    let mut i: usize = start;
+    let mut in_str: i32 = 0;
+    while i < str_len(s) {
+        let ch: u8 = str_byte(s, i);
+        if in_str == 1 {
+            if ch == 92 && i + 1 < str_len(s) { i = i + 2; }
+            else {
+                if ch == 34 { in_str = 0; }
+                i = i + 1;
+            }
+        } else if ch == 34 {
+            in_str = 1;
+            i = i + 1;
+        } else {
+            if ch == 91 { depth = depth + 1; }
+            if ch == 93 {
+                depth = depth - 1;
+                if depth == 0 { return test_os::slice(s, start + 1, i); }
+            }
+            i = i + 1;
+        }
+    }
+    ""
+}
+
+fn run_pool(scratch: str, units: str, jobs: i32, fail_fast: i32, extra: str) -> i32 {
+    let helper: str = test_os::join2(scratch, "krait-pool.py");
+    if write_file(helper, pool_helper()) != 0 { return 1; }
+    let listp: str = test_os::join2(scratch, "units.txt");
+    if write_file(listp, units) != 0 { return 1; }
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "python3 ");
+    emit_str(&mut cmd, test_os::sh_quote(helper));
+    emit_byte(&mut cmd, 32);
+    emit_usize(&mut cmd, jobs as usize);
+    emit_byte(&mut cmd, 32);
+    emit_usize(&mut cmd, fail_fast as usize);
+    emit_byte(&mut cmd, 32);
+    emit_str(&mut cmd, test_os::sh_quote(listp));
+    emit_byte(&mut cmd, 32);
+    emit_str(&mut cmd, test_os::sh_quote(scratch));
+    emit_byte(&mut cmd, 32);
+    emit_str(&mut cmd, test_os::sh_quote(arg(0)));
+    emit_str(&mut cmd, extra);
+    let st: i32 = test_os::sh(buf_str(&cmd));
+    let drop_helper: i32 = test_os::rm_rf(helper);
+    st
+}

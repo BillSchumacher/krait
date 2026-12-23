@@ -1,0 +1,47 @@
+// Parse `--shard K/N` and assign compile units after filter, in sort order.
+mod test_os;
+
+struct Shard {
+    ok: i32,
+    index: i32,
+    total: i32,
+}
+
+fn bad_shard() -> Shard {
+    Shard { ok: 0, index: 0, total: 0 }
+}
+
+fn slash_at(s: str) -> usize {
+    let mut i: usize = 0;
+    let mut found: usize = str_len(s);
+    let mut n: usize = 0;
+    while i < str_len(s) {
+        if str_byte(s, i) == 47 {
+            found = i;
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+    if n != 1 { return str_len(s); }
+    found
+}
+
+fn parse_shard(s: str) -> Shard {
+    let cut: usize = slash_at(s);
+    if cut == 0 || cut + 1 >= str_len(s) { return bad_shard(); }
+    let left: str = test_os::slice(s, 0, cut);
+    let right: str = test_os::slice(s, cut + 1, str_len(s));
+    if test_os::parse_usize_ok(left) == 0 || test_os::parse_usize_ok(right) == 0 { return bad_shard(); }
+    let k: usize = test_os::parse_usize(left);
+    let n: usize = test_os::parse_usize(right);
+    if k < 1 || n < 1 || k > n { return bad_shard(); }
+    if k > 2147483647 || n > 2147483647 { return bad_shard(); }
+    Shard { ok: 1, index: k as i32, total: n as i32 }
+}
+
+fn on_shard(idx: usize, shard: &Shard) -> i32 {
+    if shard.ok == 0 { return 1; }
+    let n: usize = shard.total as usize;
+    if n == 0 { return 0; }
+    if (idx % n) == ((shard.index as usize) - 1) { 1 } else { 0 }
+}

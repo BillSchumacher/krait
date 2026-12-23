@@ -2,12 +2,16 @@
 mod telemetry;
 mod test_case;
 mod test_disc;
+mod test_json;
 mod test_os;
+mod test_par;
 mod test_rep;
+mod test_shard;
 mod util;
 use test_case::Cfg;
 use test_case::Outcome;
 use test_disc::Disc;
+use test_shard::Shard;
 use util::emit_str;
 
 struct Job {
@@ -18,6 +22,8 @@ struct Job {
     fail_fast: i32,
     keep: i32,
     jobs: i32,
+    jobs_set: i32,
+    shard: Shard,
     bad: i32,
     bad_opt: str,
     cfg: Cfg,
@@ -38,6 +44,7 @@ struct Acc {
     seq: usize,
     pid: str,
     scratch: str,
+    matched: usize,
 }
 
 fn blank_cfg() -> Cfg {
@@ -68,7 +75,9 @@ fn parse_job() -> Job {
         list: 0,
         fail_fast: 0,
         keep: 0,
-        jobs: 1,
+        jobs: 0,
+        jobs_set: 0,
+        shard: test_shard::bad_shard(),
         bad: 0,
         bad_opt: "",
         cfg: blank_cfg(),
@@ -106,7 +115,7 @@ fn parse_job() -> Job {
 }
 
 fn valued(a: str) -> bool {
-    test_os::str_eq(a, "--filter") || test_os::str_eq(a, "--jobs") || test_os::str_eq(a, "--target") || test_os::str_eq(a, "--runtime") || test_os::str_eq(a, "-o") || test_os::str_eq(a, "--solver") || test_os::str_eq(a, "--cache-dir") || test_os::str_eq(a, "--telemetry-out") || test_os::str_eq(a, "--timeout-ms")
+    test_os::str_eq(a, "--filter") || test_os::str_eq(a, "--jobs") || test_os::str_eq(a, "--shard") || test_os::str_eq(a, "--target") || test_os::str_eq(a, "--runtime") || test_os::str_eq(a, "-o") || test_os::str_eq(a, "--solver") || test_os::str_eq(a, "--cache-dir") || test_os::str_eq(a, "--telemetry-out") || test_os::str_eq(a, "--timeout-ms")
 }
 
 fn take_val(job: &mut Job, a: str, i: usize) -> usize {
@@ -121,14 +130,25 @@ fn take_val(job: &mut Job, a: str, i: usize) -> usize {
         job.filters = add_filter(job.filters, v);
         job.nfilter = job.nfilter + 1;
     } else if test_os::str_eq(a, "--jobs") {
-        job.jobs = test_os::parse_usize(v) as i32;
-        if job.jobs < 1 { job.jobs = 1; }
+        if test_os::parse_jobs_ok(v) == 0 {
+            job.bad = 2;
+            job.bad_opt = a;
+        } else {
+            job.jobs = test_os::parse_usize(v) as i32;
+            job.jobs_set = 1;
+        }
+    } else if test_os::str_eq(a, "--shard") {
+        job.shard = test_shard::parse_shard(v);
+        if job.shard.ok == 0 {
+            job.bad = 2;
+            job.bad_opt = a;
+        }
     } else if test_os::str_eq(a, "--target") { job.cfg.target = v; }
     else if test_os::str_eq(a, "--runtime") { job.cfg.runtime = v; }
     else if test_os::str_eq(a, "-o") { job.cfg.binp = v; }
     else if test_os::str_eq(a, "--solver") { job.cfg.solver = v; }
     else if test_os::str_eq(a, "--timeout-ms") {
-        if test_os::parse_usize_ok(v) == 0 {
+        if test_os::parse_i64_ok(v) == 0 {
             job.bad = 2;
             job.bad_opt = a;
         } else {
@@ -367,28 +387,206 @@ fn unit_id(path: str, name: str) -> str {
     buf_str(&b)
 }
 
-fn walk_dir(job: &Job, acc: &mut Acc, root: str) -> i32 {
-    let listp: str = test_os::join2(acc.scratch, "list.txt");
-    if test_os::list_kr(root, listp) != 0 {
-        test_rep::eprint_line("test walk failed");
-        return 1;
+fn env_jobs(scratch: str) -> i32 {
+    let outp: str = test_os::join2(scratch, "krait-jobs-env.txt");
+    let got: str = test_os::trim_nl(test_os::capture("if printenv KRAIT_JOBS >/dev/null 2>&1; then printenv KRAIT_JOBS; else printf '__unset__'; fi", outp));
+    let drop_env: i32 = test_os::rm_rf(outp);
+    if test_os::str_eq(got, "__unset__") { return 0 - 1; }
+    if test_os::parse_jobs_ok(got) == 0 { return 0 - 2; }
+    test_os::parse_usize(got) as i32
+}
+
+fn cpu_jobs(scratch: str) -> i32 {
+    let outp: str = test_os::join2(scratch, "krait-nproc.txt");
+    let got: str = test_os::trim_nl(test_os::capture("getconf _NPROCESSORS_ONLN 2>/dev/null || printf 2", outp));
+    let drop_cpu: i32 = test_os::rm_rf(outp);
+    let mut n: i32 = 2;
+    if test_os::parse_jobs_ok(got) == 1 { n = test_os::parse_usize(got) as i32; }
+    if n > 4 { n = 4; }
+    if n < 1 { n = 1; }
+    n
+}
+
+fn resolve_jobs(job: &mut Job, scratch: str) -> i32 {
+    if job.cfg.prove == 1 {
+        // #183: SMT sidecar + atomic smt_cache::store are not ready; keep --prove serial.
+        job.jobs = 1;
+        return 0;
     }
+    if job.jobs_set == 1 { return 0; }
+    let envn: i32 = env_jobs(scratch);
+    if envn == 0 - 2 { return 2; }
+    if envn > 0 { job.jobs = envn; return 0; }
+    job.jobs = cpu_jobs(scratch);
+    0
+}
+
+fn collect_units(job: &Job, acc: &Acc, root: str) -> str {
+    let listp: str = test_os::join2(acc.scratch, "list.txt");
+    if test_os::list_kr(root, listp) != 0 { return "WALKFAIL"; }
     let text: str = read_file(listp);
     let drop_list: i32 = test_os::rm_rf(listp);
     let n: usize = test_os::line_count(text);
+    let mut out: Buf = buf_new();
     let mut i: usize = 0;
     while i < n {
-        if acc.stop == 1 { i = n; }
-        else {
         let path: str = test_os::nth_line(text, i);
         if str_len(path) > 0 && test_os::path_skipped(path) == 0 {
+            let id: str = walk_id(root, path);
+            if test_par::unit_matches(path, id, job.filters, job.nfilter) == 1 {
+                test_os::push_line(&mut out, path);
+            }
+        }
+        i = i + 1;
+    }
+    buf_str(&out)
+}
+
+fn count_filtered(job: &Job, path: str, id: str) -> usize {
+    if test_os::is_file(path) == 0 { return 0; }
+    let d: Disc = test_disc::discover(read_file(path));
+    if d.mode == 2 {
+        let mut n: usize = 0;
+        let mut i: usize = 0;
+        while i < d.ntests {
+            let tid: str = unit_id(id, test_disc::nth_test(&d, i));
+            if id_match(tid, job.filters, job.nfilter) == 1 { n = n + 1; }
+            i = i + 1;
+        }
+        return n;
+    }
+    if d.mode == 0 { return 0; }
+    if id_match(id, job.filters, job.nfilter) == 1 { 1 } else { 0 }
+}
+
+fn walk_dir(job: &Job, acc: &mut Acc, root: str) -> i32 {
+    let units: str = collect_units(job, acc, root);
+    if test_os::str_eq(units, "WALKFAIL") {
+        test_rep::eprint_line("test walk failed");
+        return 1;
+    }
+    acc.matched = test_os::line_count(units);
+    if str_len(units) == 0 && job.nfilter > 0 { return 0; }
+    let n: usize = test_os::line_count(units);
+    let mut kept: Buf = buf_new();
+    let mut idx: usize = 0;
+    let mut i: usize = 0;
+    while i < n {
+        let path: str = test_os::nth_line(units, i);
+        if str_len(path) > 0 {
+            if test_shard::on_shard(idx, &job.shard) == 1 { test_os::push_line(&mut kept, path); }
+            idx = idx + 1;
+        }
+        i = i + 1;
+    }
+    let shard_units: str = buf_str(&kept);
+    if job.list == 1 { return list_units(job, acc, root, shard_units); }
+    if job.jobs <= 1 { return run_units_serial(job, acc, root, shard_units); }
+    run_units_parallel(job, acc, root, shard_units)
+}
+
+fn list_units(job: &Job, acc: &mut Acc, root: str, units: str) -> i32 {
+    let n: usize = test_os::line_count(units);
+    let mut i: usize = 0;
+    while i < n {
+        let path: str = test_os::nth_line(units, i);
+        if str_len(path) > 0 {
             let id: str = walk_id(root, path);
             if run_one_file(job, acc, path, id, 0) != 0 { return 1; }
         }
         i = i + 1;
-        }
     }
     0
+}
+
+fn run_units_serial(job: &Job, acc: &mut Acc, root: str, units: str) -> i32 {
+    list_units(job, acc, root, units)
+}
+
+fn run_units_parallel(job: &Job, acc: &mut Acc, root: str, units: str) -> i32 {
+    let n: usize = test_os::line_count(units);
+    let mut pool: Buf = buf_new();
+    let mut i: usize = 0;
+    while i < n {
+        let path: str = test_os::nth_line(units, i);
+        if str_len(path) > 0 && test_par::is_prove_fail(path) == 0 {
+            test_os::push_line(&mut pool, path);
+        }
+        i = i + 1;
+    }
+    let pool_units: str = buf_str(&pool);
+    let extra: str = test_par::extra_flags(&job.cfg, job.filters, job.nfilter, job.fail_fast, job.keep);
+    if str_len(pool_units) > 0 {
+        if test_par::run_pool(acc.scratch, pool_units, job.jobs, job.fail_fast, extra) != 0 { return 1; }
+    }
+    merge_parallel(job, acc, root, units, pool_units)
+}
+
+fn pool_index(pool_units: str, path: str) -> i32 {
+    let n: usize = test_os::line_count(pool_units);
+    let mut i: usize = 0;
+    while i < n {
+        if test_os::str_eq(test_os::nth_line(pool_units, i), path) { return i as i32; }
+        i = i + 1;
+    }
+    0 - 1
+}
+
+fn merge_parallel(job: &Job, acc: &mut Acc, root: str, units: str, pool_units: str) -> i32 {
+    let n: usize = test_os::line_count(units);
+    let mut i: usize = 0;
+    while i < n {
+        let path: str = test_os::nth_line(units, i);
+        if str_len(path) > 0 {
+            let id: str = walk_id(root, path);
+            if test_par::is_prove_fail(path) == 1 {
+                // #183: expect-prove-fail stays serial until the SMT cache store is atomic.
+                if acc.stop == 0 {
+                    if run_one_file(job, acc, path, id, 0) != 0 { return 1; }
+                } else {
+                    acc.filtered = acc.filtered + count_filtered(job, path, id);
+                }
+            } else {
+                let pi: i32 = pool_index(pool_units, path);
+                if pi >= 0 { ingest_worker(job, acc, path, id, pi as usize); }
+            }
+        }
+        i = i + 1;
+    }
+    0
+}
+
+fn ingest_worker(job: &Job, acc: &mut Acc, path: str, id: str, pi: usize) {
+    acc.filtered = acc.filtered + count_filtered(job, path, id);
+    if file_ok(test_par::worker_skip(acc.scratch, pi)) == 1 { return; }
+    let jsonp: str = test_par::worker_json(acc.scratch, pi);
+    if file_ok(jsonp) == 0 {
+        let mut out: Outcome = test_case::blank_out();
+        out.message = "worker produced no report";
+        record(job, acc, id, "error", out, 0);
+        return;
+    }
+    let report: str = read_file(jsonp);
+    let rows: str = test_par::extract_tests(report);
+    ingest_rows(job, acc, rows);
+}
+
+fn ingest_rows(job: &Job, acc: &mut Acc, rows: str) {
+    let n: usize = test_json::row_count(rows);
+    let mut i: usize = 0;
+    while i < n {
+        let row: str = test_json::nth_row(rows, i);
+        if str_len(row) > 0 {
+            let mut out: Outcome = test_case::blank_out();
+            out.status = test_json::json_field(row, "status");
+            out.message = test_json::json_field(row, "message");
+            out.duration_us = test_os::parse_usize(test_json::json_field(row, "duration_us"));
+            out.exit_code = test_json::parse_exit(test_json::json_field(row, "exit_code"));
+            out.diags = "[]";
+            record(job, acc, test_json::json_field(row, "id"), test_json::json_field(row, "kind"), out, 0);
+        }
+        i = i + 1;
+    }
 }
 
 fn walk_id(root: str, path: str) -> str {
@@ -399,21 +597,21 @@ fn walk_id(root: str, path: str) -> str {
 }
 
 fn finish(job: &Job, acc: &Acc, t0: usize) -> i32 {
-    let t1: usize = test_os::now_us(test_os::join2(acc.scratch, "clock.txt"));
+    let t1: usize = test_os::now_us();
     let dur: usize = test_case::elapsed(t0, t1);
     if job.list == 1 { return 0; }
-    if acc.filtered == 0 && job.nfilter > 0 {
+    if acc.filtered == 0 && job.nfilter > 0 && acc.matched == 0 {
         let mut b: Buf = buf_new();
         emit_str(&mut b, "no tests matched filters: ");
         emit_str(&mut b, job.filters);
         test_rep::eprint_line(buf_str(&b));
         if job.json == 1 {
-            print_str(test_rep::json_report(acc.rows, 0, 0, 0, 0, acc.skipped, 0, dur));
+            print_str(test_rep::json_report_shard(acc.rows, 0, 0, 0, 0, acc.skipped, 0, dur, job.shard.ok, job.shard.index, job.shard.total));
         }
         return 1;
     }
     if job.json == 1 {
-        print_str(test_rep::json_report(acc.rows, acc.ran, acc.passed, acc.failed, acc.timeout, acc.skipped, acc.filtered, dur));
+        print_str(test_rep::json_report_shard(acc.rows, acc.ran, acc.passed, acc.failed, acc.timeout, acc.skipped, acc.filtered, dur, job.shard.ok, job.shard.index, job.shard.total));
     } else if acc.ran > 0 {
         test_rep::human_summary(0, acc.passed, acc.ran, dur / 1000);
     }
@@ -428,7 +626,7 @@ fn run() -> i32 {
     }
     if job.bad != 0 {
         let mut b: Buf = buf_new();
-        emit_str(&mut b, "unknown option `");
+        emit_str(&mut b, "invalid option `");
         emit_str(&mut b, job.bad_opt);
         emit_str(&mut b, "`");
         test_rep::eprint_line(buf_str(&b));
@@ -457,7 +655,12 @@ fn run() -> i32 {
         return 1;
     }
     job.cfg.scratch = scratch;
-    let t0: usize = test_os::now_us(test_os::join2(scratch, "clock.txt"));
+    if resolve_jobs(&mut job, scratch) != 0 {
+        test_rep::eprint_line("invalid KRAIT_JOBS");
+        let drop_bad: i32 = test_os::rm_rf(scratch);
+        return 2;
+    }
+    let t0: usize = test_os::now_us();
     let mut acc: Acc = Acc {
         rows: "",
         passed: 0,
@@ -471,10 +674,16 @@ fn run() -> i32 {
         seq: 0,
         pid: test_os::pid_str(test_os::join2(scratch, "pid.txt")),
         scratch: scratch,
+        matched: 0,
     };
     let mut rc: i32 = 0;
     if single == 1 {
-        rc = run_one_file(&job, &mut acc, path, path, 1);
+        acc.matched = 1;
+        if job.shard.ok == 1 && test_shard::on_shard(0, &job.shard) == 0 {
+            rc = 0;
+        } else {
+            rc = run_one_file(&job, &mut acc, path, path, 1);
+        }
     } else {
         rc = walk_dir(&job, &mut acc, path);
     }

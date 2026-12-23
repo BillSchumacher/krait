@@ -117,19 +117,50 @@ fn sh_quote(path: str) -> str {
     let mut i: usize = 0;
     while i < str_len(path) {
         let ch: u8 = str_byte(path, i);
-        if ch != 39 { buf_push(&mut b, ch); }
+        if ch == 39 {
+            buf_push(&mut b, 39);
+            buf_push(&mut b, 92);
+            buf_push(&mut b, 39);
+            buf_push(&mut b, 39);
+        } else {
+            buf_push(&mut b, ch);
+        }
         i = i + 1;
     }
     buf_push(&mut b, 39);
     buf_str(&b)
 }
 
+fn drop_file(path: str) {
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, "-f");
+    push_arg(&mut args, path);
+    let _st: i32 = exec("rm", &args);
+}
+
+fn unique_capture(root: str) -> str {
+    let mut i: usize = 0;
+    while i < 10000 {
+        let mut b: Buf = buf_new();
+        emit_str(&mut b, root);
+        emit_str(&mut b, "/krait-jobs-");
+        emit_usize(&mut b, telemetry::now_ns());
+        emit_str(&mut b, "-");
+        emit_usize(&mut b, i);
+        emit_str(&mut b, ".txt");
+        let path: str = buf_str(&b);
+        if file_ok(path) == 0 { return path; }
+        i = i + 1;
+    }
+    ""
+}
+
 fn job_limit(root: str) -> i32 {
     if smt_cache::ensure_dir(root) != 0 { return 1; }
-    let mut outp: Buf = buf_new();
-    emit_str(&mut outp, root);
-    emit_str(&mut outp, "/jobs.txt");
-    let got: str = smt_cache::run_capture("if printenv KRAIT_JOBS >/dev/null 2>&1; then printenv KRAIT_JOBS; else getconf _NPROCESSORS_ONLN 2>/dev/null || printf 2; fi", buf_str(&outp));
+    let outp: str = unique_capture(root);
+    if str_len(outp) == 0 { return 1; }
+    let got: str = smt_cache::run_capture("if printenv KRAIT_JOBS >/dev/null 2>&1; then printenv KRAIT_JOBS; else getconf _NPROCESSORS_ONLN 2>/dev/null || printf 2; fi", outp);
+    drop_file(outp);
     let mut n: i32 = 0;
     let mut i: usize = 0;
     while i < str_len(got) {
@@ -140,6 +171,49 @@ fn job_limit(root: str) -> i32 {
     if n < 1 { return 1; }
     if n > 16 { return 16; }
     n
+}
+
+fn copy_file(src: str, dst: str) -> i32 {
+    let mut args: Buf = buf_new();
+    push_arg(&mut args, src);
+    push_arg(&mut args, dst);
+    exec("cp", &args)
+}
+
+fn stage_path(dst: str, unit: usize) -> str {
+    let mut i: usize = 0;
+    while i < 10000 {
+        let mut b: Buf = buf_new();
+        emit_str(&mut b, dst);
+        emit_str(&mut b, ".stage.");
+        emit_usize(&mut b, telemetry::now_ns());
+        emit_str(&mut b, ".");
+        emit_usize(&mut b, unit);
+        emit_str(&mut b, ".");
+        emit_usize(&mut b, i);
+        let path: str = buf_str(&b);
+        if file_ok(path) == 0 { return path; }
+        i = i + 1;
+    }
+    ""
+}
+
+// Publish a compiled object through a sibling temp on the cache filesystem so
+// `mv` is a rename, even when the compile scratch lives on another mount.
+fn publish_obj(src: str, dst: str, unit: usize) -> i32 {
+    if file_ok(dst) == 1 { return 0; }
+    let stage: str = stage_path(dst, unit);
+    if str_len(stage) == 0 { return 1; }
+    if copy_file(src, stage) != 0 {
+        drop_file(stage);
+        return 1;
+    }
+    if move_obj(stage, dst) != 0 {
+        drop_file(stage);
+        if file_ok(dst) == 1 { return 0; }
+        return 1;
+    }
+    0
 }
 
 fn emit_compile(script: &mut Buf, src: str, dst: str, stamp: str, target: str, level: i32) {
@@ -225,11 +299,13 @@ fn finish_obj(cpath: str, i: usize, dst: str) -> i32 {
             drop_temp(stamp);
             return 1;
         }
-        if move_obj(tmp, dst) != 0 {
+        if publish_obj(tmp, dst, i) != 0 {
             drop_temp(src);
             drop_temp(stamp);
+            drop_temp(tmp);
             return 1;
         }
+        drop_temp(tmp);
         drop_temp(stamp);
     }
     drop_temp(src);
