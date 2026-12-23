@@ -1,6 +1,8 @@
 // Package lockfile from krait.toml. The lock records the package, the compiler,
-// path dependencies, and exact registry versions from each [dependencies] table.
+// path dependencies, and git module tags from each [dependencies] table.
+// A package version is the git tag. krait.toml does not store a version.
 mod util;
+mod ver;
 use util::emit_str;
 
 fn skip_space(src: str, i: usize) -> usize {
@@ -117,8 +119,10 @@ struct PkgState {
     stack: Buf,
     names: Buf,
     versions: Buf,
+    commits: Buf,
+    hashes: Buf,
     paths: Buf,
-    registry: str,
+    warn: i32,
 }
 
 fn pop_text(st: &mut PkgState) {
@@ -162,6 +166,15 @@ fn manifest_path(dir: str) -> str {
 }
 
 fn line_key(src: str, i: usize) -> str {
+    if str_byte(src, i) == 34 {
+        let mut b: Buf = buf_new();
+        let mut p: usize = i + 1;
+        while p < str_len(src) && str_byte(src, p) != 34 && str_byte(src, p) != 10 {
+            buf_push(&mut b, str_byte(src, p));
+            p = p + 1;
+        }
+        return buf_str(&b);
+    }
     let mut b: Buf = buf_new();
     let mut p: usize = i;
     while p < str_len(src) {
@@ -171,6 +184,16 @@ fn line_key(src: str, i: usize) -> str {
         p = p + 1;
     }
     buf_str(&b)
+}
+
+fn key_span(src: str, i: usize) -> usize {
+    if str_byte(src, i) == 34 {
+        let mut p: usize = i + 1;
+        while p < str_len(src) && str_byte(src, p) != 34 && str_byte(src, p) != 10 { p = p + 1; }
+        if p < str_len(src) && str_byte(src, p) == 34 { return p + 1 - i; }
+        return 0;
+    }
+    str_len(line_key(src, i))
 }
 
 fn deps_header(src: str, i: usize) -> i32 {
@@ -189,23 +212,25 @@ fn is_path_dep(rel: str) -> i32 {
     0
 }
 
-fn registry_dir(registry: str, name: str, version: str) -> str {
-    join_path(join_path(registry, name), version)
-}
-
-fn compiler_version() -> str {
-    if file_ok("VERSION") == 0 { return "0.1.10"; }
-    let text: str = read_file("VERSION");
-    let mut b: Buf = buf_new();
+fn safe_module(name: str) -> i32 {
+    if str_len(name) < 3 { return 0; }
+    let mut dots: usize = 0;
+    let mut slashes: usize = 0;
     let mut i: usize = 0;
-    while i < str_len(text) {
-        let ch: u8 = str_byte(text, i);
-        if ch == 10 || ch == 13 { return buf_str(&b); }
-        buf_push(&mut b, ch);
+    while i < str_len(name) {
+        let ch: u8 = str_byte(name, i);
+        let ok: i32 = if (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 45 || ch == 46 || ch == 47 || ch == 95 { 1 } else { 0 };
+        if ok == 0 { return 0; }
+        if ch == 46 { dots = dots + 1; }
+        if ch == 47 {
+            if i == 0 || i + 1 == str_len(name) { return 0; }
+            if str_byte(name, i - 1) == 47 || str_byte(name, i - 1) == 46 { return 0; }
+            slashes = slashes + 1;
+        }
         i = i + 1;
     }
-    if str_len(buf_str(&b)) == 0 { return "0.1.10"; }
-    buf_str(&b)
+    if dots == 0 || slashes == 0 { return 0; }
+    1
 }
 
 fn emit_quoted(body: &mut Buf, value: str) {
@@ -214,72 +239,217 @@ fn emit_quoted(body: &mut Buf, value: str) {
     buf_push(body, 34);
 }
 
-fn write_lock(name: str, version: str, names: &Buf, versions: &Buf, paths: &Buf) -> i32 {
+fn write_lock(name: str, version: str, st: &PkgState) -> i32 {
     let mut body: Buf = buf_new();
     emit_str(&mut body, "name = ");
     emit_quoted(&mut body, name);
     buf_push(&mut body, 10);
-    emit_str(&mut body, "version = ");
-    emit_quoted(&mut body, version);
-    buf_push(&mut body, 10);
+    if str_len(version) != 0 {
+        emit_str(&mut body, "version = ");
+        emit_quoted(&mut body, version);
+        buf_push(&mut body, 10);
+    }
     emit_str(&mut body, "compiler = ");
-    emit_quoted(&mut body, compiler_version());
+    emit_quoted(&mut body, ver::compiler_version());
     buf_push(&mut body, 10);
-    let n: usize = text_count(names);
+    let n: usize = text_count(&st.names);
     let mut i: usize = 0;
     while i < n {
         emit_str(&mut body, "package = ");
-        emit_quoted(&mut body, text_at(names, i));
+        emit_quoted(&mut body, text_at(&st.names, i));
         buf_push(&mut body, 10);
-        emit_str(&mut body, "package_version = ");
-        emit_quoted(&mut body, text_at(versions, i));
-        buf_push(&mut body, 10);
+        let pkg_ver: str = text_at(&st.versions, i);
+        if str_len(pkg_ver) != 0 {
+            emit_str(&mut body, "package_version = ");
+            emit_quoted(&mut body, pkg_ver);
+            buf_push(&mut body, 10);
+        }
+        let commit: str = text_at(&st.commits, i);
+        if str_len(commit) != 0 {
+            emit_str(&mut body, "package_commit = ");
+            emit_quoted(&mut body, commit);
+            buf_push(&mut body, 10);
+        }
+        let hash: str = text_at(&st.hashes, i);
+        if str_len(hash) != 0 {
+            emit_str(&mut body, "package_sha256 = ");
+            emit_quoted(&mut body, hash);
+            buf_push(&mut body, 10);
+        }
         emit_str(&mut body, "package_path = ");
-        emit_quoted(&mut body, text_at(paths, i));
+        emit_quoted(&mut body, text_at(&st.paths, i));
         buf_push(&mut body, 10);
         i = i + 1;
     }
     write_file("krait.lock", buf_str(&body))
 }
 
-fn note_dep(st: &mut PkgState, name: str, version: str, path: str) -> i32 {
+fn lock_field_after(src: str, start: usize, key: str) -> str {
+    let mut i: usize = start;
+    while i < str_len(src) {
+        if line_start(src, i) && key_at(src, i, "package") {
+            let next: str = quoted_after(src, i + 7);
+            if str_len(next) != 0 { return ""; }
+        }
+        if line_start(src, i) && key_at(src, i, key) {
+            let got: str = quoted_after(src, i + str_len(key));
+            if str_len(got) != 0 { return got; }
+        }
+        i = next_line(src, i);
+    }
+    ""
+}
+
+fn locked_sha256(name: str, version: str) -> str {
+    if file_ok("krait.lock") == 0 { return ""; }
+    let src: str = read_file("krait.lock");
+    let mut i: usize = 0;
+    while i < str_len(src) {
+        if line_start(src, i) && key_at(src, i, "package") {
+            let got_name: str = quoted_after(src, i + 7);
+            if str_len(got_name) != 0 {
+                let got_ver: str = lock_field_after(src, next_line(src, i), "package_version");
+                if str_eq(got_name, name) && str_eq(got_ver, version) {
+                    return lock_field_after(src, next_line(src, i), "package_sha256");
+                }
+            }
+        }
+        i = next_line(src, i);
+    }
+    ""
+}
+
+fn note_dep(st: &mut PkgState, name: str, version: str, commit: str, hash: str, path: str) -> i32 {
     let n: usize = text_count(&st.names);
     let mut i: usize = 0;
     while i < n {
         if str_eq(text_at(&st.names, i), name) {
             if str_eq(text_at(&st.versions, i), version) == false { return 1; }
+            if str_len(commit) != 0 && str_eq(text_at(&st.commits, i), commit) == false { return 1; }
+            if str_len(hash) != 0 && str_eq(text_at(&st.hashes, i), hash) == false { return 1; }
             return 2;
         }
         i = i + 1;
     }
     push_text(&mut st.names, name);
     push_text(&mut st.versions, version);
+    push_text(&mut st.commits, commit);
+    push_text(&mut st.hashes, hash);
     push_text(&mut st.paths, path);
     0
 }
 
-fn resolve_dep(dir: str, key: str, rel: str, st: &mut PkgState) -> i32 {
-    if has_text(&st.stack, key) == 1 { return 3; }
-    let mut child: str = join_path(dir, rel);
-    if is_path_dep(rel) == 0 {
-        if str_len(st.registry) == 0 { return 5; }
-        child = registry_dir(st.registry, key, rel);
+fn parent_dir(path: str) -> str {
+    let mut last: usize = 0;
+    let mut i: usize = 0;
+    let mut found: i32 = 0;
+    while i < str_len(path) {
+        if str_byte(path, i) == 47 {
+            last = i;
+            found = 1;
+        }
+        i = i + 1;
     }
+    if found == 0 { return ""; }
+    let mut b: Buf = buf_new();
+    i = 0;
+    while i < last {
+        buf_push(&mut b, str_byte(path, i));
+        i = i + 1;
+    }
+    buf_str(&b)
+}
+
+fn mkdir_p(path: str) -> i32 {
+    let mut args: Buf = buf_new();
+    ver::push_arg(&mut args, "-p");
+    ver::push_arg(&mut args, path);
+    exec("mkdir", &args)
+}
+
+fn pkg_root() -> str {
+    ver::capture("printenv KRAIT_PKG_ROOT", ".krait-cache/pkg-root.txt")
+}
+
+fn module_url(module: str) -> str {
+    let root: str = pkg_root();
+    if str_len(root) != 0 { return join_path(root, module); }
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "https://");
+    emit_str(&mut b, module);
+    buf_str(&b)
+}
+
+fn cache_dir(module: str, tag: str) -> str {
+    join_path(join_path(".krait-cache/pkg", module), tag)
+}
+
+fn fetch_tag(module: str, tag: str) -> str {
+    if safe_module(module) == 0 || ver::is_tag(tag) == 0 { return ""; }
+    let dest: str = cache_dir(module, tag);
+    if file_ok(manifest_path(dest)) == 0 {
+        let parent: str = parent_dir(dest);
+        if mkdir_p(parent) != 0 { return ""; }
+        let mut args: Buf = buf_new();
+        ver::push_arg(&mut args, "clone");
+        ver::push_arg(&mut args, "--depth");
+        ver::push_arg(&mut args, "1");
+        ver::push_arg(&mut args, "--branch");
+        ver::push_arg(&mut args, tag);
+        ver::push_arg(&mut args, module_url(module));
+        ver::push_arg(&mut args, dest);
+        if exec("git", &args) != 0 { return ""; }
+    }
+    dest
+}
+
+fn resolve_path(dir: str, key: str, rel: str, st: &mut PkgState) -> i32 {
+    let child: str = join_path(dir, rel);
     let child_man: str = manifest_path(child);
     if file_ok(child_man) == 0 { return 1; }
     let child_src: str = read_file(child_man);
     let child_name: str = manifest_field(child_src, "name");
-    let child_ver: str = manifest_field(child_src, "version");
-    if str_len(child_name) == 0 || str_len(child_ver) == 0 { return 1; }
-    if str_eq(child_name, key) == false { return 1; }
-    if is_path_dep(rel) == 0 && str_eq(child_ver, rel) == false { return 1; }
-    let seen: i32 = note_dep(st, child_name, child_ver, child);
+    if str_len(child_name) == 0 || str_eq(child_name, key) == false { return 1; }
+    let tag: str = ver::exact_tag_in(child);
+    let commit: str = ver::commit_in(child);
+    let mut hash: str = "";
+    if str_len(commit) != 0 { hash = ver::tree_sha256(child); }
+    let seen: i32 = note_dep(st, child_name, tag, commit, hash, child);
     if seen == 1 { return 4; }
     if seen == 0 {
         let nested: i32 = resolve_dir(child, child_name, st);
         if nested != 0 { return nested; }
     }
     0
+}
+
+fn resolve_git(key: str, tag: str, st: &mut PkgState) -> i32 {
+    let child: str = fetch_tag(key, tag);
+    if str_len(child) == 0 { return 1; }
+    let child_src: str = read_file(manifest_path(child));
+    let child_name: str = manifest_field(child_src, "name");
+    if str_eq(child_name, key) == false { return 1; }
+    let commit: str = ver::commit_in(child);
+    if str_len(commit) == 0 { return 1; }
+    let hash: str = ver::tree_sha256(child);
+    let locked: str = locked_sha256(key, tag);
+    if str_len(hash) == 0 || (str_len(locked) != 0 && str_eq(locked, hash) == false) {
+        let checked: i32 = checksum_or_warn(st);
+        if checked != 0 { return checked; }
+    }
+    let seen: i32 = note_dep(st, child_name, tag, commit, hash, child);
+    if seen == 1 { return 4; }
+    if seen == 0 {
+        let nested: i32 = resolve_dir(child, child_name, st);
+        if nested != 0 { return nested; }
+    }
+    0
+}
+
+fn resolve_dep(dir: str, key: str, rel: str, st: &mut PkgState) -> i32 {
+    if has_text(&st.stack, key) == 1 { return 3; }
+    if is_path_dep(rel) == 1 { return resolve_path(dir, key, rel, st); }
+    resolve_git(key, rel, st)
 }
 
 fn resolve_dir(dir: str, self_name: str, st: &mut PkgState) -> i32 {
@@ -295,8 +465,9 @@ fn resolve_dir(dir: str, self_name: str, st: &mut PkgState) -> i32 {
             in_deps = deps_header(src, i);
         } else if in_deps == 1 && line_start(src, i) && str_byte(src, i) != 10 {
             let key: str = line_key(src, i);
-            let rel: str = quoted_after(src, i + str_len(key));
-            if str_len(key) == 0 || str_len(rel) == 0 { return 1; }
+            let span: usize = key_span(src, i);
+            let rel: str = quoted_after(src, i + span);
+            if str_len(key) == 0 || str_len(rel) == 0 || span == 0 { return 1; }
             let one: i32 = resolve_dep(dir, key, rel, st);
             if one != 0 { return one; }
         }
@@ -314,20 +485,44 @@ fn fail(msg: str) -> i32 {
     1
 }
 
+fn warn_line(msg: str) {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "warning: ");
+    emit_str(&mut b, msg);
+    buf_push(&mut b, 10);
+    eprint_str(buf_str(&b));
+}
+
+fn checksum_or_warn(st: &PkgState) -> i32 {
+    if st.warn == 1 {
+        warn_line("package checksum mismatch");
+        return 0;
+    }
+    6
+}
+
+fn wants_warn() -> i32 {
+    let mut i: usize = 2;
+    while i < arg_count() {
+        if str_eq(arg(i), "--warn") { return 1; }
+        i = i + 1;
+    }
+    0
+}
+
 fn run() -> i32 {
     if file_ok("krait.toml") == 0 { return fail("missing krait.toml"); }
     let src: str = read_file("krait.toml");
     let name: str = manifest_field(src, "name");
-    let version: str = manifest_field(src, "version");
-    if str_len(name) == 0 || str_len(version) == 0 { return fail("krait.toml needs name and version"); }
-    let registry: str = manifest_field(src, "registry");
-    let mut st: PkgState = PkgState { stack: buf_new(), names: buf_new(), versions: buf_new(), paths: buf_new(), registry: registry };
+    if str_len(name) == 0 { return fail("krait.toml needs name"); }
+    let _ready: i32 = ver::ensure_cache();
+    let mut st: PkgState = PkgState { stack: buf_new(), names: buf_new(), versions: buf_new(), commits: buf_new(), hashes: buf_new(), paths: buf_new(), warn: wants_warn() };
     let resolved: i32 = resolve_dir("", name, &mut st);
     if resolved == 3 { return fail("dependency cycle"); }
     if resolved == 4 { return fail("dependency version conflict"); }
-    if resolved == 5 { return fail("missing registry"); }
+    if resolved == 6 { return fail("package checksum mismatch"); }
     if resolved != 0 { return fail("cannot resolve dependencies"); }
-    if write_lock(name, version, &st.names, &st.versions, &st.paths) != 0 { return fail("cannot write krait.lock"); }
+    if write_lock(name, ver::exact_tag_in("."), &st) != 0 { return fail("cannot write krait.lock"); }
     let mut ok: Buf = buf_new();
     emit_str(&mut ok, "wrote krait.lock");
     buf_push(&mut ok, 10);

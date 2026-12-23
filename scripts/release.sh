@@ -9,7 +9,11 @@ cd "$ROOT"
 
 DIST="${KRAIT_DIST:-$ROOT/dist}"
 TARGET="${KRAIT_TARGET:-linux-amd64}"
-VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+if TAG="$(git -C "$ROOT" describe --exact-match --tags HEAD 2>/dev/null)" && [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  VERSION="${TAG#v}"
+else
+  VERSION="$(git -C "$ROOT" rev-parse --short=12 HEAD)"
+fi
 
 require_static() {
   local bin="$1"

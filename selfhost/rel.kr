@@ -2,18 +2,9 @@
 // The compiler binary is already linked with the Krait runtime, so this
 // path does not read libkrait_runtime.a or invoke crates/.
 mod util;
+mod ver;
 use util::emit_byte;
 use util::emit_str;
-
-fn str_eq(a: str, b: str) -> bool {
-    if str_len(a) != str_len(b) { return false; }
-    let mut i: usize = 0;
-    while i < str_len(a) {
-        if str_byte(a, i) != str_byte(b, i) { return false; }
-        i = i + 1;
-    }
-    true
-}
 
 fn push_cstr(b: &mut Buf, s: str) {
     let mut i: usize = 0;
@@ -30,60 +21,6 @@ fn join2(a: str, b: str) -> str {
     emit_byte(&mut out, 47);
     emit_str(&mut out, b);
     buf_str(&out)
-}
-
-fn marker_at(s: str, i: usize) -> i32 {
-    if str_byte(s, i) != 118 { return 0; }
-    if str_byte(s, i + 1) != 101 { return 0; }
-    if str_byte(s, i + 2) != 114 { return 0; }
-    if str_byte(s, i + 3) != 115 { return 0; }
-    if str_byte(s, i + 4) != 105 { return 0; }
-    if str_byte(s, i + 5) != 111 { return 0; }
-    if str_byte(s, i + 6) != 110 { return 0; }
-    if str_byte(s, i + 7) != 32 { return 0; }
-    if str_byte(s, i + 8) != 61 { return 0; }
-    if str_byte(s, i + 9) != 32 { return 0; }
-    if str_byte(s, i + 10) != 34 { return 0; }
-    1
-}
-
-fn scan_version(s: str) -> str {
-    let n: usize = str_len(s);
-    let mut i: usize = 0;
-    while i + 11 <= n {
-        if marker_at(s, i) == 1 {
-            let mut b: Buf = buf_new();
-            let mut j: usize = i + 11;
-            while j < n && str_byte(s, j) != 34 {
-                buf_push(&mut b, str_byte(s, j));
-                j = j + 1;
-            }
-            return buf_str(&b);
-        }
-        i = i + 1;
-    }
-    ""
-}
-
-fn trim_ver(s: str) -> str {
-    let n: usize = str_len(s);
-    let mut b: Buf = buf_new();
-    let mut i: usize = 0;
-    while i < n {
-        let ch: u8 = str_byte(s, i);
-        if ch == 10 || ch == 13 || ch == 32 || ch == 9 { return buf_str(&b); }
-        buf_push(&mut b, ch);
-        i = i + 1;
-    }
-    buf_str(&b)
-}
-
-fn cargo_version() -> str {
-    if file_ok("VERSION") == 1 {
-        let v: str = trim_ver(read_file("VERSION"));
-        if str_len(v) > 0 { return v; }
-    }
-    scan_version(read_file("Cargo.toml"))
 }
 
 fn archive_name(version: str, target: str, selfhost: i32) -> str {
@@ -120,6 +57,7 @@ fn tar_members(archive: str, stage: str, member: str) -> i32 {
     push_cstr(&mut args, member);
     push_cstr(&mut args, "LICENSE");
     push_cstr(&mut args, "README.md");
+    push_cstr(&mut args, "VERSION");
     exec("tar", &args)
 }
 
@@ -161,9 +99,16 @@ fn eprint_line(s: str) {
 }
 
 fn finish(out: str, target: str, stage: str, selfhost: i32) -> i32 {
-    let version: str = cargo_version();
+    let version: str = ver::release_version();
     if str_len(version) == 0 {
-        eprint_line("release failed: missing VERSION");
+        eprint_line("release failed: missing git tag or commit");
+        return 1;
+    }
+    let mut stamped: Buf = buf_new();
+    emit_str(&mut stamped, version);
+    emit_byte(&mut stamped, 10);
+    if write_file(join2(stage, "VERSION"), buf_str(&stamped)) != 0 {
+        eprint_line("release failed: VERSION");
         return 1;
     }
     let host_name: str = archive_name(version, target, 0);
