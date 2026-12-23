@@ -326,9 +326,21 @@ def runtime_c(c_path: pathlib.Path) -> str:
 
 
 def extract_fn(src: str, sig: str) -> str:
-    start = src.find(sig)
-    if start < 0:
-        raise AssertionError(f"missing {sig} in emitted runtime C")
+    start = 0
+    found = -1
+    while True:
+        i = src.find(sig, start)
+        if i < 0:
+            break
+        brace = src.find("{", i)
+        semi = src.find(";", i)
+        if brace >= 0 and (semi < 0 or brace < semi):
+            found = i
+            break
+        start = i + 1
+    if found < 0:
+        raise AssertionError(f"missing {sig} definition in emitted runtime C")
+    start = found
     brace = src.find("{", start)
     depth = 0
     for i, ch in enumerate(src[brace:], start=brace):
@@ -362,8 +374,11 @@ def test_runtime_emitted_c_alloc_and_scratch(tmp: pathlib.Path) -> None:
     grow_buf = extract_fn(rt, "int grow_buf(")
     if "alloc(" in print_i32 or "alloc(" in print_min:
         raise AssertionError("print_i32/print_min still allocate heap scratch")
-    if "krait_anchor" not in print_i32 and "anchor" not in print_i32:
+    scratch = extract_fn(rt, "unsigned long digit_scratch(")
+    if "digit_scratch" not in print_i32 or "krait_anchor" not in scratch:
         raise AssertionError("print_i32 should reuse anchor scratch")
+    if "40" not in scratch:
+        raise AssertionError("digit scratch should start at anchor()+40")
     if "alloc(1024)" in read_file:
         raise AssertionError("read_file still uses a 1024-byte temp buffer")
     if "4096" not in read_file:
