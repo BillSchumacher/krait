@@ -37,7 +37,10 @@ cd "$ROOT"
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
   echo "darwin bootstrap with ${BIN} (${TARGET})"
-  "$BIN" build selfhost/krait.kr --unproved --dynamic --target "$TARGET" --emit-c "$WORKDIR/stage1.c" -o "$WORKDIR/stage1"
+  # The release compiler still prints unused-value warnings for generated if-statements.
+  # shellcheck source=scripts/quiet-build.sh
+  source "$ROOT/scripts/quiet-build.sh"
+  quiet_build "$BIN" build selfhost/krait.kr --unproved --dynamic --target "$TARGET" --emit-c "$WORKDIR/stage1.c" -o "$WORKDIR/stage1"
   "$WORKDIR/stage1" build selfhost/krait.kr --unproved --dynamic --target "$TARGET" --emit-c "$WORKDIR/stage2.c" -o "$WORKDIR/stage2"
   "$WORKDIR/stage2" build selfhost/krait.kr --unproved --dynamic --target "$TARGET" --emit-c "$WORKDIR/stage3.c" -o "$WORKDIR/stage3"
   if cmp -s "$WORKDIR/stage2.c" "$WORKDIR/stage3.c"; then

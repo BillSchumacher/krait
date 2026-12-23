@@ -140,6 +140,34 @@ def test_cli_proved_and_unproved_safety(tmp: pathlib.Path) -> None:
         raise AssertionError("unproved at.kr dropped bounds panics")
 
 
+def test_build_statement_if_has_no_unused_value_warning(tmp: pathlib.Path) -> None:
+    src = write_file(
+        tmp / "stmt_if.kr",
+        "fn main() -> i32 {\n"
+        "    if true { print_i32(1); }\n"
+        "    0\n"
+        "}\n",
+    )
+    out = tmp / "stmt-if-bin"
+    built = run_krait(
+        "build",
+        src,
+        "--unproved",
+        LINK_FLAG,
+        *TARGET_ARGS,
+        "--cache-dir",
+        str(tmp / "stmt-if-cache"),
+        "-o",
+        str(out),
+    )
+    assert_ok(built, "build statement if")
+    if "warning:" in built.stderr or "[-Wunused-value]" in built.stderr:
+        raise AssertionError(built.stderr)
+    ran = subprocess.run([str(out)], capture_output=True, text=True, check=False)
+    if ran.returncode != 0 or ran.stdout != "1\n":
+        raise AssertionError(f"statement if exited {ran.returncode}\n{ran.stdout}\n{ran.stderr}")
+
+
 def test_cli_opt_levels(tmp: pathlib.Path) -> None:
     src = write_file(
         tmp / "opt.kr",
@@ -326,6 +354,12 @@ def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
     bootstrap = (ROOT / "scripts" / "ci-bootstrap.sh").read_text(encoding="utf-8")
     if 'KRAIT_BOOTSTRAP_TAG:-v0.1.10' not in bootstrap:
         raise AssertionError("CI bootstrap should pin the v0.1.10 release")
+    drop = (ROOT / "scripts" / "drop-unused-value.sh").read_text(encoding="utf-8")
+    if "Wunused-value" not in drop:
+        raise AssertionError("bootstrap should drop unused-value diagnostics from the release compiler")
+    selfcompile = (ROOT / "scripts" / "selfcompile.sh").read_text(encoding="utf-8")
+    if "quiet_build" not in selfcompile or "quiet_build" not in bootstrap:
+        raise AssertionError("bootstrap should hide unused-value diagnostics from the release compiler")
     if (ROOT / "VERSION").exists():
         raise AssertionError("compiler version should come from the git tag, not a VERSION file")
 

@@ -97,10 +97,17 @@ fn opt_flag(level: i32) -> str {
     "-O1"
 }
 
+fn ignore_unused_value(args: &mut Buf) {
+    // Generated if-statements are GNU statement expressions. A statement if
+    // discards that value, and clang reports -Wunused-value. The branch still runs.
+    push_arg(args, "-Wno-unused-value");
+}
+
 fn compile_c(c_path: str, obj_path: str, target: str, level: i32) -> i32 {
     let mut args: Buf = buf_new();
     let triple: str = canonical_target(target);
     push_arg(&mut args, opt_flag(level));
+    ignore_unused_value(&mut args);
     if str_len(target) != 0 {
         push_arg(&mut args, "-target");
         push_arg(&mut args, triple);
@@ -137,6 +144,7 @@ fn link_c(c_path: str, bin_path: str, target: str, static_link: i32, runtime: st
     let mut args: Buf = buf_new();
     let triple: str = canonical_target(target);
     push_arg(&mut args, opt_flag(level));
+    ignore_unused_value(&mut args);
     if str_len(target) != 0 {
         push_arg(&mut args, "-target");
         push_arg(&mut args, triple);
@@ -168,6 +176,7 @@ fn link_objs(objs: &Buf, bin_path: str, target: str, static_link: i32, runtime: 
     let mut args: Buf = buf_new();
     let triple: str = canonical_target(target);
     push_arg(&mut args, opt_flag(level));
+    ignore_unused_value(&mut args);
     if str_len(target) != 0 {
         push_arg(&mut args, "-target");
         push_arg(&mut args, triple);
@@ -199,6 +208,7 @@ fn link_shared(c_path: str, bin_path: str, target: str, rt_c: str, rt_s: str, le
     let mut args: Buf = buf_new();
     let triple: str = canonical_target(target);
     push_arg(&mut args, opt_flag(level));
+    ignore_unused_value(&mut args);
     if str_len(target) != 0 {
         push_arg(&mut args, "-target");
         push_arg(&mut args, triple);

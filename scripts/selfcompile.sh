@@ -17,13 +17,17 @@ WORKDIR="${KRAIT_BOOTSTRAP_DIR:-/tmp/krait-selfhost-bootstrap}"
 rm -rf "$WORKDIR"
 mkdir -p "$WORKDIR"
 
+# The release compiler still prints unused-value warnings for generated if-statements.
+# shellcheck source=scripts/quiet-build.sh
+source "$ROOT/scripts/quiet-build.sh"
+
 TARGET_ARGS=()
 if [[ -n "${KRAIT_TARGET:-}" ]]; then
   TARGET_ARGS=(--target "$KRAIT_TARGET")
 fi
 
 echo "stage0: krait compiles selfhost/krait.kr"
-"$KRAIT_BIN" build selfhost/krait.kr --unproved --static "${TARGET_ARGS[@]}" -o "$WORKDIR/stage0-kraitc"
+quiet_build "$KRAIT_BIN" build selfhost/krait.kr --unproved --static "${TARGET_ARGS[@]}" -o "$WORKDIR/stage0-kraitc"
 
 echo "stage1: stage0 compiler compiles and links selfhost/krait.kr"
 "$WORKDIR/stage0-kraitc" build selfhost/krait.kr --unproved --static "${TARGET_ARGS[@]}" --emit-c "$WORKDIR/stage1.c" -o "$WORKDIR/stage1"
