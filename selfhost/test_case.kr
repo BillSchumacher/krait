@@ -101,36 +101,63 @@ fn arm(c: &mut Cc, cfg: &Cfg, file_unproved: i32) {
     if str_len(cfg.telemetry_out) > 0 { c.tel_out = cfg.telemetry_out; }
 }
 
-fn check_file(path: str, cfg: &Cfg, file_unproved: i32, proved: i32) -> Outcome {
+fn push_flag(cmd: &mut Buf, flag: str, val: str) {
+    if str_len(val) == 0 { return; }
+    emit_byte(cmd, 32);
+    emit_str(cmd, flag);
+    emit_byte(cmd, 32);
+    emit_str(cmd, test_os::sh_quote(val));
+}
+
+fn check_launch(path: str, cfg: &Cfg, file_unproved: i32, proved: i32, do_prove: i32, outp: str, errp: str) -> str {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, test_os::sh_quote(arg(0)));
+    if do_prove == 1 { emit_str(&mut cmd, " prove "); }
+    else { emit_str(&mut cmd, " check "); }
+    emit_str(&mut cmd, test_os::sh_quote(path));
+    emit_str(&mut cmd, " --json");
+    if do_prove == 0 && (proved == 0 || file_unproved == 1) { emit_str(&mut cmd, " --unproved"); }
+    push_flag(&mut cmd, "--solver", cfg.solver);
+    push_flag(&mut cmd, "--cache-dir", cfg.cache_dir);
+    if cfg.telemetry == 1 { emit_str(&mut cmd, " --telemetry"); }
+    push_flag(&mut cmd, "--telemetry-out", cfg.telemetry_out);
+    emit_str(&mut cmd, " > ");
+    emit_str(&mut cmd, test_os::sh_quote(outp));
+    emit_str(&mut cmd, " 2> ");
+    emit_str(&mut cmd, test_os::sh_quote(errp));
+    buf_str(&cmd)
+}
+
+fn check_file(path: str, cfg: &Cfg, file_unproved: i32, proved: i32, do_prove: i32) -> Outcome {
     let mut out: Outcome = blank_out();
+    let outp: str = test_os::join2(cfg.scratch, "check.stdout");
+    let errp: str = test_os::join2(cfg.scratch, "check.stderr");
+    let mark: str = test_os::join2(cfg.scratch, "check.timeout");
+    let launch: str = check_launch(path, cfg, file_unproved, proved, do_prove, outp, errp);
     let t0: usize = test_os::now_us(test_os::join2(cfg.scratch, "clock.txt"));
-    let mut c: Cc = cc_new();
-    if proved == 1 && file_unproved == 0 {
-        if str_len(cfg.solver) > 0 { c.solver = cfg.solver; }
-        if str_len(cfg.cache_dir) > 0 { c.cache_dir = cfg.cache_dir; }
-        if cfg.telemetry == 1 { c.telemetry = 1; }
-        if str_len(cfg.telemetry_out) > 0 { c.tel_out = cfg.telemetry_out; }
-        c.proved = 1;
-    } else {
-        arm(&mut c, cfg, file_unproved);
-        if proved == 0 { c.proved = 0; }
-    }
-    telemetry::begin(&mut c);
-    let err: i32 = cc::compile_path(&mut c, path);
-    let wrote: i32 = telemetry::finish(&mut c);
+    let status: i32 = test_os::run_timed_cmd(launch, cfg.timeout_ms, mark);
     let t1: usize = test_os::now_us(test_os::join2(cfg.scratch, "clock.txt"));
     out.duration_us = elapsed(t0, t1);
-    out.exit_code = if err != 0 { 1 } else { 0 };
-    if err != 0 {
-        out.diags = diag::json_diag(&c);
-        out.message = diag::check_line(&c);
-    } else if wrote != 0 {
-        out.message = "telemetry write failed";
-        out.status = "error";
-    } else {
+    if status < 0 {
+        out.status = "timeout";
+        out.exit_code = 0 - 1;
+        out.message = "timed out";
         out.diags = "[]";
+        return out;
+    }
+    out.exit_code = status;
+    if file_ok(outp) == 1 { out.diags = read_file(outp); }
+    else { out.diags = "[]"; }
+    if file_ok(errp) == 1 { out.message = read_file(errp); }
+    if status == 0 {
         out.status = "passed";
         out.message = "";
+        if str_len(out.diags) == 0 { out.diags = "[]"; }
+    } else if status == 1 {
+        out.status = "failed";
+    } else {
+        out.status = "error";
+        if str_len(out.message) == 0 { out.message = "check invocation failed"; }
     }
     out
 }
@@ -386,6 +413,7 @@ fn run_expect_exit(path: str, bin: str, cfg: &Cfg, d: &Disc) -> Outcome {
     let mut out: Outcome = run_main(path, bin, cfg, d.unproved);
     let want: i32 = first_exit(d);
     if test_os::str_eq(out.status, "error") { return out; }
+    if test_os::str_eq(out.status, "timeout") { return out; }
     if out.exit_code == want {
         out.status = "passed";
         out.message = "";
@@ -421,22 +449,26 @@ fn exit_mismatch(want: i32, got: i32) -> str {
 fn run_fixture_check(path: str, cfg: &Cfg, d: &Disc) -> Outcome {
     let kind: str = test_disc::fixture_kind(d);
     if test_os::str_eq(kind, "expect-check") {
-        let mut out: Outcome = check_file(path, cfg, d.unproved, if d.unproved == 1 { 0 } else { 1 });
+        let mut out: Outcome = check_file(path, cfg, d.unproved, if d.unproved == 1 { 0 } else { 1 }, 0);
         if test_os::str_eq(out.status, "passed") { return out; }
+        if test_os::str_eq(out.status, "timeout") { return out; }
+        if test_os::str_eq(out.status, "error") { return out; }
         out.status = "failed";
         out.message = "expect-check failed";
         return out;
     }
     if test_os::str_eq(kind, "expect-error") {
-        let checked: Outcome = check_file(path, cfg, d.unproved, 1);
+        let checked: Outcome = check_file(path, cfg, d.unproved, 1, 0);
         return match_errors(d, checked);
     }
-    let proved: Outcome = check_file(path, cfg, 0, 1);
+    let proved: Outcome = check_file(path, cfg, 0, 1, 1);
     match_prove(d, proved)
 }
 
 fn match_errors(d: &Disc, checked: Outcome) -> Outcome {
     let mut out: Outcome = checked;
+    if test_os::str_eq(out.status, "timeout") { return out; }
+    if test_os::str_eq(out.status, "error") { return out; }
     if out.exit_code == 0 {
         out.status = "failed";
         out.message = "expected error, check passed";
@@ -477,6 +509,8 @@ fn miss_code(code: str) -> str {
 
 fn match_prove(d: &Disc, checked: Outcome) -> Outcome {
     let mut out: Outcome = checked;
+    if test_os::str_eq(out.status, "timeout") { return out; }
+    if test_os::str_eq(out.status, "error") { return out; }
     if out.exit_code == 0 {
         out.status = "failed";
         out.message = "expected prove-fail, check passed";

@@ -163,6 +163,7 @@ fn parse_usize(s: str) -> usize {
     let mut n: usize = 0;
     let mut i: usize = 0;
     let t: str = trim_nl(s);
+    if parse_usize_ok(t) == 0 { return 0; }
     while i < str_len(t) {
         let ch: u8 = str_byte(t, i);
         if ch < 48 || ch > 57 { return n; }
@@ -267,6 +268,30 @@ fn is_digits(s: str) -> i32 {
     1
 }
 
+fn digit_gt(a: str, b: str) -> i32 {
+    let mut i: usize = 0;
+    while i < str_len(a) && i < str_len(b) {
+        if str_byte(a, i) > str_byte(b, i) { return 1; }
+        if str_byte(a, i) < str_byte(b, i) { return 0; }
+        i = i + 1;
+    }
+    0
+}
+
+fn strip_zeros(s: str) -> str {
+    let mut i: usize = 0;
+    while i + 1 < str_len(s) && str_byte(s, i) == 48 { i = i + 1; }
+    slice(s, i, str_len(s))
+}
+
+fn parse_usize_ok(s: str) -> i32 {
+    if is_digits(s) == 0 { return 0; }
+    let t: str = strip_zeros(s);
+    if str_len(t) > 20 { return 0; }
+    if str_len(t) == 20 && digit_gt(t, "18446744073709551615") == 1 { return 0; }
+    1
+}
+
 fn exec_bin(bin: str, arg1: str) -> i32 {
     let mut args: Buf = buf_new();
     if str_len(arg1) > 0 { push_arg(&mut args, arg1); }
@@ -274,24 +299,27 @@ fn exec_bin(bin: str, arg1: str) -> i32 {
 }
 
 fn run_timed(bin: str, arg1: str, timeout_ms: usize, mark: str) -> i32 {
-    if timeout_ms == 0 { return exec_bin(bin, arg1); }
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, sh_quote(bin));
+    if str_len(arg1) > 0 {
+        emit_byte(&mut cmd, 32);
+        emit_str(&mut cmd, sh_quote(arg1));
+    }
+    run_timed_cmd(buf_str(&cmd), timeout_ms, mark)
+}
+
+fn run_timed_cmd(launch: str, timeout_ms: usize, mark: str) -> i32 {
+    if timeout_ms == 0 { return sh(launch); }
     let drop_mark: i32 = rm_rf(mark);
     let mut cmd: Buf = buf_new();
-    emit_str(&mut cmd, "if [ -n ");
-    emit_str(&mut cmd, sh_quote(arg1));
-    emit_str(&mut cmd, " ]; then ");
-    emit_str(&mut cmd, sh_quote(bin));
-    emit_str(&mut cmd, " ");
-    emit_str(&mut cmd, sh_quote(arg1));
-    emit_str(&mut cmd, " & else ");
-    emit_str(&mut cmd, sh_quote(bin));
-    emit_str(&mut cmd, " & fi; pid=$!; elapsed=0; ");
+    emit_str(&mut cmd, launch);
+    emit_str(&mut cmd, " & pid=$!; elapsed=0; ");
     emit_str(&mut cmd, "while kill -0 $pid 2>/dev/null; do ");
     emit_str(&mut cmd, "if [ $elapsed -ge ");
     emit_usize(&mut cmd, timeout_ms);
-    emit_str(&mut cmd, " ]; then kill $pid 2>/dev/null; sleep 0.05; kill -9 $pid 2>/dev/null; wait $pid 2>/dev/null; echo timeout > ");
+    emit_str(&mut cmd, " ]; then kill $pid 2>/dev/null; sleep 0.01; kill -9 $pid 2>/dev/null; wait $pid 2>/dev/null; echo timeout > ");
     emit_str(&mut cmd, sh_quote(mark));
-    emit_str(&mut cmd, "; exit 0; fi; sleep 0.05; elapsed=$((elapsed+50)); done; wait $pid");
+    emit_str(&mut cmd, "; exit 0; fi; sleep 0.001; elapsed=$((elapsed+1)); done; wait $pid");
     let status: i32 = sh(buf_str(&cmd));
     if file_ok(mark) == 1 { return 0 - 1; }
     status

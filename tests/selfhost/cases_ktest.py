@@ -412,6 +412,86 @@ def test_krait_timeout_kills_and_json(tmp: pathlib.Path) -> None:
         raise AssertionError(missing.stdout + missing.stderr)
 
 
+MAIN_HANG = """// expect-exit 0
+fn main() -> i32 {
+    let n: i32 = 0;
+    while n < 1 {
+    }
+    0
+}
+"""
+
+def _slow_fixture(header: str) -> str:
+    lines = [header]
+    for i in range(200):
+        lines.append(
+            f"fn f{i}(a: i32, b: i32) -> i32 "
+            "requires { a >= 0 } requires { b >= 0 } ensures { result >= 0 } { a + b }"
+        )
+    lines.append("fn main() -> i32 { 0 }")
+    return "\n".join(lines) + "\n"
+
+def _assert_timeout_row(proc: subprocess.CompletedProcess[str], label: str) -> None:
+    if proc.returncode != 1:
+        raise AssertionError(f"{label} should exit 1\n{proc.stdout}{proc.stderr}")
+    report = _json_report(proc)
+    rows = report.get("tests") or []
+    if len(rows) != 1 or rows[0].get("status") != "timeout":
+        raise AssertionError(f"{label}: {report}")
+    if rows[0].get("exit_code") != -1:
+        raise AssertionError(rows[0])
+    if (report.get("summary") or {}).get("timeout", 0) < 1:
+        raise AssertionError(report)
+
+
+def test_krait_expect_exit_timeout(tmp: pathlib.Path) -> None:
+    src = write_file(tmp / "hang_exit.kr", MAIN_HANG)
+    try:
+        timed = _run_test(src, "--json", "--timeout-ms", "50", timeout=8)
+    except subprocess.TimeoutExpired as exc:
+        raise AssertionError("expect-exit hung past the --timeout-ms budget") from exc
+    _assert_timeout_row(timed, "expect-exit timeout")
+    human = _run_test(src, "--timeout-ms", "50", timeout=8)
+    if human.returncode != 1:
+        raise AssertionError(human.stdout + human.stderr)
+    if "TIME" not in (human.stdout + human.stderr):
+        raise AssertionError(human.stdout + human.stderr)
+    blob = human.stdout + human.stderr
+    if "expected exit" in blob:
+        raise AssertionError(blob)
+
+
+def test_krait_fixture_check_prove_timeout(tmp: pathlib.Path) -> None:
+    check_src = write_file(tmp / "check_slow.kr", _slow_fixture("// expect-check"))
+    prove_src = write_file(tmp / "prove_slow.kr", _slow_fixture("// expect-prove-fail"))
+    try:
+        checked = _run_test(check_src, "--json", "--timeout-ms", "50", timeout=8)
+        proved = _run_test(prove_src, "--json", "--timeout-ms", "50", timeout=8)
+    except subprocess.TimeoutExpired as exc:
+        raise AssertionError("fixture check/prove hung past the --timeout-ms budget") from exc
+    _assert_timeout_row(checked, "expect-check timeout")
+    _assert_timeout_row(proved, "expect-prove-fail timeout")
+    human = _run_test(check_src, "--timeout-ms", "50", timeout=8)
+    if human.returncode != 1:
+        raise AssertionError(human.stdout + human.stderr)
+    if "TIME" not in (human.stdout + human.stderr):
+        raise AssertionError(human.stdout + human.stderr)
+
+
+def test_krait_timeout_ms_overflow_exits_2(tmp: pathlib.Path) -> None:
+    src = write_file(tmp / "ok.kr", "fn main() -> i32 { 0 }\n")
+    for value in ("18446744073709551616", "99999999999999999999999"):
+        proc = _run_test(src, "--timeout-ms", value)
+        if proc.returncode != 2:
+            raise AssertionError(
+                f"overflow --timeout-ms {value} should exit 2, got {proc.returncode}\n"
+                f"{proc.stdout}{proc.stderr}"
+            )
+        blob = proc.stdout + proc.stderr
+        if "overflow panic" in blob:
+            raise AssertionError(blob)
+
+
 def test_krait_default_unproved_and_prove_flag(tmp: pathlib.Path) -> None:
     src = write_file(tmp / "unbounded.kr", UNIT_UNBOUNDED_ADD)
     defaulted = _run_test(src, "--json")

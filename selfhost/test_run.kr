@@ -128,7 +128,7 @@ fn take_val(job: &mut Job, a: str, i: usize) -> usize {
     else if test_os::str_eq(a, "-o") { job.cfg.binp = v; }
     else if test_os::str_eq(a, "--solver") { job.cfg.solver = v; }
     else if test_os::str_eq(a, "--timeout-ms") {
-        if test_os::is_digits(v) == 0 {
+        if test_os::parse_usize_ok(v) == 0 {
             job.bad = 2;
             job.bad_opt = a;
         } else {
@@ -222,6 +222,10 @@ fn legacy_print(path: str, out: Outcome) {
     }
     if test_os::str_eq(out.message, "test build failed") {
         test_rep::eprint_line("test build failed");
+        return;
+    }
+    if test_os::str_eq(out.status, "timeout") {
+        test_rep::eprint_line("TIME timed out");
         return;
     }
     test_rep::eprint_line(out.message);
