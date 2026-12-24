@@ -48,7 +48,7 @@ It also cites the SMT, Hoare/Dijkstra, LLVM, numeric-format, `mmap`, autodiff, C
 
 ## Build
 
-Clang, and a previous `krait` release binary. CI pins that bootstrap compiler at `v0.1.11`.
+Clang, and a previous `krait` release binary. CI pins that bootstrap compiler at `v0.1.12`.
 
 ```bash
 KRAIT_BIN=./krait ./scripts/selfcompile.sh
@@ -113,7 +113,7 @@ From a release tarball:
 KRAIT_BIN=./krait ./scripts/selfcompile.sh
 ```
 
-CI downloads the `v0.1.11` self-hosted binary across `linux-amd64`, `linux-arm64`, and `darwin-arm64`, runs bootstrap verification and the standalone test suite, plus `scripts/release.sh`, without cargo:
+CI downloads the `v0.1.12` self-hosted binary across `linux-amd64`, `linux-arm64`, and `darwin-arm64`, runs bootstrap verification and the standalone test suite, plus `scripts/release.sh`, without cargo:
 
 ```bash
 ./scripts/ci-bootstrap.sh
