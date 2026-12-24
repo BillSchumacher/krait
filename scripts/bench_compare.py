@@ -84,7 +84,7 @@ def load_jsonl(path: pathlib.Path) -> list[dict]:
             raise SystemExit(f"blank JSONL line {i} in {path}")
         try:
             row = json.loads(line)
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, ValueError) as exc:
             raise SystemExit(f"malformed JSONL line {i} in {path}: {exc}") from exc
         if not isinstance(row, dict):
             raise SystemExit(f"JSONL line {i} in {path} is not an object")
