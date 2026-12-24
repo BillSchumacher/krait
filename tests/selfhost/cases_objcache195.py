@@ -649,14 +649,16 @@ def _killpg_best_effort(pid: int, sig: int) -> None:
         pass
 
 
-def _hold_lock_background_sleep() -> str:
-    """Fork sleep into the process group before the parent prints ready."""
-    return "sleep 30 &\n" 'spid=$!\n'
+def _hold_lock_loop() -> str:
+    """Hold after ready with short foreground sleeps so TERM is not deferred 30s.
 
-
-def _hold_lock_wait_sleep() -> str:
-    """Block in wait so TERM/INT traps are not deferred by a foreground sleep."""
-    return 'wait "$spid"\n'
+    Background `sleep 30 &` races: SIGTERM between fork and execve can leave
+    sleep alive for 30s. A 0.1s foreground sleep is reaped before the trap exits.
+    """
+    return (
+        "printf 'ready\\n'\n"
+        "while :; do sleep 0.1; done\n"
+    )
 
 
 def _assert_process_group_gone(pgid: int, label: str, *, timeout: float = 1.0) -> None:
@@ -1018,9 +1020,7 @@ def test_concurrency_clang_owned_lock_cleaned_on_term(tmp: pathlib.Path) -> None
         "#!/bin/sh\n"
         f"{_clang_lock_shell_preamble(lockdir)}"
         "acquire_lock\n"
-        f"{_hold_lock_background_sleep()}"
-        "printf 'ready\\n'\n"
-        f"{_hold_lock_wait_sleep()}",
+        f"{_hold_lock_loop()}",
         encoding="utf-8",
     )
     hold.chmod(0o755)
@@ -1278,9 +1278,7 @@ def test_clang_lock_signal_traps_disable_exit_cleanup(tmp: pathlib.Path) -> None
         "export PATH\n"
         f"{_clang_lock_shell_preamble(lockdir)}"
         "acquire_lock\n"
-        f"{_hold_lock_background_sleep()}"
-        "printf 'ready\\n'\n"
-        f"{_hold_lock_wait_sleep()}",
+        f"{_hold_lock_loop()}",
         encoding="utf-8",
     )
     hold.chmod(0o755)
