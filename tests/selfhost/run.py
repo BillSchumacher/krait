@@ -35,6 +35,7 @@ CASE_MODULES = [
     "cases_ktest190",
     "cases_objcache184",
     "cases_objcache195",
+    "cases_objcache_write_unit",
     "cases_telemetry",
     "cases_pkg",
     "cases_restored",
