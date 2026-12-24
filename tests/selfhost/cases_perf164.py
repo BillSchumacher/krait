@@ -15,7 +15,6 @@ import subprocess
 import sys
 import threading
 import time
-import unittest.mock
 
 from harness import KRAIT, LINK_FLAG, ROOT, TARGET_ARGS
 
@@ -862,6 +861,12 @@ def _validate_baseline_row(row: dict, *, expect_tag: str | None = None) -> None:
         raise AssertionError(
             f"commit_sha must be a 40-char lowercase hex SHA, got {sha!r}"
         )
+    valid_platforms = set(TARGET_OS_ARCH.values())
+    platform_pair = (row.get("os"), row.get("arch"))
+    if platform_pair not in valid_platforms:
+        raise AssertionError(
+            f"unknown (os, arch) platform {platform_pair}; want one of {sorted(valid_platforms)}"
+        )
     if row["rss_method"] != "c-wait4-launcher":
         raise AssertionError(row["rss_method"])
     if not isinstance(row["rss_floor_kb"], int) or row["rss_floor_kb"] < 0:
@@ -942,23 +947,22 @@ def test_bench_baseline_smoke_cold_warm(tmp: pathlib.Path) -> None:
         raise AssertionError(f"smoke left cache dirs: {leftover_cache}")
 
 
-def test_baselines_jsonl_schema_v0111(tmp: pathlib.Path) -> None:
-    _ = tmp
-    if not BASELINES.is_file():
-        raise AssertionError(f"missing {BASELINES}")
-    raw = BASELINES.read_text(encoding="utf-8")
+def _validate_baselines_file(path: pathlib.Path) -> None:
+    if not path.is_file():
+        raise AssertionError(f"missing {path}")
+    raw = path.read_text(encoding="utf-8")
     if not raw.endswith("\n"):
-        raise AssertionError("baselines.jsonl must be newline-terminated")
+        raise AssertionError(f"{path.name} must be newline-terminated")
     rows: list[dict] = []
     for i, line in enumerate(raw.splitlines(), start=1):
         if not line.strip():
-            raise AssertionError(f"blank JSONL line {i}")
+            raise AssertionError(f"blank JSONL line {i} in {path.name}")
         try:
             row = json.loads(line)
         except json.JSONDecodeError as exc:
-            raise AssertionError(f"malformed JSONL line {i}: {exc}") from exc
+            raise AssertionError(f"malformed JSONL line {i} in {path.name}: {exc}") from exc
         if not isinstance(row, dict):
-            raise TypeError(f"JSONL line {i} is not an object")
+            raise TypeError(f"JSONL line {i} is not an object in {path.name}")
         rows.append(row)
     seen: set[tuple[str, str, str, str]] = set()
     tag_commits: dict[str, str] = {}
@@ -968,12 +972,6 @@ def test_baselines_jsonl_schema_v0111(tmp: pathlib.Path) -> None:
         _validate_baseline_row(row)
         tag = row["release_tag"]
         sha = row["commit_sha"]
-        if not isinstance(tag, str) or SEMVER_TAG_RE.fullmatch(tag) is None:
-            raise AssertionError(f"release_tag must match SemVer pattern, got {tag!r}")
-        if not isinstance(sha, str) or SHA40_RE.fullmatch(sha) is None:
-            raise AssertionError(
-                f"commit_sha must be a 40-char lowercase hex SHA, got {sha!r}"
-            )
         key = (
             tag,
             row["os"],
@@ -1028,15 +1026,22 @@ def test_baselines_jsonl_schema_v0111(tmp: pathlib.Path) -> None:
             raise AssertionError(
                 f"baseline group {group_key} must contain cold and warm rows, got {sorted(group_s)}"
             )
-    if "v0.1.12" in tag_commits:
-        v0112_platforms = {
-            (os_name, arch) for (tag, os_name, arch) in group_states if tag == "v0.1.12"
+    expected_platforms = set(TARGET_OS_ARCH.values())
+    for tag in tag_commits:
+        if tag == "v0.1.11":
+            continue
+        platforms = {
+            (os_name, arch) for (t, os_name, arch) in group_states if t == tag
         }
-        expected_platforms = set(TARGET_OS_ARCH.values())
-        if not expected_platforms.issubset(v0112_platforms):
+        if not expected_platforms.issubset(platforms):
             raise AssertionError(
-                f"v0.1.12 missing platforms: {expected_platforms - v0112_platforms}"
+                f"{tag} missing platforms: {expected_platforms - platforms}"
             )
+
+
+def test_baselines_jsonl_schema_v0111(tmp: pathlib.Path) -> None:
+    _ = tmp
+    _validate_baselines_file(BASELINES)
     if not REPORT.is_file():
         raise AssertionError(f"missing {REPORT}")
     text = REPORT.read_text(encoding="utf-8")
@@ -1075,76 +1080,109 @@ def test_baselines_jsonl_schema_mutations_fail_closed(tmp: pathlib.Path) -> None
     raw = BASELINES.read_text(encoding="utf-8")
     rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
 
+    def find_index(tag: str, os_name: str, arch: str, cache_state: str) -> int:
+        for idx, r in enumerate(rows):
+            if (
+                r.get("release_tag") == tag
+                and r.get("os") == os_name
+                and r.get("arch") == arch
+                and r.get("cache_state") == cache_state
+            ):
+                return idx
+        raise KeyError(f"row not found: {(tag, os_name, arch, cache_state)}")
+
+    idx_v0112_linux_x86_cold = find_index("v0.1.12", "linux", "x86_64", "cold")
+    idx_v0112_linux_x86_warm = find_index("v0.1.12", "linux", "x86_64", "warm")
+    idx_v0112_linux_arm_cold = find_index("v0.1.12", "linux", "aarch64", "cold")
+    idx_v0112_darwin_arm_cold = find_index("v0.1.12", "darwin", "arm64", "cold")
+    idx_v0112_darwin_arm_warm = find_index("v0.1.12", "darwin", "arm64", "warm")
+
     def assert_rejected(mutated: list[dict], label: str) -> None:
         target = tmp / f"{label}.jsonl"
         target.write_text(
             "".join(json.dumps(r) + "\n" for r in mutated), encoding="utf-8"
         )
-        with unittest.mock.patch.object(sys.modules[__name__], "BASELINES", target):
-            try:
-                test_baselines_jsonl_schema_v0111(tmp)
-            except (AssertionError, TypeError):
-                return
+        try:
+            _validate_baselines_file(target)
+        except (AssertionError, TypeError):
+            return
         raise AssertionError(f"expected mutation to fail closed: {label}")
 
     # 1. release_tag: None
     m = [dict(r) for r in rows]
-    m[2]["release_tag"] = None
+    m[idx_v0112_linux_x86_cold]["release_tag"] = None
     assert_rejected(m, "release_tag_none")
 
     # 2. malformed release_tag
     for bad_tag in ("garbage", "v1", "0.1.12", "v0.1.12-rc0", "", 123):
         m = [dict(r) for r in rows]
-        m[2]["release_tag"] = bad_tag
+        m[idx_v0112_linux_x86_cold]["release_tag"] = bad_tag
         assert_rejected(m, f"bad_tag_{bad_tag}")
 
     # 3. missing warm row for non-v0.1.11 (v0.1.12 linux x86_64)
-    m = [dict(r) for i, r in enumerate(rows) if i != 3]
+    m = [dict(r) for i, r in enumerate(rows) if i != idx_v0112_linux_x86_warm]
     assert_rejected(m, "missing_v0112_warm_row")
 
     # 4. missing cold row for non-v0.1.11 (v0.1.12 linux x86_64)
-    m = [dict(r) for i, r in enumerate(rows) if i != 2]
+    m = [dict(r) for i, r in enumerate(rows) if i != idx_v0112_linux_x86_cold]
     assert_rejected(m, "missing_v0112_cold_row")
 
     # 5. missing both darwin-arm64 rows
-    m = [dict(r) for i, r in enumerate(rows) if i not in (6, 7)]
+    darwin_indices = {idx_v0112_darwin_arm_cold, idx_v0112_darwin_arm_warm}
+    m = [dict(r) for i, r in enumerate(rows) if i not in darwin_indices]
     assert_rejected(m, "missing_darwin_arm64_rows")
 
     # 6. short commit_sha
     m = [dict(r) for r in rows]
-    m[2]["commit_sha"] = "fdbb22"
+    m[idx_v0112_linux_x86_cold]["commit_sha"] = "fdbb22"
     assert_rejected(m, "short_commit_sha")
 
     # 7. non-hex commit_sha
     m = [dict(r) for r in rows]
-    m[2]["commit_sha"] = "g" * 40
+    m[idx_v0112_linux_x86_cold]["commit_sha"] = "g" * 40
     assert_rejected(m, "nonhex_commit_sha")
 
     # 8. commit_sha: None
     m = [dict(r) for r in rows]
-    m[2]["commit_sha"] = None
+    m[idx_v0112_linux_x86_cold]["commit_sha"] = None
     assert_rejected(m, "none_commit_sha")
 
     # 9. uppercase hex commit_sha
     m = [dict(r) for r in rows]
-    m[2]["commit_sha"] = "F" * 40
+    m[idx_v0112_linux_x86_cold]["commit_sha"] = "F" * 40
     assert_rejected(m, "uppercase_commit_sha")
 
     # 10. duplicate (release_tag, os, arch, cache_state) with differing commit_sha
     m = [dict(r) for r in rows]
-    dupe = dict(rows[2])
+    dupe = dict(rows[idx_v0112_linux_x86_cold])
     dupe["commit_sha"] = "0" * 40
     m.append(dupe)
     assert_rejected(m, "duplicate_group_differing_sha")
 
     # 11. conflicting commit_sha across rows for same release_tag
     m = [dict(r) for r in rows]
-    m[4]["commit_sha"] = "1" * 40
+    m[idx_v0112_linux_arm_cold]["commit_sha"] = "1" * 40
     assert_rejected(m, "conflicting_release_commit_sha")
 
-    # 12. _validate_baseline_row unit rejections
+    # 12. simulated v0.1.13 missing platforms
+    m = [dict(r) for r in rows]
+    v0113_cold = dict(rows[idx_v0112_linux_x86_cold])
+    v0113_cold["release_tag"] = "v0.1.13"
+    v0113_warm = dict(rows[idx_v0112_linux_x86_warm])
+    v0113_warm["release_tag"] = "v0.1.13"
+    m.extend([v0113_cold, v0113_warm])
+    assert_rejected(m, "v0113_missing_platforms")
+
+    # 13. unknown os or arch platform
+    for bad_os, bad_arch in (("solaris", "x86_64"), ("linux", "riscv64"), (None, "x86_64")):
+        m = [dict(r) for r in rows]
+        m[idx_v0112_linux_x86_cold]["os"] = bad_os
+        m[idx_v0112_linux_x86_cold]["arch"] = bad_arch
+        assert_rejected(m, f"bad_platform_{bad_os}_{bad_arch}")
+
+    # 14. _validate_baseline_row unit rejections
     for bad_tag in (None, "garbage", "v1", "", 123):
-        bad_row = dict(rows[2])
+        bad_row = dict(rows[idx_v0112_linux_x86_cold])
         bad_row["release_tag"] = bad_tag
         try:
             _validate_baseline_row(bad_row)
@@ -1155,7 +1193,7 @@ def test_baselines_jsonl_schema_mutations_fail_closed(tmp: pathlib.Path) -> None
         )
 
     for bad_sha in (None, "fdbb22", "g" * 40, "F" * 40, "0" * 39, "0" * 41):
-        bad_row = dict(rows[2])
+        bad_row = dict(rows[idx_v0112_linux_x86_cold])
         bad_row["commit_sha"] = bad_sha
         try:
             _validate_baseline_row(bad_row)
@@ -1164,5 +1202,44 @@ def test_baselines_jsonl_schema_mutations_fail_closed(tmp: pathlib.Path) -> None
         raise AssertionError(
             f"expected _validate_baseline_row to reject sha {bad_sha!r}"
         )
+
+    for bad_os, bad_arch in (("solaris", "x86_64"), ("linux", "riscv64"), (None, "x86_64")):
+        bad_row = dict(rows[idx_v0112_linux_x86_cold])
+        bad_row["os"] = bad_os
+        bad_row["arch"] = bad_arch
+        try:
+            _validate_baseline_row(bad_row)
+        except (AssertionError, TypeError):
+            continue
+        raise AssertionError(
+            f"expected _validate_baseline_row to reject platform {(bad_os, bad_arch)!r}"
+        )
+
+
+def test_baselines_jsonl_schema_concurrent_thread_safe(tmp: pathlib.Path) -> None:
+    errors: list[Exception] = []
+
+    def runner() -> None:
+        try:
+            for _ in range(20):
+                test_baselines_jsonl_schema_v0111(tmp)
+        except Exception as exc:
+            errors.append(exc)
+
+    def mutator() -> None:
+        try:
+            for _ in range(20):
+                test_baselines_jsonl_schema_mutations_fail_closed(tmp)
+        except Exception as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=runner)
+    t2 = threading.Thread(target=mutator)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    if errors:
+        raise AssertionError(f"concurrent schema test raced: {errors[0]}") from errors[0]
 
 
