@@ -46,12 +46,12 @@ Verified on `1a9d8b57`:
 | `runtime.kr` bump heap: `alloc`, `Buf` (`buf_new`), `read_file`, `write_file`. No `unlink`, `getenv`, or `sha256` builtins. | `selfhost/runtime.kr:3-12`, `:23-42`, `:188-244`, `:290-297` |
 | Linux `O_NOFOLLOW` is `0x20000`; Darwin maps that bit onto the host `O_NOFOLLOW`. | `selfhost/rt_darwin.c:59-74` |
 | `diag::q` currently writes raw bytes between quotes. JSON escaping of `\`, `"`, and controls is queued in #193. `test_rep::q` already escapes via `test_os::json_escape`, which currently replaces other controls with space. | `selfhost/diag.kr:484-488`; `selfhost/test_rep.kr:14-18`; `selfhost/test_os.kr:471-496` |
-| Pure-Krait SHA-256 is queued as `selfhost/hash.kr` in #195. Today's hashes shell out to `sha256sum` / `shasum`. | `selfhost/smt_cache.kr:81-92`; `selfhost/hash.kr` is absent |
-| `ver::compiler_version` strips a leading `v` from the git tag (`strip_v`), so the live compiler string is `0.1.11` when the pin is `v0.1.11`. | `selfhost/ver.kr:63-71`, `:164-173` |
+| Pure-Krait SHA-256 is available in `selfhost/hash.kr` (#195). SMT cache hashes currently shell out to `sha256sum` / `shasum`. | `selfhost/hash.kr`; `selfhost/smt_cache.kr:81-92` |
+| `ver::compiler_version` strips a leading `v` from the git tag (`strip_v`), so the live compiler string is `0.1.12` when the pin is `v0.1.12`. | `selfhost/ver.kr:63-71`, `:164-173` |
 | `link_c` and `link_objs` pass `rt_map.c` / `rt_async.c`. `link::link_shared` (cdylib) links the user C only (`-shared -fPIC`) and does not pass `rt_map.c`. | `selfhost/link.kr:143-173`, `:175-205`, `:207-224`; `selfhost/cli.kr:530-532` |
-| Bootstrap pin is `v0.1.11`. | `scripts/ci-bootstrap.sh:11` |
+| Bootstrap pin is `v0.1.12`. | `scripts/ci-bootstrap.sh:11` |
 
-Coverage implementation must keep `v0.1.11` bootstrap: new `selfhost/` syntax that the pin cannot parse is forbidden until a later pin bump.
+Coverage implementation must keep `v0.1.12` bootstrap: new `selfhost/` syntax that the pin cannot parse is forbidden until a later pin bump.
 
 ---
 
@@ -123,7 +123,7 @@ The instrumented binary flushes counters with a small C helper compiled into tha
 
 **cdylib / `link_shared` boundary:** `krait build --crate-type cdylib` uses `link::link_shared` (`selfhost/link.kr:207-224`), which today links only the user C. Coverage flush code, process-global `SIGBUS` / `SIGSEGV` handlers, `test_os__*` symbols, and coverage `SIGTERM` hooks MUST stay out of cdylib links so Python `ctypes` loads cannot inherit them. #196's locked contract: a **single exe runtime-sources list** drives both `link_c` (`selfhost/link.kr:143-173`) and `link_objs` (`:175-205`); `link_shared` stays **separate** and is never folded into that exe list. A future `rt_proc.c` (#188) is added only to the exe list. MVP `--coverage` applies to `krait test` executables, not to cdylibs.
 
-`v0.1.11` has no `unlink` builtin (`selfhost/runtime.kr`). Temp cleanup therefore lives in the C helper (or a tiny C unlink wrapper), not in a new Krait builtin that the pin cannot compile.
+`v0.1.12` has no `unlink` builtin (`selfhost/runtime.kr`). Temp cleanup therefore lives in the C helper (or a tiny C unlink wrapper), not in a new Krait builtin that the pin cannot compile.
 
 ---
 
@@ -253,7 +253,7 @@ Every `rel_path` in raw files, merged JSON, and LCOV `SF:` records is a project-
 
 ### 7.4 Raw file contents
 
-Each successful flush writes a complete `krait.coverage.v1` document (§8) for that invocation: `complete: true`, `incomplete_runs: []`, and every instrumented file/line for the compile unit (0-hit lines included). `tool_version` is `ver::compiler_version()` (`selfhost/ver.kr:164-173`): the git tag with a leading `v` stripped, so the bootstrap pin `v0.1.11` is written as `"0.1.11"`.
+Each successful flush writes a complete `krait.coverage.v1` document (§8) for that invocation: `complete: true`, `incomplete_runs: []`, and every instrumented file/line for the compile unit (0-hit lines included). `tool_version` is `ver::compiler_version()` (`selfhost/ver.kr:164-173`): the git tag with a leading `v` stripped, so the bootstrap pin `v0.1.12` is written as `"0.1.12"`.
 
 ### 7.5 Expected-vs-received manifest
 
@@ -291,7 +291,7 @@ using the same temp + `O_EXCL` + exclusive-publish rules (`linkat` + `unlinkat` 
 | Key | Type | Rule |
 |---|---|---|
 | `schema` | string | Exactly `"krait.coverage.v1"`. Any other value exits `2` (`K0703`). |
-| `tool_version` | string | Compiler version from `ver::compiler_version()` (today `"0.1.11"`). |
+| `tool_version` | string | Compiler version from `ver::compiler_version()` (today `"0.1.12"`). |
 | `complete` | boolean | `true` only when every expected invocation flushed a well-formed raw file. |
 | `incomplete_runs` | array | Empty when `complete` is true. Otherwise objects `{ "id", "reason", "exit_code" }`. |
 | `files` | array | Sorted lexicographically by `rel_path` (byte-wise, `/` separators). |
@@ -358,7 +358,7 @@ fn main() -> i32 {
 ```json
 {
   "schema": "krait.coverage.v1",
-  "tool_version": "0.1.11",
+  "tool_version": "0.1.12",
   "complete": true,
   "incomplete_runs": [],
   "files": [
@@ -389,7 +389,7 @@ fn never() -> i32 {
 ```json
 {
   "schema": "krait.coverage.v1",
-  "tool_version": "0.1.11",
+  "tool_version": "0.1.12",
   "complete": false,
   "incomplete_runs": [
     {
@@ -568,7 +568,7 @@ Adversarial parser cases (empty input, leading/trailing junk, duplicate keys) be
 
 ## 13. Phased implementation plan and dependencies
 
-Land this spec first. After it is approved and a `selfhost/` WIP slot opens, implement in small independent PRs. Every PR stays compatible with pinned `v0.1.11` (`scripts/ci-bootstrap.sh:11`): no new syntax in `selfhost/` that the pin cannot parse; C helpers are allowed.
+Land this spec first. After it is approved and a `selfhost/` WIP slot opens, implement in small independent PRs. Every PR stays compatible with pinned `v0.1.12` (`scripts/ci-bootstrap.sh:11`): no new syntax in `selfhost/` that the pin cannot parse; C helpers are allowed.
 
 | Phase | PR concern | Depends on |
 |---|---|---|
@@ -610,6 +610,6 @@ This spec PR adds only `docs/specs/coverage.md`.
 - [x] LCOV mapping, lossiness, and rejection of `:`, `,`, and newlines in `rel_path`
 - [x] Panic flush and direct `SIGTERM` handler flush with exclusive publish, async-signal-safe decimal formatting, `_exit(143)`, `250` ms grace, `SIGKILL` incomplete records
 - [x] Proposed `K0701`–`K0706` with no collision against live `K0xxx` codes; `K0702` pinned to exit `1`
-- [x] Strict TDD matrix and phased plan with `v0.1.11` compatibility
+- [x] Strict TDD matrix and phased plan with `v0.1.12` compatibility
 
 This file is the source of truth for combinable coverage until its normative paragraphs are folded into `docs/SPEC.md` by a dedicated docs PR.
