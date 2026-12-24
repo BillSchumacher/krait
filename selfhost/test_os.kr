@@ -17,12 +17,20 @@ extern "C" {
         requires { true }
     fn krait_killpg(pid: i32, sig: i32) -> i32
         requires { true }
+    fn krait_watch_signals() -> i32
+        requires { true }
+    fn krait_set_timed_pid(pid: i32) -> i32
+        requires { true }
     fn krait_sleep_ms(ms: i32) -> i32
         requires { true }
     fn krait_exit(code: i32) -> i32
         requires { true }
     fn krait_sh(cmd: str) -> i32
         requires { true }
+}
+
+fn watch_signals() -> i32 {
+    krait_watch_signals()
 }
 
 fn str_eq(a: str, b: str) -> bool {
@@ -155,15 +163,41 @@ fn sh(cmd: str) -> i32 {
     exec("/bin/sh", &args)
 }
 
-fn capture(cmd: str, outp: str) -> str {
+fn capture_ok(cmd: str, outp: str) -> i32 {
     let mut full: Buf = buf_new();
     emit_str(&mut full, "( ");
     emit_str(&mut full, cmd);
     emit_str(&mut full, " ) > ");
     emit_str(&mut full, sh_quote(outp));
-    if sh(buf_str(&full)) != 0 { return ""; }
-    if file_ok(outp) == 0 { return ""; }
+    if sh(buf_str(&full)) != 0 { return 0; }
+    if file_ok(outp) == 0 { return 0; }
+    1
+}
+
+fn capture(cmd: str, outp: str) -> str {
+    if capture_ok(cmd, outp) == 0 { return ""; }
     read_file(outp)
+}
+
+// POSIX probe: print KRAIT_JOBS when set (including empty), else `__unset__`.
+fn jobs_env_cmd() -> str {
+    let mut b: Buf = buf_new();
+    emit_str(&mut b, "if [ -n ");
+    buf_push(&mut b, 34);
+    emit_str(&mut b, "${KRAIT_JOBS+x}");
+    buf_push(&mut b, 34);
+    emit_str(&mut b, " ]; then printf ");
+    buf_push(&mut b, 39);
+    emit_str(&mut b, "%s");
+    buf_push(&mut b, 92);
+    emit_str(&mut b, "n");
+    buf_push(&mut b, 39);
+    buf_push(&mut b, 32);
+    buf_push(&mut b, 34);
+    emit_str(&mut b, "$KRAIT_JOBS");
+    buf_push(&mut b, 34);
+    emit_str(&mut b, "; else printf __unset__; fi");
+    buf_str(&b)
 }
 
 fn trim_nl(s: str) -> str {
@@ -234,26 +268,10 @@ fn mkdir_p(path: str) -> i32 {
     exec("mkdir", &args)
 }
 
-fn mkdir_ex(path: str) -> i32 {
-    let mut args: Buf = buf_new();
-    push_arg(&mut args, path);
-    exec("mkdir", &args)
-}
-
 fn alloc_run_dir() -> str {
     let root: str = tmp_root();
     if str_len(root) == 0 { return ""; }
-    let mut i: usize = 0;
-    while i < 10000 {
-        let mut b: Buf = buf_new();
-        emit_str(&mut b, root);
-        emit_str(&mut b, "/krait-test-run-");
-        emit_usize(&mut b, i);
-        let dir: str = buf_str(&b);
-        if mkdir_ex(dir) == 0 { return dir; }
-        i = i + 1;
-    }
-    ""
+    mktemp_dir(root, "krait-test-run")
 }
 
 fn rm_rf(path: str) -> i32 {
@@ -272,21 +290,12 @@ fn cp_file(src: str, dst: str) -> i32 {
 }
 
 fn tmp_root() -> str {
-    let mut i: usize = 0;
-    while i < 10000 {
-        let mut b: Buf = buf_new();
-        emit_str(&mut b, "/tmp/krait-env-");
-        emit_usize(&mut b, i);
-        let dir: str = buf_str(&b);
-        if mkdir_ex(dir) == 0 {
-            let got: str = trim_nl(capture("printenv TMPDIR", join2(dir, "tmpdir.txt")));
-            let drop_env: i32 = rm_rf(dir);
-            if str_len(got) == 0 { return "/tmp"; }
-            return got;
-        }
-        i = i + 1;
-    }
-    ""
+    let side: str = mktemp_file("/tmp", "krait-td");
+    if str_len(side) == 0 { return ""; }
+    let got: str = trim_nl(capture("printenv TMPDIR", side));
+    let drop_side: i32 = rm_rf(side);
+    if str_len(got) == 0 { return "/tmp"; }
+    got
 }
 
 fn pid_str(scratch: str) -> str {
@@ -369,12 +378,23 @@ fn excl_create(path: str) -> i32 {
     let mut cmd: Buf = buf_new();
     emit_str(&mut cmd, "set -C; : > ");
     emit_str(&mut cmd, sh_quote(path));
+    emit_str(&mut cmd, " 2>/dev/null");
     sh(buf_str(&cmd))
 }
 
+fn dir_writable(dir: str) -> i32 {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "test -d ");
+    emit_str(&mut cmd, sh_quote(dir));
+    emit_str(&mut cmd, " && test -w ");
+    emit_str(&mut cmd, sh_quote(dir));
+    if sh(buf_str(&cmd)) == 0 { 1 } else { 0 }
+}
+
 fn unique_sidecar(dir: str) -> str {
+    if dir_writable(dir) == 0 { return ""; }
     let mut i: usize = 0;
-    while i < 10000 {
+    while i < 32 {
         let mut b: Buf = buf_new();
         emit_str(&mut b, dir);
         emit_str(&mut b, "/.krait-mt-");
@@ -412,6 +432,31 @@ fn mktemp_file(dir: str, prefix: str) -> str {
     got
 }
 
+fn mktemp_dir_cmd(template: str) -> str {
+    let mut cmd: Buf = buf_new();
+    emit_str(&mut cmd, "if [ -x /usr/bin/mktemp ]; then mk=/usr/bin/mktemp; ");
+    emit_str(&mut cmd, "elif [ -x /bin/mktemp ]; then mk=/bin/mktemp; else exit 1; fi; ");
+    emit_str(&mut cmd, "$mk -d ");
+    emit_str(&mut cmd, sh_quote(template));
+    buf_str(&cmd)
+}
+
+// Exclusive POSIX temp directory. Prefix is joined as `prefix-XXXXXX`.
+fn mktemp_dir(dir: str, prefix: str) -> str {
+    if is_dir(dir) == 0 { return ""; }
+    let side: str = unique_sidecar(dir);
+    if str_len(side) == 0 { return ""; }
+    let mut tmpl: Buf = buf_new();
+    emit_str(&mut tmpl, dir);
+    if str_len(dir) > 0 && str_byte(dir, str_len(dir) - 1) != 47 { emit_byte(&mut tmpl, 47); }
+    emit_str(&mut tmpl, prefix);
+    emit_str(&mut tmpl, "-XXXXXX");
+    let got: str = trim_nl(capture(mktemp_dir_cmd(buf_str(&tmpl)), side));
+    let drop_side: i32 = rm_rf(side);
+    if str_len(got) == 0 || is_dir(got) == 0 { return ""; }
+    got
+}
+
 fn elapsed_ms(t0: usize, t1: usize) -> usize {
     if t1 >= t0 { (t1 - t0) / 1000000 } else { 0 }
 }
@@ -426,31 +471,47 @@ fn reap_group(pid: i32) -> i32 {
 // Run `launch` in a new process group. Timeout writes `mark` and returns -1.
 // Signal deaths return 128+signal so they cannot satisfy `// expect-exit 1`.
 fn run_timed_cmd(launch: str, timeout_ms: usize, mark: str) -> i32 {
-    if timeout_ms == 0 { return krait_sh(launch); }
-    let drop_mark: i32 = rm_rf(mark);
-    let pid: i32 = krait_fork();
-    if pid < 0 { return 1; }
+    if timeout_ms != 0 {
+        let drop_mark: i32 = rm_rf(mark);
+    }
+    let mut pid: i32 = krait_fork();
+    let mut tries: i32 = 0;
+    while pid < 0 && tries < 5 {
+        let _pause: i32 = krait_sleep_ms(10);
+        pid = krait_fork();
+        tries = tries + 1;
+    }
+    if pid < 0 { return 127; }
     if pid == 0 {
         let _grp: i32 = krait_setpgid(0, 0);
         let st: i32 = krait_sh(launch);
         let _done: i32 = krait_exit(st);
     }
     let _pgrp: i32 = krait_setpgid(pid, pid);
+    let _armed: i32 = krait_set_timed_pid(pid);
+    if timeout_ms == 0 {
+        let st: i32 = krait_waitpid(pid);
+        let _clear: i32 = krait_set_timed_pid(0);
+        return st;
+    }
     let t0: usize = telemetry::now_ns();
     while true {
         let st: i32 = krait_waitpid_nb(pid);
         if st != 0 - 2 {
+            let _clear: i32 = krait_set_timed_pid(0);
             if file_ok(mark) == 1 { return 0 - 1; }
             return st;
         }
         if elapsed_ms(t0, telemetry::now_ns()) >= timeout_ms {
             let wrote: i32 = write_file(mark, "timeout");
             let _reaped: i32 = reap_group(pid);
+            let _clear: i32 = krait_set_timed_pid(0);
             if wrote != 0 { return 1; }
             return 0 - 1;
         }
         let _tick: i32 = krait_sleep_ms(10);
     }
+    let _clear_end: i32 = krait_set_timed_pid(0);
     1
 }
 

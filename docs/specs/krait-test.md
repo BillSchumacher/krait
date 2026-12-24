@@ -263,8 +263,8 @@ Per case, one line (duration from the same monotonic clock as §3.3 / §8.2):
 
 ```text
 ok   tests/kr/core/add.kr::adds_two (120ms)
-FAIL tests/kr/bounds/oob.kr (80ms)
-     expected K0301, got []
+ERR  tests/kr/bounds/oob.kr (80ms)
+     check produced no diagnostics
 TIME tests/kr/slow/hangs.kr::never_returns (30000ms)
 ```
 
@@ -309,11 +309,11 @@ Stdout is a single JSON object. Every executed case—including each `#[test]`�
     {
       "id": "tests/kr/bounds/oob.kr",
       "kind": "expect-error",
-      "status": "failed",
+      "status": "error",
       "duration_ms": 80,
       "duration_us": 80110,
       "exit_code": 1,
-      "message": "expected K0301, got []",
+      "message": "check produced no diagnostics",
       "diagnostics": []
     },
     {
@@ -333,7 +333,7 @@ Stdout is a single JSON object. Every executed case—including each `#[test]`�
 Field rules:
 
 - `kind`: `main` | `unit` | `expect-check` | `expect-error` | `expect-prove-fail` | `expect-exit`
-- `status`: `passed` | `failed` | `timeout` | `error` (`timeout` = case exceeded `--timeout-ms`; `error` = runner/IO failure, not an assertion miss)
+- `status`: `passed` | `failed` | `timeout` | `error` (`timeout` = case exceeded `--timeout-ms`; `error` = runner/IO failure, not an assertion miss). `krait check` / `krait prove` exit `1` with empty or `[]` diagnostics is `error`, not `failed`.
 - `summary.timeout`: required count of cases with `status: "timeout"` (may be `0`)
 - `duration_us`: required integer microseconds from a monotonic clock for that case (or for `summary`, the whole run)
 - `duration_ms`: required integer `duration_us / 1000` (same clock; kept for agents that prefer ms)
