@@ -12,6 +12,8 @@ import os
 import pathlib
 import subprocess
 import sys
+import time
+import unittest.mock
 
 from harness import ROOT
 
@@ -382,6 +384,70 @@ def test_bench_compare_huge_byte_fields_fail_closed(tmp: pathlib.Path) -> None:
         raise AssertionError(f"CLI error must name the bad field:\n{combined}")
 
 
+def test_bench_compare_huge_jsonl_int_fails_closed(tmp: pathlib.Path) -> None:
+    """5001-digit integer in JSONL must raise SystemExit without an unhandled ValueError traceback."""
+    cmp = _load_bench_compare()
+    huge_int_file = tmp / "huge_int.jsonl"
+    huge_int_file.write_text('{"value": ' + ("9" * 5001) + "}\n", encoding="utf-8")
+
+    # Helper load_jsonl directly: must raise SystemExit, NOT unhandled ValueError.
+    raised = False
+    detail = ""
+    try:
+        cmp.load_jsonl(huge_int_file)
+    except SystemExit as exc:
+        raised = True
+        detail = str(exc)
+    except ValueError as exc:
+        raise AssertionError(
+            f"load_jsonl must raise SystemExit on 5001-digit integer, not uncaught ValueError: {exc}"
+        ) from exc
+    if not raised:
+        raise AssertionError("load_jsonl must fail closed on 5001-digit integer")
+    if "malformed JSONL line 1" not in detail:
+        raise AssertionError(
+            f"error must diagnose malformed JSONL line 1, got {detail!r}"
+        )
+    if str(huge_int_file) not in detail:
+        raise AssertionError(
+            f"error must include path {huge_int_file}, got {detail!r}"
+        )
+
+    # CLI path (bench-baseline.py --compare) must also exit non-zero without Python traceback.
+    base = tmp / "prev-clean.jsonl"
+    prev = _sample_row(tag="v0.1.11")
+    base.write_text(json.dumps(prev) + "\n", encoding="utf-8")
+    ran = subprocess.run(
+        [
+            sys.executable,
+            str(BENCH_BASELINE),
+            "--compare",
+            "v0.1.11",
+            "--baselines",
+            str(base),
+            "--candidate",
+            str(huge_int_file),
+            "--fail-on-regression",
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    if ran.returncode == 0:
+        raise AssertionError("CLI must exit non-zero for 5001-digit JSONL int")
+    combined = ran.stdout + ran.stderr
+    if "Traceback" in combined:
+        raise AssertionError(
+            f"CLI must exit cleanly without traceback on 5001-digit JSONL int:\n{combined}"
+        )
+    if "malformed JSONL line 1" not in combined:
+        raise AssertionError(
+            f"CLI error must report malformed JSONL line 1:\n{combined}"
+        )
+
+
 def test_compile_timeout_rejects_overflow_and_upper_bound(tmp: pathlib.Path) -> None:
     """resolve_compile_timeout must reject 10**400 and values above 86400s."""
     _ = tmp
@@ -489,32 +555,152 @@ def test_bench_compare_target_linux_arm64_and_mismatches(tmp: pathlib.Path) -> N
 
 
 def test_ci_bootstrap_detects_host_target_when_unset(tmp: pathlib.Path) -> None:
-    """Unset KRAIT_TARGET on non-x86_64 must detect or fail, not default amd64."""
-    _ = tmp
-    text = CI_BOOTSTRAP.read_text(encoding="utf-8")
-    # Must not unconditionally default to linux-amd64 when unset.
-    if 'TARGET="${KRAIT_TARGET:-linux-amd64}"' in text:
-        raise AssertionError(
-            "ci-bootstrap.sh must not silently default KRAIT_TARGET to linux-amd64"
-        )
-    # Must still honor an explicit KRAIT_TARGET.
-    if "KRAIT_TARGET" not in text:
-        raise AssertionError("ci-bootstrap.sh must still read KRAIT_TARGET")
-    # Detection or fail-closed path for aarch64/arm64 hosts.
-    if "aarch64" not in text and "arm64" not in text:
-        raise AssertionError(
-            "ci-bootstrap.sh must detect aarch64/arm64 host target when unset"
-        )
-    # Sanity: bash -n
-    ran = subprocess.run(
+    """Unset KRAIT_TARGET must detect host target via uname or fail closed, not default amd64."""
+    # Sanity check: bash syntax validity.
+    ran_syntax = subprocess.run(
         ["bash", "-n", str(CI_BOOTSTRAP)],
         text=True,
         capture_output=True,
         check=False,
         timeout=10,
     )
-    if ran.returncode != 0:
-        raise AssertionError(f"bash -n failed: {ran.stderr}")
+    if ran_syntax.returncode != 0:
+        raise AssertionError(f"bash -n failed: {ran_syntax.stderr}")
+
+    bindir = tmp / "bin"
+    bindir.mkdir(parents=True, exist_ok=True)
+    curl_log = tmp / "curl.log"
+    uname_state = tmp / "uname_state"
+
+    fake_curl = bindir / "curl"
+    fake_curl.write_text(
+        f"""#!/usr/bin/env bash
+set -eu
+echo "CURL_CALLED: $*" >> "{curl_log}"
+exit 99
+""",
+        encoding="utf-8",
+    )
+    fake_curl.chmod(0o755)
+
+    fake_uname = bindir / "uname"
+    fake_uname.write_text(
+        f"""#!/usr/bin/env bash
+set -eu
+if [[ ! -f "{uname_state}" ]]; then
+  exec /usr/bin/uname "$@"
+fi
+read -r mock_os mock_arch < "{uname_state}"
+if [[ "${{1:-}}" == "-s" ]]; then
+  echo "$mock_os"
+  exit 0
+fi
+if [[ "${{1:-}}" == "-m" ]]; then
+  echo "$mock_arch"
+  exit 0
+fi
+echo "$mock_os $mock_arch"
+""",
+        encoding="utf-8",
+    )
+    fake_uname.chmod(0o755)
+
+    env_base = dict(os.environ)
+    env_base["PATH"] = f"{bindir}{os.pathsep}{env_base.get('PATH', '')}"
+    env_base["KRAIT_BOOTSTRAP_DL"] = str(tmp / "dl")
+
+    # Matrix of (mock_os, mock_arch, expected_target)
+    matrix = [
+        ("Linux", "x86_64", "linux-amd64"),
+        ("Linux", "aarch64", "linux-arm64"),
+        ("Linux", "arm64", "linux-arm64"),
+        ("Darwin", "arm64", "darwin-arm64"),
+        ("Darwin", "aarch64", "darwin-arm64"),
+    ]
+
+    for mock_os, mock_arch, expected_target in matrix:
+        if curl_log.exists():
+            curl_log.unlink()
+        uname_state.write_text(f"{mock_os} {mock_arch}\n", encoding="utf-8")
+        env = dict(env_base)
+        env.pop("KRAIT_TARGET", None)
+        ran = subprocess.run(
+            ["bash", str(CI_BOOTSTRAP)],
+            env=env,
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+        if ran.returncode != 99:
+            raise AssertionError(
+                f"expected exit 99 from curl shim for {mock_os}/{mock_arch}, "
+                f"got {ran.returncode}\nstdout:\n{ran.stdout}\nstderr:\n{ran.stderr}"
+            )
+        expected_asset = f"krait-selfhost-0.1.11-{expected_target}.tar.gz"
+        if expected_asset not in ran.stdout:
+            raise AssertionError(
+                f"ci-bootstrap.sh did not resolve expected asset {expected_asset} for "
+                f"{mock_os}/{mock_arch}:\n{ran.stdout}"
+            )
+        if not curl_log.is_file():
+            raise AssertionError("fake curl was not invoked after target resolution")
+        log_content = curl_log.read_text(encoding="utf-8")
+        if "CURL_CALLED: -fsSL -o SHA256SUMS" not in log_content:
+            raise AssertionError(
+                f"curl log missing expected invocation, got: {log_content!r}"
+            )
+
+    # Unknown host must fail closed with exit code 1 and not call curl.
+    if curl_log.exists():
+        curl_log.unlink()
+    uname_state.write_text("SunOS sparc\n", encoding="utf-8")
+    env_unknown = dict(env_base)
+    env_unknown.pop("KRAIT_TARGET", None)
+    ran_unknown = subprocess.run(
+        ["bash", str(CI_BOOTSTRAP)],
+        env=env_unknown,
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    if ran_unknown.returncode != 1:
+        raise AssertionError(
+            f"unknown host SunOS/sparc must exit 1, got {ran_unknown.returncode}"
+        )
+    if "not a known release target" not in ran_unknown.stderr:
+        raise AssertionError(
+            f"unknown host error must report unknown release target:\n{ran_unknown.stderr}"
+        )
+    if curl_log.exists():
+        raise AssertionError("curl must not be called when host target detection fails")
+
+    # Explicit KRAIT_TARGET overrides host detection.
+    if curl_log.exists():
+        curl_log.unlink()
+    uname_state.write_text("Linux x86_64\n", encoding="utf-8")
+    env_override = dict(env_base)
+    env_override["KRAIT_TARGET"] = "linux-arm64"
+    ran_override = subprocess.run(
+        ["bash", str(CI_BOOTSTRAP)],
+        env=env_override,
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    if ran_override.returncode != 99:
+        raise AssertionError(
+            f"expected exit 99 with KRAIT_TARGET override, got {ran_override.returncode}"
+        )
+    if "krait-selfhost-0.1.11-linux-arm64.tar.gz" not in ran_override.stdout:
+        raise AssertionError(
+            f"explicit KRAIT_TARGET must override host detection:\n{ran_override.stdout}"
+        )
 
 
 def test_rss_exec_stage_and_stderr_surfacing(tmp: pathlib.Path) -> None:
@@ -613,38 +799,153 @@ def test_rss_exec_stage_and_stderr_surfacing(tmp: pathlib.Path) -> None:
 
 def test_rss_setpgid_already_leader_is_benign(tmp: pathlib.Path) -> None:
     """Child setpgid EPERM/EACCES when already leader must not fail the launch."""
-    # Source-level contract: the race guard must exist in rss_measure.c.
-    src = RSS_C.read_text(encoding="utf-8")
-    if "getpgrp()" not in src or "getpid()" not in src:
-        raise AssertionError(
-            "rss_measure.c must treat setpgid EPERM/EACCES as ok when "
-            "getpgrp()==getpid()"
-        )
-    if "EPERM" not in src:
-        raise AssertionError("rss_measure.c setpgid race fix must check EPERM")
-    # Parent must not race the child with a concurrent setpgid (issue #212 /
-    # macOS FB25248676). After close(err_pipe[1]); only the child has called
-    # setpgid(0, 0), and err_pipe CLOEXEC already serializes leadership.
-    close_marker = "close(err_pipe[1]);"
-    close_at = src.find(close_marker)
-    if close_at < 0:
-        raise AssertionError("rss_measure.c missing close(err_pipe[1]); after fork")
-    parent_after_close = src[close_at + len(close_marker) :]
-    if "setpgid(" in parent_after_close:
-        raise AssertionError(
-            "rss_measure.c parent path after close(err_pipe[1]); must not call "
-            "setpgid (concurrent parent/child setpgid races EPERM on macOS)"
-        )
-    # Behavioral: a normal /bin/true launch still succeeds (setpgid path exercised).
     rss = _load_rss()
-    launcher = rss.compile_launcher(tmp / "rss-build-pg")
     true = "/bin/true" if pathlib.Path("/bin/true").is_file() else "true"
-    wall_ms, maxrss_kb, rc = rss.run_measured(
-        [true], timeout=10.0, check=True, launcher=launcher
+    cc = rss.cc_bin()
+
+    # C shim that simulates Darwin FB25248676: child is already its own process-group
+    # leader, but setpgid returns EPERM.
+    shim_leader = tmp / "shim_leader.c"
+    shim_leader.write_text(
+        """#define _DEFAULT_SOURCE
+#include <errno.h>
+#include <sys/types.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+int setpgid(pid_t pid, pid_t pgid) {
+    syscall(SYS_setpgid, pid, pgid);
+    errno = EPERM;
+    return -1;
+}
+""",
+        encoding="utf-8",
     )
-    if rc != 0 or wall_ms < 0 or maxrss_kb <= 0:
-        raise AssertionError(f"true under launcher failed: {wall_ms} {maxrss_kb} {rc}")
-    # Child must be its own process-group leader without a parent setpgid.
+
+    # 1. Behavioral: Under -D__APPLE__, EPERM when getpgrp()==getpid() is benign.
+    bin_apple = tmp / "rss_apple"
+    ran = subprocess.run(
+        [
+            cc,
+            "-std=c11",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-D__APPLE__",
+            str(shim_leader),
+            str(RSS_C),
+            "-o",
+            str(bin_apple),
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    if ran.returncode != 0 or not bin_apple.is_file():
+        raise AssertionError(f"failed to compile Apple launcher probe: {ran.stderr}")
+
+    wall_ms, maxrss_kb, rc = rss.run_measured(
+        [true], timeout=10.0, check=True, launcher=bin_apple
+    )
+    if rc != 0 or wall_ms < 0 or maxrss_kb < 0:
+        raise AssertionError(
+            f"Apple build must tolerate setpgid EPERM when already leader: {wall_ms} {maxrss_kb} {rc}"
+        )
+
+    # 2. Behavioral: Without -D__APPLE__ (Linux build), setpgid EPERM is NOT tolerated.
+    bin_linux = tmp / "rss_linux"
+    ran_linux = subprocess.run(
+        [
+            cc,
+            "-std=c11",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            str(shim_leader),
+            str(RSS_C),
+            "-o",
+            str(bin_linux),
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    if ran_linux.returncode != 0 or not bin_linux.is_file():
+        raise AssertionError(f"failed to compile Linux launcher probe: {ran_linux.stderr}")
+
+    try:
+        rss.run_measured([true], timeout=10.0, check=True, launcher=bin_linux)
+    except rss.RssMeasureError as exc:
+        if "setpgid" not in str(exc) and "Operation not permitted" not in str(exc):
+            raise AssertionError(
+                f"Linux build must fail closed on setpgid EPERM, got: {exc}"
+            ) from exc
+    else:
+        raise AssertionError("Linux build must fail when setpgid fails with EPERM")
+
+    # 3. Behavioral: Under -D__APPLE__, EPERM when NOT leader (getpgrp()!=getpid()) must fail.
+    shim_not_leader = tmp / "shim_not_leader.c"
+    shim_not_leader.write_text(
+        """#define _DEFAULT_SOURCE
+#include <errno.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+int setpgid(pid_t pid, pid_t pgid) {
+    (void)pid;
+    (void)pgid;
+    errno = EPERM;
+    return -1;
+}
+""",
+        encoding="utf-8",
+    )
+    bin_apple_not_leader = tmp / "rss_apple_not_leader"
+    ran_not_leader = subprocess.run(
+        [
+            cc,
+            "-std=c11",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-D__APPLE__",
+            str(shim_not_leader),
+            str(RSS_C),
+            "-o",
+            str(bin_apple_not_leader),
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    if ran_not_leader.returncode != 0 or not bin_apple_not_leader.is_file():
+        raise AssertionError(
+            f"failed to compile Apple not-leader probe: {ran_not_leader.stderr}"
+        )
+
+    try:
+        rss.run_measured(
+            [true], timeout=10.0, check=True, launcher=bin_apple_not_leader
+        )
+    except rss.RssMeasureError as exc:
+        if "setpgid" not in str(exc) and "Operation not permitted" not in str(exc):
+            raise AssertionError(
+                f"Apple build must fail closed when not leader, got: {exc}"
+            ) from exc
+    else:
+        raise AssertionError("Apple build must fail when EPERM occurs and not leader")
+
+    # 4. Standard default launcher check: child is its own process-group leader.
+    launcher = rss.compile_launcher(tmp / "rss-build-pg")
     wall_ms, maxrss_kb, rc = rss.run_measured(
         [sys.executable, "-c", "import os; assert os.getpgrp() == os.getpid()"],
         timeout=10.0,
@@ -663,21 +964,46 @@ def test_pid_is_zombie_darwin_fallback_without_proc(tmp: pathlib.Path) -> None:
     mod = _load_module(CASES_PERF164, "cases_perf164_issue200")
     if not hasattr(mod, "_pid_is_zombie"):
         raise AssertionError("cases_perf164.py must expose _pid_is_zombie")
-    src = CASES_PERF164.read_text(encoding="utf-8")
-    if "ps" not in src or "stat=" not in src:
-        raise AssertionError(
-            "_pid_is_zombie must fall back to `ps -o stat= -p` when /proc is missing"
-        )
-    # Nonexistent pid → False (no crash).
-    if mod._pid_is_zombie(2_147_483_647) is not False:
-        raise AssertionError("missing pid must return False")
-    # Exercise the ps path by temporarily pointing /proc check at a missing path
-    # via a local monkeypatch of the helper's Path usage is fragile; instead call
-    # a dedicated fallback helper if exported, else assert the ps branch exists
-    # and that invoking _pid_is_zombie on self is False (running, not zombie).
-    self_pid = os.getpid()
-    if mod._pid_is_zombie(self_pid) is not False:
-        raise AssertionError("current process must not be reported as zombie")
+
+    # Spawn a child that exits immediately so it becomes a zombie until reaped.
+    zombie_pid = os.fork()
+    if zombie_pid == 0:
+        os._exit(0)
+
+    try:
+        # Give OS time to transition child to zombie.
+        time.sleep(0.05)
+
+        # Intercept /proc checks to simulate Darwin / host without /proc.
+        orig_is_file = pathlib.Path.is_file
+
+        def fake_is_file(path_obj: pathlib.Path) -> bool:
+            if str(path_obj).startswith("/proc"):
+                return False
+            return orig_is_file(path_obj)
+
+        with unittest.mock.patch.object(pathlib.Path, "is_file", fake_is_file):
+            # 1. Real zombie process falls back to ps -o stat= -p and detects zombie.
+            if mod._pid_is_zombie(zombie_pid) is not True:
+                raise AssertionError(
+                    "real zombie process without /proc must be detected as zombie via ps"
+                )
+
+            # 2. Running process (self) falls back to ps and returns False.
+            if mod._pid_is_zombie(os.getpid()) is not False:
+                raise AssertionError(
+                    "running process without /proc must not be reported as zombie"
+                )
+
+            # 3. Nonexistent pid falls back to ps and returns False without crash.
+            if mod._pid_is_zombie(2_147_483_647) is not False:
+                raise AssertionError("missing pid without /proc must return False")
+    finally:
+        os.waitpid(zombie_pid, 0)
+
+    # After reaping, pid is no longer a zombie.
+    if mod._pid_is_zombie(zombie_pid) is not False:
+        raise AssertionError("reaped child process must return False")
 
 
 def test_bench_compare_module_sizing(tmp: pathlib.Path) -> None:
