@@ -21,7 +21,7 @@ Krait is a verified systems language. This repository is licensed under MITNC-1.
 
 ## Commands
 
-Bootstrap from a previous release binary (CI pins `v0.1.11`):
+Bootstrap from a previous release binary (CI pins `v0.1.12`):
 
 ```bash
 KRAIT_BIN=./krait ./scripts/selfcompile.sh
