@@ -9,13 +9,22 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import signal
 import subprocess
 import sys
 import threading
 import time
+import unittest.mock
 
 from harness import KRAIT, LINK_FLAG, ROOT, TARGET_ARGS
+
+SCRIPTS = ROOT / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+from bench_compare import SEMVER_TAG_RE, TARGET_OS_ARCH
+
+SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 
 RSS_PY = ROOT / "scripts" / "rss_measure.py"
 RSS_C = ROOT / "scripts" / "rss_measure.c"
@@ -839,8 +848,20 @@ def _validate_baseline_row(row: dict, *, expect_tag: str | None = None) -> None:
         raise AssertionError(row["schema_version"])
     if row["cache_state"] not in ("cold", "warm"):
         raise AssertionError(row["cache_state"])
-    if expect_tag is not None and row["release_tag"] != expect_tag:
-        raise AssertionError(row["release_tag"])
+    tag = row["release_tag"]
+    if not isinstance(tag, str) or not tag:
+        raise AssertionError(f"release_tag must be a non-empty string, got {tag!r}")
+    if expect_tag is not None:
+        if tag != expect_tag:
+            raise AssertionError(f"expected release_tag {expect_tag!r}, got {tag!r}")
+    else:
+        if SEMVER_TAG_RE.fullmatch(tag) is None:
+            raise AssertionError(f"release_tag must match SemVer pattern, got {tag!r}")
+    sha = row["commit_sha"]
+    if not isinstance(sha, str) or SHA40_RE.fullmatch(sha) is None:
+        raise AssertionError(
+            f"commit_sha must be a 40-char lowercase hex SHA, got {sha!r}"
+        )
     if row["rss_method"] != "c-wait4-launcher":
         raise AssertionError(row["rss_method"])
     if not isinstance(row["rss_floor_kb"], int) or row["rss_floor_kb"] < 0:
@@ -939,14 +960,22 @@ def test_baselines_jsonl_schema_v0111(tmp: pathlib.Path) -> None:
         if not isinstance(row, dict):
             raise TypeError(f"JSONL line {i} is not an object")
         rows.append(row)
-    seen: set[tuple[str, str, str, str, str]] = set()
+    seen: set[tuple[str, str, str, str]] = set()
+    tag_commits: dict[str, str] = {}
+    group_states: dict[tuple[str, str, str], set[str]] = {}
     v0111_rows: list[dict] = []
-    states: set[str] = set()
     for row in rows:
-        _validate_baseline_row(row, expect_tag=row.get("release_tag"))
+        _validate_baseline_row(row)
+        tag = row["release_tag"]
+        sha = row["commit_sha"]
+        if not isinstance(tag, str) or SEMVER_TAG_RE.fullmatch(tag) is None:
+            raise AssertionError(f"release_tag must match SemVer pattern, got {tag!r}")
+        if not isinstance(sha, str) or SHA40_RE.fullmatch(sha) is None:
+            raise AssertionError(
+                f"commit_sha must be a 40-char lowercase hex SHA, got {sha!r}"
+            )
         key = (
-            row["release_tag"],
-            row["commit_sha"],
+            tag,
             row["os"],
             row["arch"],
             row["cache_state"],
@@ -954,13 +983,19 @@ def test_baselines_jsonl_schema_v0111(tmp: pathlib.Path) -> None:
         if key in seen:
             raise AssertionError(f"duplicate baseline key {key}")
         seen.add(key)
-        if row["release_tag"] == "v0.1.11":
-            if row["commit_sha"] != V0111_COMMIT:
+        if tag in tag_commits and tag_commits[tag] != sha:
+            raise AssertionError(
+                f"release {tag} has conflicting commit_shas: {tag_commits[tag]} vs {sha}"
+            )
+        tag_commits[tag] = sha
+        group_key = (tag, row["os"], row["arch"])
+        group_states.setdefault(group_key, set()).add(row["cache_state"])
+        if tag == "v0.1.11":
+            if sha != V0111_COMMIT:
                 raise AssertionError(
-                    f"commit_sha must be v0.1.11 {V0111_COMMIT}, got {row['commit_sha']}"
+                    f"commit_sha must be v0.1.11 {V0111_COMMIT}, got {sha}"
                 )
             v0111_rows.append(row)
-            states.add(row["cache_state"])
         compile_block = row["compile"]
         selfhost = compile_block["selfhost"]
         for metric in ("wall_ms", "maxrss_kb"):
@@ -986,8 +1021,22 @@ def test_baselines_jsonl_schema_v0111(tmp: pathlib.Path) -> None:
             )
     if len(v0111_rows) < 2:
         raise AssertionError("expected at least cold and warm v0.1.11 rows")
-    if states != {"cold", "warm"}:
-        raise AssertionError(f"JSONL must contain cold and warm rows, got {states}")
+    if not group_states:
+        raise AssertionError("expected at least one baseline group")
+    for group_key, group_s in group_states.items():
+        if group_s != {"cold", "warm"}:
+            raise AssertionError(
+                f"baseline group {group_key} must contain cold and warm rows, got {sorted(group_s)}"
+            )
+    if "v0.1.12" in tag_commits:
+        v0112_platforms = {
+            (os_name, arch) for (tag, os_name, arch) in group_states if tag == "v0.1.12"
+        }
+        expected_platforms = set(TARGET_OS_ARCH.values())
+        if not expected_platforms.issubset(v0112_platforms):
+            raise AssertionError(
+                f"v0.1.12 missing platforms: {expected_platforms - v0112_platforms}"
+            )
     if not REPORT.is_file():
         raise AssertionError(f"missing {REPORT}")
     text = REPORT.read_text(encoding="utf-8")
@@ -1018,3 +1067,102 @@ def test_perf_scripts_leave_repo_clean(tmp: pathlib.Path) -> None:
     for path in ROOT.glob("**/rss_measure"):
         if path.is_file() and path.suffix == "":
             raise AssertionError(f"compiled launcher checked into tree: {path}")
+
+
+def test_baselines_jsonl_schema_mutations_fail_closed(tmp: pathlib.Path) -> None:
+    if not BASELINES.is_file():
+        raise AssertionError(f"missing {BASELINES}")
+    raw = BASELINES.read_text(encoding="utf-8")
+    rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+
+    def assert_rejected(mutated: list[dict], label: str) -> None:
+        target = tmp / f"{label}.jsonl"
+        target.write_text(
+            "".join(json.dumps(r) + "\n" for r in mutated), encoding="utf-8"
+        )
+        with unittest.mock.patch.object(sys.modules[__name__], "BASELINES", target):
+            try:
+                test_baselines_jsonl_schema_v0111(tmp)
+            except (AssertionError, TypeError):
+                return
+        raise AssertionError(f"expected mutation to fail closed: {label}")
+
+    # 1. release_tag: None
+    m = [dict(r) for r in rows]
+    m[2]["release_tag"] = None
+    assert_rejected(m, "release_tag_none")
+
+    # 2. malformed release_tag
+    for bad_tag in ("garbage", "v1", "0.1.12", "v0.1.12-rc0", "", 123):
+        m = [dict(r) for r in rows]
+        m[2]["release_tag"] = bad_tag
+        assert_rejected(m, f"bad_tag_{bad_tag}")
+
+    # 3. missing warm row for non-v0.1.11 (v0.1.12 linux x86_64)
+    m = [dict(r) for i, r in enumerate(rows) if i != 3]
+    assert_rejected(m, "missing_v0112_warm_row")
+
+    # 4. missing cold row for non-v0.1.11 (v0.1.12 linux x86_64)
+    m = [dict(r) for i, r in enumerate(rows) if i != 2]
+    assert_rejected(m, "missing_v0112_cold_row")
+
+    # 5. missing both darwin-arm64 rows
+    m = [dict(r) for i, r in enumerate(rows) if i not in (6, 7)]
+    assert_rejected(m, "missing_darwin_arm64_rows")
+
+    # 6. short commit_sha
+    m = [dict(r) for r in rows]
+    m[2]["commit_sha"] = "fdbb22"
+    assert_rejected(m, "short_commit_sha")
+
+    # 7. non-hex commit_sha
+    m = [dict(r) for r in rows]
+    m[2]["commit_sha"] = "g" * 40
+    assert_rejected(m, "nonhex_commit_sha")
+
+    # 8. commit_sha: None
+    m = [dict(r) for r in rows]
+    m[2]["commit_sha"] = None
+    assert_rejected(m, "none_commit_sha")
+
+    # 9. uppercase hex commit_sha
+    m = [dict(r) for r in rows]
+    m[2]["commit_sha"] = "F" * 40
+    assert_rejected(m, "uppercase_commit_sha")
+
+    # 10. duplicate (release_tag, os, arch, cache_state) with differing commit_sha
+    m = [dict(r) for r in rows]
+    dupe = dict(rows[2])
+    dupe["commit_sha"] = "0" * 40
+    m.append(dupe)
+    assert_rejected(m, "duplicate_group_differing_sha")
+
+    # 11. conflicting commit_sha across rows for same release_tag
+    m = [dict(r) for r in rows]
+    m[4]["commit_sha"] = "1" * 40
+    assert_rejected(m, "conflicting_release_commit_sha")
+
+    # 12. _validate_baseline_row unit rejections
+    for bad_tag in (None, "garbage", "v1", "", 123):
+        bad_row = dict(rows[2])
+        bad_row["release_tag"] = bad_tag
+        try:
+            _validate_baseline_row(bad_row)
+        except (AssertionError, TypeError):
+            continue
+        raise AssertionError(
+            f"expected _validate_baseline_row to reject tag {bad_tag!r}"
+        )
+
+    for bad_sha in (None, "fdbb22", "g" * 40, "F" * 40, "0" * 39, "0" * 41):
+        bad_row = dict(rows[2])
+        bad_row["commit_sha"] = bad_sha
+        try:
+            _validate_baseline_row(bad_row)
+        except (AssertionError, TypeError):
+            continue
+        raise AssertionError(
+            f"expected _validate_baseline_row to reject sha {bad_sha!r}"
+        )
+
+
