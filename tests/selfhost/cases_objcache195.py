@@ -12,6 +12,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from harness import KRAIT, LINK_FLAG, ROOT, TARGET_ARGS, assert_ok, write_file
@@ -572,38 +573,74 @@ def _concurrency_clang(tmp: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
     if real is None:
         raise AssertionError("clang is required")
     log = tmp / "clang-overlap.log"
-    lock = tmp / "clang-overlap.lock"
+    lockdir = tmp / "clang-overlap.lock"
+    curfile = tmp / "clang-overlap.log.cur"
+    barrier_dir = tmp / "clang-barrier"
+    barrier_dir.mkdir(exist_ok=True)
     spy = bindir / "clang"
     spy.write_text(
         "#!/bin/sh\n"
         f"log={shlex.quote(str(log))}\n"
-        f"lock={shlex.quote(str(lock))}\n"
+        f"lockdir={shlex.quote(str(lockdir))}\n"
+        f"curfile={shlex.quote(str(curfile))}\n"
+        f"barrier_dir={shlex.quote(str(barrier_dir))}\n"
+        f"real={shlex.quote(real)}\n"
+        "trap 'rmdir \"$lockdir\" 2>/dev/null || true' EXIT INT TERM\n"
+        "acquire_lock() {\n"
+        "  iters=0\n"
+        '  while ! mkdir "$lockdir" 2>/dev/null; do\n'
+        "    sleep 0.005\n"
+        "    iters=$((iters+1))\n"
+        '    if [ "$iters" -ge 2000 ]; then break; fi\n'
+        "  done\n"
+        "}\n"
+        "release_lock() {\n"
+        '  rmdir "$lockdir" 2>/dev/null || true\n'
+        "}\n"
+        "count_arrived() {\n"
+        '  set -- "$barrier_dir"/arrived_*\n'
+        '  if [ -f "$1" ]; then count=$#; else count=0; fi\n'
+        "}\n"
         "compile=0\n"
-        "for arg in \"$@\"; do\n"
-        "  if [ \"$arg\" = \"-c\" ]; then compile=1; fi\n"
+        'for arg in "$@"; do\n'
+        '  if [ "$arg" = "-c" ]; then compile=1; fi\n'
         "done\n"
-        "if [ \"$compile\" = 1 ]; then\n"
-        "  (\n"
-        "    flock 9\n"
-        "    cur=0\n"
-        "    if [ -f \"$log.cur\" ]; then cur=$(cat \"$log.cur\"); fi\n"
-        "    cur=$((cur+1))\n"
-        "    printf '%s\\n' \"$cur\" > \"$log.cur\"\n"
-        "    printf 'start %s\\n' \"$cur\" >> \"$log\"\n"
-        "  ) 9>\"$lock\"\n"
-        "  sleep 0.2\n"
-        f"  {shlex.quote(real)} \"$@\"\n"
+        'if [ "$compile" = 1 ]; then\n'
+        '  case "${KRAIT_JOBS:-1}" in \'\'|*[!0-9]*) jobs=1 ;; *) jobs="$KRAIT_JOBS" ;; esac\n'
+        "  acquire_lock\n"
+        "  cur=0\n"
+        '  if [ -f "$curfile" ]; then cur=$(cat "$curfile"); fi\n'
+        "  cur=$((cur+1))\n"
+        '  printf \'%s\\n\' "$cur" > "$curfile"\n'
+        '  printf \'start %s\\n\' "$cur" >> "$log"\n'
+        '  if [ "$jobs" -ge 2 ] && [ ! -f "$barrier_dir/done" ]; then\n'
+        '    mkdir -p "$barrier_dir"\n'
+        '    touch "$barrier_dir/arrived_$$"\n'
+        "    count_arrived\n"
+        '    if [ "$count" -ge 2 ]; then\n'
+        '      touch "$barrier_dir/released"\n'
+        '      touch "$barrier_dir/done"\n'
+        "    fi\n"
+        "  fi\n"
+        "  release_lock\n"
+        '  if [ "$jobs" -ge 2 ] && [ ! -f "$barrier_dir/released" ]; then\n'
+        "    iters=0\n"
+        '    while [ ! -f "$barrier_dir/released" ] && [ "$iters" -lt 2000 ]; do\n'
+        "      sleep 0.005\n"
+        "      iters=$((iters+1))\n"
+        "    done\n"
+        "  fi\n"
+        '  "$real" "$@"\n'
         "  st=$?\n"
-        "  (\n"
-        "    flock 9\n"
-        "    cur=$(cat \"$log.cur\")\n"
-        "    cur=$((cur-1))\n"
-        "    printf '%s\\n' \"$cur\" > \"$log.cur\"\n"
-        "    printf 'end %s\\n' \"$cur\" >> \"$log\"\n"
-        "  ) 9>\"$lock\"\n"
+        "  acquire_lock\n"
+        '  cur=$(cat "$curfile")\n'
+        "  cur=$((cur-1))\n"
+        '  printf \'%s\\n\' "$cur" > "$curfile"\n'
+        '  printf \'end %s\\n\' "$cur" >> "$log"\n'
+        "  release_lock\n"
         "  exit $st\n"
         "fi\n"
-        f"exec {shlex.quote(real)} \"$@\"\n",
+        'exec "$real" "$@"\n',
         encoding="utf-8",
     )
     spy.chmod(0o755)
@@ -648,6 +685,8 @@ def test_objcache_krait_jobs_boundaries(tmp: pathlib.Path) -> None:
 
     log.unlink(missing_ok=True)
     (tmp / "clang-overlap.log.cur").unlink(missing_ok=True)
+    shutil.rmtree(tmp / "clang-barrier", ignore_errors=True)
+    shutil.rmtree(tmp / "clang-overlap.lock", ignore_errors=True)
     env2 = os.environ.copy()
     env2["PATH"] = f"{bindir}{os.pathsep}{env2.get('PATH', '')}"
     env2["KRAIT_JOBS"] = "2"
@@ -655,6 +694,88 @@ def test_objcache_krait_jobs_boundaries(tmp: pathlib.Path) -> None:
     assert_ok(built2, "KRAIT_JOBS=2 parallel probe")
     if _max_overlap(log) < 2:
         raise AssertionError(f"KRAIT_JOBS=2 did not overlap clang jobs: {_max_overlap(log)}")
+
+
+def test_objcache_concurrency_barrier_coordinates_overlap(tmp: pathlib.Path) -> None:
+    bindir, log = _concurrency_clang(tmp)
+    spy = bindir / "clang"
+    src_a = tmp / "a.c"
+    src_b = tmp / "b.c"
+    src_c = tmp / "c.c"
+    src_a.write_text("int a(void) { return 1; }\n", encoding="utf-8")
+    src_b.write_text("int b(void) { return 2; }\n", encoding="utf-8")
+    src_c.write_text("int c(void) { return 3; }\n", encoding="utf-8")
+
+    env1 = os.environ.copy()
+    env1["PATH"] = f"{bindir}{os.pathsep}{env1.get('PATH', '')}"
+    env1["KRAIT_JOBS"] = "1"
+    p1 = subprocess.run(
+        [str(spy), "-c", str(src_a), "-o", str(tmp / "a.o")],
+        check=False,
+        env=env1,
+        capture_output=True,
+        text=True,
+    )
+    assert_ok(p1, "KRAIT_JOBS=1 worker a")
+    p2 = subprocess.run(
+        [str(spy), "-c", str(src_b), "-o", str(tmp / "b.o")],
+        check=False,
+        env=env1,
+        capture_output=True,
+        text=True,
+    )
+    assert_ok(p2, "KRAIT_JOBS=1 worker b")
+    if _max_overlap(log) != 1:
+        raise AssertionError(f"KRAIT_JOBS=1 unexpected overlap: {_max_overlap(log)}")
+
+    log.unlink(missing_ok=True)
+    (tmp / "clang-overlap.log.cur").unlink(missing_ok=True)
+    shutil.rmtree(tmp / "clang-barrier", ignore_errors=True)
+    shutil.rmtree(tmp / "clang-overlap.lock", ignore_errors=True)
+
+    env2 = os.environ.copy()
+    env2["PATH"] = f"{bindir}{os.pathsep}{env2.get('PATH', '')}"
+    env2["KRAIT_JOBS"] = "2"
+    w1 = subprocess.Popen([str(spy), "-c", str(src_a), "-o", str(tmp / "a2.o")], env=env2)
+    time.sleep(0.35)
+    w2 = subprocess.Popen([str(spy), "-c", str(src_b), "-o", str(tmp / "b2.o")], env=env2)
+    st1 = w1.wait(timeout=10.0)
+    st2 = w2.wait(timeout=10.0)
+    if st1 != 0 or st2 != 0:
+        raise AssertionError(f"concurrent workers failed: {st1}, {st2}")
+
+    w3 = subprocess.run(
+        [str(spy), "-c", str(src_c), "-o", str(tmp / "c2.o")],
+        check=False,
+        env=env2,
+        timeout=10.0,
+        capture_output=True,
+        text=True,
+    )
+    assert_ok(w3, "subsequent batch compile")
+
+    if _max_overlap(log) < 2:
+        raise AssertionError(f"KRAIT_JOBS=2 did not overlap: {_max_overlap(log)}")
+
+    bin_noflock = tmp / "noflock"
+    bin_noflock.mkdir(exist_ok=True)
+    for tool in ("sh", "cat", "sleep", "printf", "clang", "rmdir", "mkdir", "touch", "rm"):
+        tool_path = shutil.which(tool)
+        if tool_path and not (bin_noflock / tool).exists():
+            os.symlink(tool_path, bin_noflock / tool)
+    env_noflock = os.environ.copy()
+    env_noflock["PATH"] = f"{bindir}{os.pathsep}{bin_noflock}"
+    p_noflock = subprocess.run(
+        [str(spy), "-c", str(src_a), "-o", str(tmp / "a_noflock.o")],
+        check=False,
+        env=env_noflock,
+        capture_output=True,
+        text=True,
+        timeout=10.0,
+    )
+    assert_ok(p_noflock, "stub without flock")
+    if "flock: not found" in p_noflock.stderr:
+        raise AssertionError("stub emitted flock: not found")
 
 
 def test_objcache_keys_match_sha256sum_of_unit_bytes(tmp: pathlib.Path) -> None:
