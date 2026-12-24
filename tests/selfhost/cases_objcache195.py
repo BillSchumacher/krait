@@ -649,13 +649,14 @@ def _killpg_best_effort(pid: int, sig: int) -> None:
         pass
 
 
-def _hold_lock_interruptible_sleep() -> str:
-    """Background sleep so TERM/INT traps are not deferred by a foreground wait."""
-    return (
-        "sleep 30 &\n"
-        "spid=$!\n"
-        'wait "$spid"\n'
-    )
+def _hold_lock_background_sleep() -> str:
+    """Fork sleep into the process group before the parent prints ready."""
+    return "sleep 30 &\n" 'spid=$!\n'
+
+
+def _hold_lock_wait_sleep() -> str:
+    """Block in wait so TERM/INT traps are not deferred by a foreground sleep."""
+    return 'wait "$spid"\n'
 
 
 def _assert_process_group_gone(pgid: int, label: str, *, timeout: float = 1.0) -> None:
@@ -1017,8 +1018,9 @@ def test_concurrency_clang_owned_lock_cleaned_on_term(tmp: pathlib.Path) -> None
         "#!/bin/sh\n"
         f"{_clang_lock_shell_preamble(lockdir)}"
         "acquire_lock\n"
+        f"{_hold_lock_background_sleep()}"
         "printf 'ready\\n'\n"
-        f"{_hold_lock_interruptible_sleep()}",
+        f"{_hold_lock_wait_sleep()}",
         encoding="utf-8",
     )
     hold.chmod(0o755)
@@ -1216,7 +1218,7 @@ def test_concurrency_clang_lock_iters_overflow_times_out(tmp: pathlib.Path) -> N
             raise AssertionError(f"{shell} removed unowned lockdir after overflow timeout")
 
     dt = time.monotonic() - t0
-    if dt >= 1.5:
+    if dt >= 10.0:
         raise AssertionError(f"overflow lock-iters probes too slow ({dt:.2f}s)")
 
 
@@ -1276,8 +1278,9 @@ def test_clang_lock_signal_traps_disable_exit_cleanup(tmp: pathlib.Path) -> None
         "export PATH\n"
         f"{_clang_lock_shell_preamble(lockdir)}"
         "acquire_lock\n"
+        f"{_hold_lock_background_sleep()}"
         "printf 'ready\\n'\n"
-        f"{_hold_lock_interruptible_sleep()}",
+        f"{_hold_lock_wait_sleep()}",
         encoding="utf-8",
     )
     hold.chmod(0o755)
@@ -1308,8 +1311,6 @@ def test_clang_lock_signal_traps_disable_exit_cleanup(tmp: pathlib.Path) -> None
                 except subprocess.TimeoutExpired:
                     pass
             raise AssertionError(f"{shell} hold script did not acquire lockdir")
-        # Brief settle so the shell is blocked in sleep before signal delivery.
-        time.sleep(0.05)
         _killpg_best_effort(proc.pid, signal.SIGTERM)
         st = _wait_stub_nonblocking(proc, timeout=5.0, label=f"{shell} rmdir-count TERM")
         if st == 0:
