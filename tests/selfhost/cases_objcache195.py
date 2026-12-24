@@ -6,16 +6,20 @@ License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import os
 import pathlib
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 
 from harness import KRAIT, LINK_FLAG, ROOT, TARGET_ARGS, assert_ok, write_file
+
+_NOFLOCK_TOOLS = ("sh", "cat", "sleep", "printf", "clang", "rmdir", "mkdir", "touch", "rm")
 
 SRC = (
     "fn add(a: i32, b: i32) -> i32 { a + b }\n"
@@ -566,6 +570,93 @@ def test_objcache_concurrent_shared_cache_quoted_paths(tmp: pathlib.Path) -> Non
         raise AssertionError(f"concurrent quoted rebuild left temps: {leftovers}")
 
 
+def _symlink_noflock_tools(bin_noflock: pathlib.Path) -> None:
+    """Populate a PATH dir with tool symlinks; skip dangling names already present."""
+    bin_noflock.mkdir(exist_ok=True)
+    for tool in _NOFLOCK_TOOLS:
+        tool_path = shutil.which(tool)
+        dest = bin_noflock / tool
+        if tool_path and not dest.exists() and not dest.is_symlink():
+            os.symlink(tool_path, dest)
+
+
+def _lock_probe_shells() -> list[str]:
+    shells: list[str] = []
+    for name in ("dash", "sh", "bash"):
+        path = shutil.which(name)
+        if path and path not in shells:
+            shells.append(path)
+    if not shells:
+        raise AssertionError("no /bin/sh-compatible shell found for lock probes")
+    return shells
+
+
+def _shorten_acquire_lock_iters(spy: pathlib.Path, iters: int) -> None:
+    """Speed lock-timeout probes when the stub lacks KRAIT_TEST_LOCK_ITERS."""
+    text = spy.read_text(encoding="utf-8")
+    if "KRAIT_TEST_LOCK_ITERS" in text:
+        return
+    old = 'if [ "$iters" -ge 2000 ]; then break; fi'
+    new = f'if [ "$iters" -ge {iters} ]; then break; fi'
+    if old not in text:
+        raise AssertionError("acquire_lock timeout bound not found for shortening")
+    spy.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+def _wait_stub_nonblocking(
+    proc: subprocess.Popen[bytes],
+    *,
+    timeout: float,
+    label: str,
+) -> int:
+    try:
+        return proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        proc.kill()
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            pass
+        raise AssertionError(f"{label} did not exit within {timeout}s") from exc
+
+
+def _clang_lock_shell_preamble(lockdir: pathlib.Path) -> str:
+    """mkdir-based mutex with ownership tracking; portable across dash and bash."""
+    return (
+        f"lockdir={shlex.quote(str(lockdir))}\n"
+        "held_lock=0\n"
+        "cleanup() {\n"
+        '  if [ "$held_lock" = 1 ]; then\n'
+        "    held_lock=0\n"
+        '    rmdir "$lockdir" 2>/dev/null || true\n'
+        "  fi\n"
+        "}\n"
+        "trap cleanup EXIT\n"
+        "trap 'cleanup; exit 130' INT\n"
+        "trap 'cleanup; exit 143' TERM\n"
+        "acquire_lock() {\n"
+        "  iters=0\n"
+        '  max_iters=${KRAIT_TEST_LOCK_ITERS:-2000}\n'
+        "  case \"$max_iters\" in ''|*[!0-9]*) max_iters=2000 ;; esac\n"
+        '  while ! mkdir "$lockdir" 2>/dev/null; do\n'
+        "    sleep 0.005\n"
+        "    iters=$((iters+1))\n"
+        '    if [ "$iters" -ge "$max_iters" ]; then\n'
+        '      printf \'%s\\n\' "acquire_lock: timed out waiting for $lockdir" >&2\n'
+        "      exit 1\n"
+        "    fi\n"
+        "  done\n"
+        "  held_lock=1\n"
+        "}\n"
+        "release_lock() {\n"
+        '  if [ "$held_lock" = 1 ]; then\n'
+        "    held_lock=0\n"
+        '    rmdir "$lockdir" 2>/dev/null || true\n'
+        "  fi\n"
+        "}\n"
+    )
+
+
 def _concurrency_clang(tmp: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
     bindir = tmp / "conc-clang"
     bindir.mkdir()
@@ -581,22 +672,10 @@ def _concurrency_clang(tmp: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
     spy.write_text(
         "#!/bin/sh\n"
         f"log={shlex.quote(str(log))}\n"
-        f"lockdir={shlex.quote(str(lockdir))}\n"
+        f"{_clang_lock_shell_preamble(lockdir)}"
         f"curfile={shlex.quote(str(curfile))}\n"
         f"barrier_dir={shlex.quote(str(barrier_dir))}\n"
         f"real={shlex.quote(real)}\n"
-        "trap 'rmdir \"$lockdir\" 2>/dev/null || true' EXIT INT TERM\n"
-        "acquire_lock() {\n"
-        "  iters=0\n"
-        '  while ! mkdir "$lockdir" 2>/dev/null; do\n'
-        "    sleep 0.005\n"
-        "    iters=$((iters+1))\n"
-        '    if [ "$iters" -ge 2000 ]; then break; fi\n'
-        "  done\n"
-        "}\n"
-        "release_lock() {\n"
-        '  rmdir "$lockdir" 2>/dev/null || true\n'
-        "}\n"
         "count_arrived() {\n"
         '  set -- "$barrier_dir"/arrived_*\n'
         '  if [ -f "$1" ]; then count=$#; else count=0; fi\n'
@@ -623,6 +702,7 @@ def _concurrency_clang(tmp: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
         "    fi\n"
         "  fi\n"
         "  release_lock\n"
+        # Bounded wait (~10s): a lone KRAIT_JOBS>=2 compile must not deadlock.
         '  if [ "$jobs" -ge 2 ] && [ ! -f "$barrier_dir/released" ]; then\n'
         "    iters=0\n"
         '    while [ ! -f "$barrier_dir/released" ] && [ "$iters" -lt 2000 ]; do\n'
@@ -696,7 +776,14 @@ def test_objcache_krait_jobs_boundaries(tmp: pathlib.Path) -> None:
         raise AssertionError(f"KRAIT_JOBS=2 did not overlap clang jobs: {_max_overlap(log)}")
 
 
-def test_objcache_concurrency_barrier_coordinates_overlap(tmp: pathlib.Path) -> None:
+def test_objcache_concurrency_stub_barrier_coordinates_overlap(tmp: pathlib.Path) -> None:
+    """Exercise `_concurrency_clang`'s arrival barrier directly (not `krait`).
+
+    Invokes the clang spy stub with `-c` workers. Guards the stub's KRAIT_JOBS>=2
+    arrival barrier (including a barrier-disabled mutation path via overlap).
+    `test_objcache_krait_jobs_boundaries` is the counterpart that drives `krait`
+    itself for real concurrency boundaries.
+    """
     bindir, log = _concurrency_clang(tmp)
     spy = bindir / "clang"
     src_a = tmp / "a.c"
@@ -758,13 +845,12 @@ def test_objcache_concurrency_barrier_coordinates_overlap(tmp: pathlib.Path) -> 
         raise AssertionError(f"KRAIT_JOBS=2 did not overlap: {_max_overlap(log)}")
 
     bin_noflock = tmp / "noflock"
-    bin_noflock.mkdir(exist_ok=True)
-    for tool in ("sh", "cat", "sleep", "printf", "clang", "rmdir", "mkdir", "touch", "rm"):
-        tool_path = shutil.which(tool)
-        if tool_path and not (bin_noflock / tool).exists():
-            os.symlink(tool_path, bin_noflock / tool)
+    _symlink_noflock_tools(bin_noflock)
     env_noflock = os.environ.copy()
     env_noflock["PATH"] = f"{bindir}{os.pathsep}{bin_noflock}"
+    # Pin to 1: an inherited KRAIT_JOBS>=2 would wait ~10s on the arrival barrier
+    # for a second compile that never comes, racing timeout=10.0.
+    env_noflock["KRAIT_JOBS"] = "1"
     p_noflock = subprocess.run(
         [str(spy), "-c", str(src_a), "-o", str(tmp / "a_noflock.o")],
         check=False,
@@ -776,6 +862,191 @@ def test_objcache_concurrency_barrier_coordinates_overlap(tmp: pathlib.Path) -> 
     assert_ok(p_noflock, "stub without flock")
     if "flock: not found" in p_noflock.stderr:
         raise AssertionError("stub emitted flock: not found")
+
+
+def test_concurrency_clang_timeout_preserves_unowned_lock(tmp: pathlib.Path) -> None:
+    """Lock timeout must fail closed without removing another process's $lockdir."""
+    bindir, _log = _concurrency_clang(tmp)
+    spy = bindir / "clang"
+    lockdir = tmp / "clang-overlap.lock"
+    lockdir.mkdir()
+    _shorten_acquire_lock_iters(spy, 20)
+    src = tmp / "timeout.c"
+    src.write_text("int timeout_unit(void) { return 0; }\n", encoding="utf-8")
+    env = os.environ.copy()
+    env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
+    env["KRAIT_JOBS"] = "1"
+    env["KRAIT_TEST_LOCK_ITERS"] = "20"
+    err_path = tmp / "timeout.err"
+    with err_path.open("wb") as err_f:
+        proc = subprocess.Popen(
+            [str(spy), "-c", str(src), "-o", str(tmp / "timeout.o")],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=err_f,
+        )
+        st = _wait_stub_nonblocking(proc, timeout=5.0, label="lock-timeout stub")
+    if st == 0:
+        raise AssertionError("acquire_lock timeout must exit non-zero")
+    if not lockdir.is_dir():
+        raise AssertionError("unowned lockdir was removed after acquire_lock timeout")
+    err_text = err_path.read_text(encoding="utf-8", errors="replace")
+    if "timed out" not in err_text.lower() and "KRAIT_TEST_LOCK_ITERS" in spy.read_text(
+        encoding="utf-8"
+    ):
+        raise AssertionError(f"expected lock-timeout diagnostic, got {err_text!r}")
+
+
+def test_concurrency_clang_signal_preserves_unowned_lock(tmp: pathlib.Path) -> None:
+    """INT/TERM must not rmdir a $lockdir the stub never acquired (dash+bash)."""
+    src = tmp / "sig.c"
+    src.write_text("int sig_unit(void) { return 0; }\n", encoding="utf-8")
+    for shell in _lock_probe_shells():
+        work = tmp / f"sig-{pathlib.Path(shell).name}"
+        work.mkdir()
+        bindir, _log = _concurrency_clang(work)
+        spy = bindir / "clang"
+        lockdir = work / "clang-overlap.lock"
+        lockdir.mkdir()
+        env = os.environ.copy()
+        env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
+        env["KRAIT_JOBS"] = "1"
+        env["KRAIT_TEST_LOCK_ITERS"] = "2000"
+        for sig, expect in ((signal.SIGTERM, 143), (signal.SIGINT, 130)):
+            if not lockdir.is_dir():
+                lockdir.mkdir()
+            proc = subprocess.Popen(
+                [shell, str(spy), "-c", str(src), "-o", str(work / f"{sig.name}.o")],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            time.sleep(0.1)
+            if proc.poll() is not None:
+                raise AssertionError(
+                    f"{shell} stub exited early ({proc.returncode}) before {sig.name}"
+                )
+            # Signal the process group: a lone kill(shell) may not interrupt a
+            # blocked child wait, while killpg reaches the shell trap path.
+            os.killpg(proc.pid, sig)
+            st = _wait_stub_nonblocking(
+                proc, timeout=3.0, label=f"{shell} after {sig.name}"
+            )
+            # Prefer trap statuses 143/130; accept 128+sig / negative when the
+            # kernel delivers the signal before the trap can exit explicitly.
+            ok_status = {expect, -int(sig), 128 + int(sig)}
+            if st == 0:
+                raise AssertionError(f"{shell} exited 0 on {sig.name}")
+            if "exit 143" in (bindir / "clang").read_text(encoding="utf-8") and st not in ok_status:
+                raise AssertionError(
+                    f"{shell} status {st} on {sig.name}, expected one of {sorted(ok_status)}"
+                )
+            if not lockdir.is_dir():
+                raise AssertionError(
+                    f"{shell} removed unowned lockdir on {sig.name} (status={st})"
+                )
+
+
+def test_concurrency_clang_owned_lock_cleaned_on_term(tmp: pathlib.Path) -> None:
+    """When the stub owns $lockdir, TERM cleanup must release it exactly once."""
+    bindir, _log = _concurrency_clang(tmp)
+    spy_text = (bindir / "clang").read_text(encoding="utf-8")
+    for needle in (
+        "held_lock=0",
+        "held_lock=1",
+        "cleanup()",
+        "trap cleanup EXIT",
+        "exit 130",
+        "exit 143",
+        "KRAIT_TEST_LOCK_ITERS",
+    ):
+        if needle not in spy_text:
+            raise AssertionError(f"_concurrency_clang stub missing {needle!r}")
+
+    lockdir = tmp / "owned.lock"
+    hold = tmp / "hold-lock.sh"
+    hold.write_text(
+        "#!/bin/sh\n"
+        f"{_clang_lock_shell_preamble(lockdir)}"
+        "acquire_lock\n"
+        "printf 'ready\\n'\n"
+        "sleep 30\n",
+        encoding="utf-8",
+    )
+    hold.chmod(0o755)
+    for shell in _lock_probe_shells():
+        shutil.rmtree(lockdir, ignore_errors=True)
+        ready = tmp / f"ready-{pathlib.Path(shell).name}"
+        ready.unlink(missing_ok=True)
+        with ready.open("wb") as out_f:
+            proc = subprocess.Popen(
+                [shell, str(hold)],
+                stdout=out_f,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if ready.is_file() and "ready" in ready.read_text(encoding="utf-8", errors="replace"):
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.01)
+        if not lockdir.is_dir():
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    proc.kill()
+                proc.wait(timeout=2.0)
+            raise AssertionError(f"{shell} hold script did not acquire lockdir")
+        os.killpg(proc.pid, signal.SIGTERM)
+        st = _wait_stub_nonblocking(proc, timeout=3.0, label=f"{shell} owned-lock TERM")
+        if st == 0:
+            raise AssertionError(f"{shell} owned-lock hold exited 0 on TERM")
+        if lockdir.is_dir():
+            raise AssertionError(f"{shell} left owned lockdir after TERM cleanup")
+
+
+def test_objcache_noflock_survives_inherited_krait_jobs(tmp: pathlib.Path) -> None:
+    """noflock probe must pin KRAIT_JOBS=1 so inherited >=2 cannot hit the ~10s barrier."""
+    barrier = test_objcache_concurrency_stub_barrier_coordinates_overlap
+    source = inspect.getsource(barrier)
+    if 'env_noflock["KRAIT_JOBS"] = "1"' not in source:
+        raise AssertionError(
+            "noflock sub-check must set env_noflock[\"KRAIT_JOBS\"] = \"1\" "
+            "so inherited KRAIT_JOBS>=2 cannot hit the arrival-barrier wait"
+        )
+    prev = os.environ.get("KRAIT_JOBS")
+    os.environ["KRAIT_JOBS"] = "2"
+    try:
+        t0 = time.monotonic()
+        barrier(tmp)
+        dt = time.monotonic() - t0
+    finally:
+        if prev is None:
+            os.environ.pop("KRAIT_JOBS", None)
+        else:
+            os.environ["KRAIT_JOBS"] = prev
+    if dt >= 8.0:
+        raise AssertionError(
+            f"noflock path too slow under inherited KRAIT_JOBS=2: {dt:.2f}s"
+        )
+
+
+def test_objcache_noflock_bin_skips_dangling_symlink(tmp: pathlib.Path) -> None:
+    """Dangling symlinks in bin_noflock must not raise FileExistsError."""
+    bin_noflock = tmp / "noflock"
+    bin_noflock.mkdir()
+    dangling = bin_noflock / "clang"
+    os.symlink("/no/such/clang-for-krait-objcache195", dangling)
+    # Exercise the barrier test's noflock linking path (not a local reimplementation).
+    test_objcache_concurrency_stub_barrier_coordinates_overlap(tmp)
+    if not dangling.is_symlink():
+        raise AssertionError("dangling clang symlink was replaced or removed")
+    if dangling.exists():
+        raise AssertionError("expected dangling clang symlink to remain unresolved")
 
 
 def test_objcache_keys_match_sha256sum_of_unit_bytes(tmp: pathlib.Path) -> None:
