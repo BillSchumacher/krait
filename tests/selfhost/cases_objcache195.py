@@ -649,8 +649,37 @@ def _killpg_best_effort(pid: int, sig: int) -> None:
         pass
 
 
-def _clang_lock_shell_preamble(lockdir: pathlib.Path) -> str:
+def _hold_lock_interruptible_sleep() -> str:
+    """Background sleep so TERM/INT traps are not deferred by a foreground wait."""
+    return (
+        "sleep 30 &\n"
+        "spid=$!\n"
+        'wait "$spid"\n'
+    )
+
+
+def _assert_process_group_gone(pgid: int, label: str, *, timeout: float = 1.0) -> None:
+    """Fail if any member of pgid is still alive; EPERM/ESRCH mean the group is empty."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except (ProcessLookupError, PermissionError):
+            return
+        if time.monotonic() >= deadline:
+            _killpg_best_effort(pgid, signal.SIGKILL)
+            raise AssertionError(f"{label}: surviving child processes in pgid {pgid}")
+        time.sleep(0.01)
+
+
+def _clang_lock_shell_preamble(
+    lockdir: pathlib.Path, *, default_lock_iters: int = 2000
+) -> str:
     """mkdir-based mutex with ownership tracking; portable across dash and bash."""
+    if default_lock_iters < 1 or default_lock_iters >= 10**18:
+        raise AssertionError(
+            f"default_lock_iters must be in 1..10^18-1, got {default_lock_iters}"
+        )
     return (
         f"lockdir={shlex.quote(str(lockdir))}\n"
         f"{_posix_clamp_u63_shell_fn()}"
@@ -666,7 +695,7 @@ def _clang_lock_shell_preamble(lockdir: pathlib.Path) -> str:
         "trap 'trap - EXIT; cleanup; exit 143' TERM\n"
         "acquire_lock() {\n"
         "  iters=0\n"
-        '  max_iters=$(clamp_u63 "${KRAIT_TEST_LOCK_ITERS:-}" 2000)\n'
+        f'  max_iters=$(clamp_u63 "${{KRAIT_TEST_LOCK_ITERS:-}}" {default_lock_iters})\n'
         '  while ! mkdir "$lockdir" 2>/dev/null; do\n'
         "    sleep 0.005\n"
         "    iters=$((iters+1))\n"
@@ -989,7 +1018,7 @@ def test_concurrency_clang_owned_lock_cleaned_on_term(tmp: pathlib.Path) -> None
         f"{_clang_lock_shell_preamble(lockdir)}"
         "acquire_lock\n"
         "printf 'ready\\n'\n"
-        "sleep 30\n",
+        f"{_hold_lock_interruptible_sleep()}",
         encoding="utf-8",
     )
     hold.chmod(0o755)
@@ -1026,6 +1055,7 @@ def test_concurrency_clang_owned_lock_cleaned_on_term(tmp: pathlib.Path) -> None
             raise AssertionError(f"{shell} owned-lock hold exited 0 on TERM")
         if lockdir.is_dir():
             raise AssertionError(f"{shell} left owned lockdir after TERM cleanup")
+        _assert_process_group_gone(proc.pid, f"{shell} owned-lock TERM")
 
 
 def _shell_fn_body(script: str, name: str) -> str:
@@ -1094,43 +1124,100 @@ def test_posix_clamp_u63_shell_parses_safe_and_overflow(tmp: pathlib.Path) -> No
                 raise AssertionError(f"{label}: got {got!r}, want {want!r}")
 
 
+def _assert_no_bracket_overflow_stderr(err_text: str, label: str) -> None:
+    """`[` must never see a value outside signed 64-bit range."""
+    if "Illegal number" in err_text or "integer expression expected" in err_text:
+        raise AssertionError(f"{label}: clamp failed; `[` stderr leaked: {err_text!r}")
+
+
+def _terminate_proc_group(proc: subprocess.Popen[bytes], *, label: str) -> int:
+    """Kill a session leader's process group and wait without communicate()."""
+    if proc.poll() is None:
+        _killpg_best_effort(proc.pid, signal.SIGKILL)
+    try:
+        return proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired as exc:
+        raise AssertionError(f"{label} did not exit after SIGKILL") from exc
+
+
 def test_concurrency_clang_lock_iters_overflow_times_out(tmp: pathlib.Path) -> None:
-    """KRAIT_TEST_LOCK_ITERS >= 2^63 must fall back and time out, not spin forever."""
-    bindir, _log = _concurrency_clang(tmp)
+    """Overflow KRAIT_TEST_LOCK_ITERS must clamp without spinning or `[` errors.
+
+    (a) Live `_concurrency_clang` spy: clamp wiring under a held lock (0.5s).
+    (b) Short preamble fallback (`default_lock_iters=20`) must emit timed out.
+    """
+    overflow = "9223372036854775808"
+    t0 = time.monotonic()
+
+    # (a) Prove the real stub routes overflow through clamp_u63.
+    live = tmp / "live"
+    live.mkdir()
+    bindir, _log = _concurrency_clang(live)
     spy = bindir / "clang"
-    lockdir = tmp / "clang-overlap.lock"
+    lockdir = live / "clang-overlap.lock"
     lockdir.mkdir()
     src = tmp / "overflow.c"
     src.write_text("int overflow_unit(void) { return 0; }\n", encoding="utf-8")
     env = os.environ.copy()
     env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
     env["KRAIT_JOBS"] = "1"
-    # Overflow int64: old digit-only check spun past 14s with Illegal number.
-    env["KRAIT_TEST_LOCK_ITERS"] = "9223372036854775808"
-    err_path = tmp / "overflow.err"
-    t0 = time.monotonic()
+    env["KRAIT_TEST_LOCK_ITERS"] = overflow
+    err_path = tmp / "overflow-live.err"
     with err_path.open("wb") as err_f:
         proc = subprocess.Popen(
-            [str(spy), "-c", str(src), "-o", str(tmp / "overflow.o")],
+            [str(spy), "-c", str(src), "-o", str(tmp / "overflow-live.o")],
             env=env,
             stdout=subprocess.DEVNULL,
             stderr=err_f,
             start_new_session=True,
         )
-        # Fallback bound is 2000 * 0.005s ≈ 10s; 25s leaves CI jitter headroom.
-        st = _wait_stub_nonblocking(proc, timeout=25.0, label="overflow lock-iters stub")
-    dt = time.monotonic() - t0
-    if st == 0:
-        raise AssertionError("overflow lock-iters stub must exit non-zero")
+        time.sleep(0.5)
+        _terminate_proc_group(proc, label="overflow live spy")
     err_text = err_path.read_text(encoding="utf-8", errors="replace")
-    if "timed out" not in err_text.lower():
-        raise AssertionError(f"expected timed-out diagnostic, got {err_text!r}")
-    if "Illegal number" in err_text or "integer expression expected" in err_text:
-        raise AssertionError(f"clamp failed; `[` stderr leaked: {err_text!r}")
-    if dt >= 20.0:
-        raise AssertionError(f"overflow lock-iters stub too slow ({dt:.2f}s); clamp missed?")
+    _assert_no_bracket_overflow_stderr(err_text, "live spy overflow")
     if not lockdir.is_dir():
-        raise AssertionError("unowned lockdir removed after overflow timeout")
+        raise AssertionError("unowned lockdir removed during live overflow probe")
+
+    # (b) Prove overflow fallback actually reaches acquire_lock's timed-out path.
+    for shell in _lock_probe_shells():
+        work = tmp / f"fb-{pathlib.Path(shell).name}"
+        work.mkdir()
+        held = work / "held.lock"
+        held.mkdir()
+        script = work / "acquire-overflow.sh"
+        script.write_text(
+            "#!/bin/sh\n"
+            f"{_clang_lock_shell_preamble(held, default_lock_iters=20)}"
+            "acquire_lock\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        env_fb = os.environ.copy()
+        env_fb["KRAIT_TEST_LOCK_ITERS"] = overflow
+        err_fb = work / "overflow.err"
+        with err_fb.open("wb") as err_f:
+            proc_fb = subprocess.Popen(
+                [shell, str(script)],
+                env=env_fb,
+                stdout=subprocess.DEVNULL,
+                stderr=err_f,
+                start_new_session=True,
+            )
+            st = _wait_stub_nonblocking(
+                proc_fb, timeout=5.0, label=f"{shell} overflow fallback"
+            )
+        fb_err = err_fb.read_text(encoding="utf-8", errors="replace")
+        if st == 0:
+            raise AssertionError(f"{shell} overflow fallback exited 0")
+        if "timed out" not in fb_err.lower():
+            raise AssertionError(f"{shell} expected timed-out diagnostic, got {fb_err!r}")
+        _assert_no_bracket_overflow_stderr(fb_err, f"{shell} overflow fallback")
+        if not held.is_dir():
+            raise AssertionError(f"{shell} removed unowned lockdir after overflow timeout")
+
+    dt = time.monotonic() - t0
+    if dt >= 1.5:
+        raise AssertionError(f"overflow lock-iters probes too slow ({dt:.2f}s)")
 
 
 def test_clang_lock_held_flag_cleared_before_rmdir(tmp: pathlib.Path) -> None:
@@ -1190,7 +1277,7 @@ def test_clang_lock_signal_traps_disable_exit_cleanup(tmp: pathlib.Path) -> None
         f"{_clang_lock_shell_preamble(lockdir)}"
         "acquire_lock\n"
         "printf 'ready\\n'\n"
-        "sleep 30\n",
+        f"{_hold_lock_interruptible_sleep()}",
         encoding="utf-8",
     )
     hold.chmod(0o755)
@@ -1229,6 +1316,7 @@ def test_clang_lock_signal_traps_disable_exit_cleanup(tmp: pathlib.Path) -> None
             raise AssertionError(f"{shell} hold exited 0 on TERM")
         if lockdir.is_dir():
             raise AssertionError(f"{shell} left owned lockdir after TERM")
+        _assert_process_group_gone(proc.pid, f"{shell} rmdir-count TERM")
         n = int(count.read_text(encoding="utf-8").strip() or "0")
         if n != 1:
             raise AssertionError(
