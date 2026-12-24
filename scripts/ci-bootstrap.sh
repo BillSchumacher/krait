@@ -8,7 +8,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-TAG="${KRAIT_BOOTSTRAP_TAG:-v0.1.11}"
+TAG="${KRAIT_BOOTSTRAP_TAG:-v0.1.12}"
 VERSION="${TAG#v}"
 
 # Prefer an explicit KRAIT_TARGET (CI matrix sets it). When unset, detect the

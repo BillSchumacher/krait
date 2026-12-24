@@ -56,8 +56,8 @@ def test_bootstrap_tag_regex_anchors_and_rc(tmp: pathlib.Path) -> None:
         )
     live = (ROOT / "scripts" / "ci-bootstrap.sh").read_text(encoding="utf-8")
     live_pin = parse_bootstrap_pin_version(live)
-    if live_pin != "0.1.11":
-        raise AssertionError(f"live bootstrap pin should be 0.1.11, got {live_pin!r}")
+    if live_pin != "0.1.12":
+        raise AssertionError(f"live bootstrap pin should be 0.1.12, got {live_pin!r}")
 
 
 def test_cli_check_build_test_and_errors(tmp: pathlib.Path) -> None:
@@ -549,8 +549,8 @@ def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
         if "cargo build --workspace" in text or "cargo test --workspace" in text:
             raise AssertionError(f"{name} still documents the deleted Cargo workflow")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    if "v0.1.11" not in readme:
-        raise AssertionError("README should name the v0.1.11 release binary used to bootstrap")
+    if "v0.1.12" not in readme:
+        raise AssertionError("README should name the v0.1.12 release binary used to bootstrap")
     if "docs/learn/README.md" not in readme:
         raise AssertionError("README should point at the learning guide")
     remaining = (ROOT / "docs" / "REMAINING.md").read_text(encoding="utf-8")
@@ -559,8 +559,8 @@ def test_docs_describe_selfhost_compiler(tmp: pathlib.Path) -> None:
     if "SMT beyond integer contracts" not in remaining:
         raise AssertionError("REMAINING.md should name SMT beyond integer contracts")
     bootstrap = (ROOT / "scripts" / "ci-bootstrap.sh").read_text(encoding="utf-8")
-    if 'KRAIT_BOOTSTRAP_TAG:-v0.1.11' not in bootstrap:
-        raise AssertionError("CI bootstrap should pin the v0.1.11 release")
+    if 'KRAIT_BOOTSTRAP_TAG:-v0.1.12' not in bootstrap:
+        raise AssertionError("CI bootstrap should pin the v0.1.12 release")
     drop = (ROOT / "scripts" / "drop-unused-value.sh").read_text(encoding="utf-8")
     if "Wunused-value" not in drop:
         raise AssertionError("bootstrap should drop unused-value diagnostics from the release compiler")
