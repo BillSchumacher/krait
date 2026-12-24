@@ -162,28 +162,24 @@ def _unit_temps(out: pathlib.Path, cache: pathlib.Path) -> list[pathlib.Path]:
     return list(dict.fromkeys(found))
 
 
-def _run_measured_build(
-    rss: object,
-    launcher: pathlib.Path,
-    cmd: list[str],
-    stderr_path: pathlib.Path,
-) -> tuple[float, int, int]:
-    old_jobs = os.environ.get("KRAIT_JOBS")
-    os.environ["KRAIT_JOBS"] = "1"
-    try:
-        return rss.run_measured(  # type: ignore[attr-defined]
-            cmd,
-            cwd=ROOT,
-            timeout=RSS_TIMEOUT_S,
-            check=False,
-            launcher=launcher,
-            capture_stderr_path=str(stderr_path),
-        )
-    finally:
-        if old_jobs is None:
-            os.environ.pop("KRAIT_JOBS", None)
-        else:
-            os.environ["KRAIT_JOBS"] = old_jobs
+def _krait_spy_wrapper(tmp: pathlib.Path, bindir: pathlib.Path) -> pathlib.Path:
+    """Keep PATH/KRAIT_JOBS changes inside the measured child.
+
+    The suite runs tests in a thread pool, so mutating os.environ would race
+    with concurrent compilers and mix captured unit files.
+    """
+    wrapper = tmp / "krait-spy-wrap.sh"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f"PATH={shlex.quote(str(bindir))}:\"$PATH\"\n"
+        "export PATH\n"
+        "KRAIT_JOBS=1\n"
+        "export KRAIT_JOBS\n"
+        f"exec {shlex.quote(KRAIT)} \"$@\"\n",
+        encoding="utf-8",
+    )
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IEXEC)
+    return wrapper
 
 
 def test_objcache_write_unit_cold_peak_rss(tmp: pathlib.Path) -> None:
@@ -195,14 +191,17 @@ def test_objcache_write_unit_cold_peak_rss(tmp: pathlib.Path) -> None:
     tel = tmp / "rss-tel.txt"
     capture = tmp / "rss-units"
     bindir, marker = _clang_capture_spy(tmp, capture)
-    old_path = os.environ.get("PATH", "")
-    os.environ["PATH"] = f"{bindir}{os.pathsep}{old_path}"
-    try:
-        wall_ms, maxrss_kb, rc = _run_measured_build(
-            rss, launcher, _build_cmd(src, out, cache, tel), tmp / "rss-stderr.txt"
-        )
-    finally:
-        os.environ["PATH"] = old_path
+    wrapper = _krait_spy_wrapper(tmp, bindir)
+    cmd = _build_cmd(src, out, cache, tel)
+    cmd[0] = str(wrapper)
+    wall_ms, maxrss_kb, rc = rss.run_measured(
+        cmd,
+        cwd=ROOT,
+        timeout=RSS_TIMEOUT_S,
+        check=False,
+        launcher=launcher,
+        capture_stderr_path=str(tmp / "rss-stderr.txt"),
+    )
     if rc != 0:
         err = (tmp / "rss-stderr.txt").read_text(encoding="utf-8", errors="replace")
         raise AssertionError(
