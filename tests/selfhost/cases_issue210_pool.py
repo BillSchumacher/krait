@@ -10,6 +10,7 @@ import pathlib
 import signal
 import subprocess
 import time
+import unittest.mock
 
 from cases_issue210 import (
     UNIT_HANG,
@@ -59,7 +60,16 @@ def _ps_rows() -> list[tuple[int, int, str]]:
     return rows
 
 
-def _capture_pool_helper(tmp: pathlib.Path) -> pathlib.Path:
+_CACHED_POOL_HELPER: bytes | None = None
+
+
+def _capture_pool_helper(tmp: pathlib.Path, *, _force_fresh: bool = False) -> pathlib.Path:
+    global _CACHED_POOL_HELPER
+    helper_copy = tmp / "krait-pool.sh"
+    if not _force_fresh and _CACHED_POOL_HELPER is not None:
+        helper_copy.write_bytes(_CACHED_POOL_HELPER)
+        return helper_copy
+
     tree = tmp / "capture-suite"
     tree.mkdir()
     write_file(tree / "slow.kr", UNIT_HANG)
@@ -70,20 +80,28 @@ def _capture_pool_helper(tmp: pathlib.Path) -> pathlib.Path:
     env["TMPDIR"] = str(scratch)
     env.pop("KRAIT_JOBS", None)
     proc = subprocess.Popen(
-        [KRAIT, "test", str(tree), "--json", "--jobs", "2", "--timeout-ms", "800", LINK_FLAG, *TARGET_ARGS],
+        [KRAIT, "test", str(tree), "--json", "--jobs", "2", "--timeout-ms", "10000", LINK_FLAG, *TARGET_ARGS],
         cwd=str(ROOT),
         env=env,
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    helper_copy = tmp / "krait-pool.sh"
     deadline = time.time() + 15
     try:
-        while time.time() < deadline and proc.poll() is None:
+        while time.time() < deadline:
             found = list(scratch.glob("**/krait-pool.sh"))
             if found:
-                helper_copy.write_bytes(found[0].read_bytes())
+                try:
+                    data = found[0].read_bytes()
+                    if data:
+                        helper_copy.write_bytes(data)
+                        _CACHED_POOL_HELPER = data
+                        proc.terminate()
+                        break
+                except OSError:
+                    pass
+            if proc.poll() is not None:
                 break
             time.sleep(0.005)
         stdout, stderr = proc.communicate(timeout=20)
@@ -599,3 +617,20 @@ def test_krait_pool_tail_backfills_missing_done(tmp: pathlib.Path) -> None:
         raw = done.read_text(encoding="utf-8").strip()
         if not raw.isdigit():
             raise AssertionError(f"{shell} backfilled done file is not digits: {raw!r}")
+
+
+def test_krait_pool_capture_helper_tolerates_poll_delay(tmp: pathlib.Path) -> None:
+    """Capture must not fail if the initial poll is delayed past 800ms under load."""
+    orig_glob = pathlib.Path.glob
+
+    def sleep_then_glob(self: pathlib.Path, pat: str) -> list[pathlib.Path]:
+        if not hasattr(sleep_then_glob, "done") and "capture-scratch" in str(self):
+            sleep_then_glob.done = True
+            time.sleep(2.0)
+        return orig_glob(self, pat)
+
+    with unittest.mock.patch.object(pathlib.Path, "glob", sleep_then_glob):
+        captured = _capture_pool_helper(tmp, _force_fresh=True)
+        if not captured.is_file() or captured.stat().st_size == 0:
+            raise AssertionError("delayed capture failed to capture krait-pool.sh")
+

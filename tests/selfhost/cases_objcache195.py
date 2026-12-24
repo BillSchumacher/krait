@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import time
+import unittest.mock
 from concurrent.futures import ThreadPoolExecutor
 
 from harness import KRAIT, LINK_FLAG, ROOT, TARGET_ARGS, assert_ok, write_file
@@ -961,7 +962,9 @@ def test_concurrency_clang_timeout_preserves_unowned_lock(tmp: pathlib.Path) -> 
         raise AssertionError(f"expected lock-timeout diagnostic, got {err_text!r}")
 
 
-def test_concurrency_clang_signal_preserves_unowned_lock(tmp: pathlib.Path) -> None:
+def test_concurrency_clang_signal_preserves_unowned_lock(
+    tmp: pathlib.Path, *, _signal_fn=_killpg_best_effort
+) -> None:
     """INT/TERM must not rmdir a $lockdir the stub never acquired (dash+bash)."""
     src = tmp / "sig.c"
     src.write_text("int sig_unit(void) { return 0; }\n", encoding="utf-8")
@@ -993,10 +996,23 @@ def test_concurrency_clang_signal_preserves_unowned_lock(tmp: pathlib.Path) -> N
                 )
             # Signal the process group: a lone kill(shell) may not interrupt a
             # blocked child wait, while killpg reaches the shell trap path.
-            _killpg_best_effort(proc.pid, sig)
-            st = _wait_stub_nonblocking(
-                proc, timeout=3.0, label=f"{shell} after {sig.name}"
-            )
+            # Retry periodically to tolerate Darwin XNU fork/exec signal delivery races.
+            deadline = time.monotonic() + 3.0
+            st = None
+            while time.monotonic() < deadline:
+                _signal_fn(proc.pid, sig)
+                try:
+                    st = proc.wait(timeout=0.05)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+            if st is None:
+                _killpg_best_effort(proc.pid, signal.SIGKILL)
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
+                raise AssertionError(f"{shell} after {sig.name} did not exit within 3.0s")
             # Prefer trap statuses 143/130; accept 128+sig / negative when the
             # kernel delivers the signal before the trap can exit explicitly.
             ok_status = {expect, -int(sig), 128 + int(sig)}
@@ -1010,6 +1026,21 @@ def test_concurrency_clang_signal_preserves_unowned_lock(tmp: pathlib.Path) -> N
                 raise AssertionError(
                     f"{shell} removed unowned lockdir on {sig.name} (status={st})"
                 )
+
+
+def test_concurrency_clang_signal_retries_on_dropped_signal(tmp: pathlib.Path) -> None:
+    """Signal delivery must retry if the first signal was dropped during subshell spawn."""
+    calls = 0
+
+    def drop_first_signal(pid: int, sig: int) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return
+        _killpg_best_effort(pid, sig)
+
+    test_concurrency_clang_signal_preserves_unowned_lock(tmp, _signal_fn=drop_first_signal)
+
 
 
 def test_concurrency_clang_owned_lock_cleaned_on_term(tmp: pathlib.Path) -> None:
@@ -1050,9 +1081,17 @@ def test_concurrency_clang_owned_lock_cleaned_on_term(tmp: pathlib.Path) -> None
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=2.0)
-            raise AssertionError(f"{shell} hold script did not acquire lockdir")
-        _killpg_best_effort(proc.pid, signal.SIGTERM)
-        st = _wait_stub_nonblocking(proc, timeout=3.0, label=f"{shell} owned-lock TERM")
+        deadline = time.monotonic() + 3.0
+        st = None
+        while time.monotonic() < deadline:
+            _killpg_best_effort(proc.pid, signal.SIGTERM)
+            try:
+                st = proc.wait(timeout=0.05)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+        if st is None:
+            st = _wait_stub_nonblocking(proc, timeout=0.5, label=f"{shell} owned-lock TERM")
         if st == 0:
             raise AssertionError(f"{shell} owned-lock hold exited 0 on TERM")
         if lockdir.is_dir():

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import unittest.mock
 
 from harness import KRAIT, LINK_FLAG, ROOT, TARGET_ARGS
 
@@ -653,8 +654,15 @@ def test_rss_timeout_reaps_grandchild(tmp: pathlib.Path) -> None:
             os.kill(gpid, 0)
         except OSError:
             return
-        if _pid_is_zombie(gpid):
+        try:
+            if _pid_is_zombie(gpid):
+                return
+        except (ProcessLookupError, FileNotFoundError):
             return
+        except OSError as exc:
+            if getattr(exc, "errno", None) == 3:
+                return
+            raise
         if time.monotonic() >= deadline:
             break
         time.sleep(0.02)
@@ -668,9 +676,20 @@ def _pid_is_zombie(pid: int) -> bool:
     `ps -o stat= -p <pid>` and treats a leading 'Z' as zombie.
     """
     stat = pathlib.Path(f"/proc/{pid}/stat")
-    if stat.is_file():
+    try:
+        is_file = stat.is_file()
+    except (ProcessLookupError, FileNotFoundError):
+        return False
+    except OSError as exc:
+        if getattr(exc, "errno", None) == 3:
+            return False
+        is_file = False
+
+    if is_file:
         try:
             body = stat.read_text(encoding="utf-8")
+        except (ProcessLookupError, FileNotFoundError):
+            return False
         except OSError:
             return False
         # /proc/pid/stat: pid (comm) state ...
@@ -693,6 +712,33 @@ def _pid_is_zombie(pid: int) -> bool:
     if not status:
         return False
     return status[0] == "Z"
+
+
+def test_pid_is_zombie_handles_proc_stat_esrch(tmp: pathlib.Path) -> None:
+    """_pid_is_zombie must handle ESRCH / ProcessLookupError on /proc/<pid>/stat without raising."""
+    _ = tmp
+    orig_is_file = pathlib.Path.is_file
+
+    def fake_is_file(path_obj: pathlib.Path) -> bool:
+        if str(path_obj).startswith("/proc/"):
+            raise ProcessLookupError(3, "No such process", str(path_obj))
+        return orig_is_file(path_obj)
+
+    with unittest.mock.patch.object(pathlib.Path, "is_file", fake_is_file):
+        if _pid_is_zombie(99999) is not False:
+            raise AssertionError("expected _pid_is_zombie to return False on ESRCH is_file")
+
+    orig_read_text = pathlib.Path.read_text
+
+    def fake_read_text(path_obj: pathlib.Path, *args: object, **kwargs: object) -> str:
+        if str(path_obj).startswith("/proc/"):
+            raise ProcessLookupError(3, "No such process", str(path_obj))
+        return orig_read_text(path_obj, *args, **kwargs)
+
+    with unittest.mock.patch.object(pathlib.Path, "read_text", fake_read_text):
+        if _pid_is_zombie(os.getpid()) is not False:
+            raise AssertionError("expected _pid_is_zombie to return False on ESRCH read_text")
+
 
 
 def test_rss_timeout_ms_rejects_invalid(tmp: pathlib.Path) -> None:
