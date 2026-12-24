@@ -34,14 +34,6 @@ fn push_arg(args: &mut Buf, s: str) {
     buf_push(args, 0);
 }
 
-fn append_buf(dst: &mut Buf, src: &Buf, a: usize, b: usize) {
-    let mut i: usize = a;
-    while i < b {
-        buf_push(dst, buf_byte(src, i));
-        i = i + 1;
-    }
-}
-
 fn unit_path(cpath: str, i: usize, ext: str) -> str {
     let mut path: Buf = buf_new();
     emit_str(&mut path, cpath);
@@ -88,12 +80,50 @@ fn header_str(level: i32, target: str) -> str {
     buf_str(&text)
 }
 
-fn write_unit(c: &Cc, path: str, a: usize, b: usize, level: i32, target: str) -> i32 {
-    let mut text: Buf = buf_new();
-    emit_header(&mut text, level, target);
-    append_buf(&mut text, &c.pre, 0, buf_len(&c.pre));
-    append_buf(&mut text, &c.out, a, b);
-    write_file(path, buf_str(&text))
+fn buf_data(b: &Buf) -> usize {
+    // ABI: `Buf` is `{ usize data; usize len; usize cap }`.
+    let obj: usize = mem_load_usize(as_addr(b));
+    if obj == 0 { return 0; }
+    mem_load_usize(obj)
+}
+
+fn cstr(s: str) -> usize {
+    // ABI: `str` is `{ usize len; u8 bytes[len]; u8 0 }`. `cstr` is not a builtin.
+    let p: usize = as_addr(s);
+    if p == 0 { return 0; }
+    p + 8
+}
+
+fn write_all(fd: usize, ptr: usize, n: usize) -> i32 {
+    if n == 0 { return 0; }
+    if ptr == 0 { return 1; }
+    let mut off: usize = 0;
+    while off < n {
+        let w: i32 = sys_write(fd, ptr + off, n - off);
+        if w <= 0 { return 1; }
+        off = off + (w as usize);
+    }
+    0
+}
+
+fn write_unit(c: &Cc, hdr: str, path: str, a: usize, b: usize) -> i32 {
+    if a <= b && b <= buf_len(&c.out) {
+        let p: usize = cstr(path);
+        if p == 0 { return 1; }
+        let fd: i32 = sys_open(p, 577, 420);
+        if fd < 0 { return 1; }
+        let mut bad: i32 = 0;
+        if write_all(fd as usize, cstr(hdr), str_len(hdr)) != 0 { bad = 1; }
+        if bad == 0 {
+            if write_all(fd as usize, buf_data(&c.pre), buf_len(&c.pre)) != 0 { bad = 1; }
+        }
+        if bad == 0 {
+            if write_all(fd as usize, buf_data(&c.out) + a, b - a) != 0 { bad = 1; }
+        }
+        sys_close(fd as usize);
+        return bad;
+    }
+    1
 }
 
 fn emit_dq(script: &mut Buf) {
@@ -126,9 +156,9 @@ fn sh_quote(path: str) -> str {
     buf_str(&b)
 }
 
-fn hash_mid(c: &Cc, level: i32, target: str) -> hash::Sha256 {
+fn hash_mid(c: &Cc, hdr: str) -> hash::Sha256 {
     let mut st: hash::Sha256 = hash::init();
-    hash::update_str(&mut st, header_str(level, target));
+    hash::update_str(&mut st, hdr);
     hash::update_buf(&mut st, &c.pre, 0, buf_len(&c.pre));
     st
 }
@@ -437,7 +467,8 @@ fn build(c: &mut Cc, cpath: str, target: str, level: i32) -> Buf {
     let mut dsts: Buf = buf_new();
     let mut i: usize = 0;
     let total: usize = if buf_len(&c.out) > 0 { n + 1 } else { n };
-    let mid: hash::Sha256 = hash_mid(c, level, target);
+    let hdr: str = header_str(level, target);
+    let mid: hash::Sha256 = hash_mid(c, hdr);
     while i < total {
         let span: Buf = unit_range(c, n, i);
         let a: usize = read_u32(&span, 0);
@@ -454,7 +485,7 @@ fn build(c: &mut Cc, cpath: str, target: str, level: i32) -> Buf {
         let dst: str = obj_path(c, hex);
         push_path(&mut dsts, dst);
         if file_ok(dst) == 0 {
-            if write_unit(c, unit_path(cpath, i, ".c"), a, b, level, target) != 0 {
+            if write_unit(c, hdr, unit_path(cpath, i, ".c"), a, b) != 0 {
                 drop_units(cpath, i);
                 return buf_new();
             }
