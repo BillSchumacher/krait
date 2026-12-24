@@ -10,6 +10,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import time
@@ -609,6 +610,25 @@ echo "$mock_os $mock_arch"
     env_base["PATH"] = f"{bindir}{os.pathsep}{env_base.get('PATH', '')}"
     env_base["KRAIT_BOOTSTRAP_DL"] = str(tmp / "dl")
 
+    # Derive expected bootstrap pin from ci-bootstrap.sh default tag (or env override)
+    # so host-target detection remains robust across future release bumps.
+    env_tag = os.environ.get("KRAIT_BOOTSTRAP_TAG")
+    if env_tag:
+        expected_tag = env_tag
+    else:
+        bootstrap_src = CI_BOOTSTRAP.read_text(encoding="utf-8")
+        tag_match = re.search(
+            r'^TAG="\$\{KRAIT_BOOTSTRAP_TAG:-([^}]+)\}"',
+            bootstrap_src,
+            re.MULTILINE,
+        )
+        if not tag_match:
+            raise AssertionError(
+                f"cannot find KRAIT_BOOTSTRAP_TAG default in {CI_BOOTSTRAP}"
+            )
+        expected_tag = tag_match.group(1)
+    expected_version = expected_tag.lstrip("v")
+
     # Matrix of (mock_os, mock_arch, expected_target)
     matrix = [
         ("Linux", "x86_64", "linux-amd64"),
@@ -638,8 +658,11 @@ echo "$mock_os $mock_arch"
                 f"expected exit 99 from curl shim for {mock_os}/{mock_arch}, "
                 f"got {ran.returncode}\nstdout:\n{ran.stdout}\nstderr:\n{ran.stderr}"
             )
-        expected_asset = f"krait-selfhost-0.1.11-{expected_target}.tar.gz"
-        if expected_asset not in ran.stdout:
+        expected_asset = f"krait-selfhost-{expected_version}-{expected_target}.tar.gz"
+        if (
+            expected_asset not in ran.stdout
+            or f"-{expected_target}.tar.gz" not in ran.stdout
+        ):
             raise AssertionError(
                 f"ci-bootstrap.sh did not resolve expected asset {expected_asset} for "
                 f"{mock_os}/{mock_arch}:\n{ran.stdout}"
@@ -697,7 +720,11 @@ echo "$mock_os $mock_arch"
         raise AssertionError(
             f"expected exit 99 with KRAIT_TARGET override, got {ran_override.returncode}"
         )
-    if "krait-selfhost-0.1.11-linux-arm64.tar.gz" not in ran_override.stdout:
+    expected_override_asset = f"krait-selfhost-{expected_version}-linux-arm64.tar.gz"
+    if (
+        expected_override_asset not in ran_override.stdout
+        or "-linux-arm64.tar.gz" not in ran_override.stdout
+    ):
         raise AssertionError(
             f"explicit KRAIT_TARGET must override host detection:\n{ran_override.stdout}"
         )
@@ -814,7 +841,19 @@ def test_rss_setpgid_already_leader_is_benign(tmp: pathlib.Path) -> None:
 #include <unistd.h>
 
 int setpgid(pid_t pid, pid_t pgid) {
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
     syscall(SYS_setpgid, pid, pgid);
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
     errno = EPERM;
     return -1;
 }
@@ -957,6 +996,20 @@ int setpgid(pid_t pid, pid_t pgid) {
             f"child process-group leader check failed: {wall_ms} {maxrss_kb} {rc}"
         )
 
+    # 5. Parent must not race child with a concurrent setpgid after close(err_pipe[1]);
+    # (issue #212 / macOS FB25248676: concurrent parent/child setpgid races EPERM on macOS).
+    src = RSS_C.read_text(encoding="utf-8")
+    close_marker = "close(err_pipe[1]);"
+    close_at = src.find(close_marker)
+    if close_at < 0:
+        raise AssertionError("rss_measure.c missing close(err_pipe[1]); after fork")
+    parent_after_close = src[close_at + len(close_marker) :]
+    if "setpgid(" in parent_after_close:
+        raise AssertionError(
+            "rss_measure.c parent path after close(err_pipe[1]); must not call "
+            "setpgid (concurrent parent/child setpgid races EPERM on macOS)"
+        )
+
 
 def test_pid_is_zombie_darwin_fallback_without_proc(tmp: pathlib.Path) -> None:
     """_pid_is_zombie must use ps on Darwin paths when /proc is absent."""
@@ -965,10 +1018,21 @@ def test_pid_is_zombie_darwin_fallback_without_proc(tmp: pathlib.Path) -> None:
     if not hasattr(mod, "_pid_is_zombie"):
         raise AssertionError("cases_perf164.py must expose _pid_is_zombie")
 
-    # Spawn a child that exits immediately so it becomes a zombie until reaped.
-    zombie_pid = os.fork()
-    if zombie_pid == 0:
-        os._exit(0)
+    # Spawn a child via subprocess so multithreaded test runner does not call os.fork()
+    # (avoids Python 3.13 multithreaded fork deprecation warning and deadlock risk).
+    sub = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import subprocess, time; c = subprocess.Popen(['true']); print(c.pid, flush=True); time.sleep(10)",
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    if sub.stdout is None:
+        raise AssertionError("failed to open stdout for zombie helper")
+    line = sub.stdout.readline().strip()
+    zombie_pid = int(line)
 
     try:
         # Give OS time to transition child to zombie.
@@ -999,9 +1063,15 @@ def test_pid_is_zombie_darwin_fallback_without_proc(tmp: pathlib.Path) -> None:
             if mod._pid_is_zombie(2_147_483_647) is not False:
                 raise AssertionError("missing pid without /proc must return False")
     finally:
-        os.waitpid(zombie_pid, 0)
+        sub.terminate()
+        try:
+            sub.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            sub.kill()
+            sub.wait(timeout=5)
+        time.sleep(0.05)
 
-    # After reaping, pid is no longer a zombie.
+    # After reaping parent, orphaned zombie child is reaped and returns False.
     if mod._pid_is_zombie(zombie_pid) is not False:
         raise AssertionError("reaped child process must return False")
 
