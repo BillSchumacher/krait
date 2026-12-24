@@ -16,20 +16,11 @@ from cases_issue210 import UNIT_HANG, _sh_quote, _unit
 from cases_issue210_pool import (
     _available_shells,
     _capture_pool_helper,
+    _case_bin_pids,
     _pool_pid,
-    _ps_rows,
     _write_stub_krait,
 )
 from harness import KRAIT, LINK_FLAG, ROOT, TARGET_ARGS, write_file
-
-
-def _case_bin_pids(marker: str) -> list[int]:
-    found: list[int] = []
-    for pid, _ppid, command in _ps_rows():
-        exe = command.split()[0] if command.split() else ""
-        if (exe.endswith("/case.bin") or exe == "case.bin") and marker in command:
-            found.append(pid)
-    return found
 
 
 def _kill_pids(pids: list[int]) -> None:
@@ -262,7 +253,28 @@ def test_krait_parallel_timeout_still_reaps_case_bin(tmp: pathlib.Path) -> None:
         raise AssertionError("hanging parallel tests must not exit 0\n" + proc.stdout)
 
 
-def _early_term_survivors(shell: str, helper: pathlib.Path, tmp: pathlib.Path, attempt: int) -> list[str]:
+def _logged_pids(child_log: pathlib.Path) -> list[int]:
+    if not child_log.is_file():
+        return []
+    found: list[int] = []
+    for raw in child_log.read_text(encoding="utf-8").split():
+        if raw.isdigit():
+            found.append(int(raw))
+    return found
+
+
+def _live_pids(pids: list[int]) -> list[int]:
+    alive: list[int] = []
+    for pid in pids:
+        try:
+            os.kill(pid, 0)
+            alive.append(pid)
+        except OSError:
+            pass
+    return alive
+
+
+def _early_term_survivors(shell: str, helper: pathlib.Path, tmp: pathlib.Path, attempt: int) -> list[int]:
     work = tmp / f"early-{pathlib.Path(shell).name}-{attempt}"
     work.mkdir()
     stub = work / "stub-krait"
@@ -273,42 +285,46 @@ def _early_term_survivors(shell: str, helper: pathlib.Path, tmp: pathlib.Path, a
         "exec sleep 20\n",
     )
     units = work / "units.txt"
-    write_file(work / "u0.kr", _unit("e0"))
-    write_file(work / "u1.kr", _unit("e1"))
-    units.write_text(f"{work / 'u0.kr'}\n{work / 'u1.kr'}\n", encoding="utf-8")
+    names = []
+    for index in range(4):
+        unit = work / f"u{index}.kr"
+        write_file(unit, _unit(f"e{index}"))
+        names.append(str(unit))
+    units.write_text("\n".join(names) + "\n", encoding="utf-8")
     proc = subprocess.Popen(
-        [shell, str(helper), "2", "0", str(units), str(work), str(stub)],
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        [shell, str(helper), "4", "0", str(units), str(work), str(stub)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
     )
-    # TERM during the first few milliseconds can land before the worker records $!.
-    time.sleep(random.random() * 0.02)
+    survivors: list[int] = []
     try:
-        os.kill(proc.pid, signal.SIGTERM)
-    except OSError:
-        pass
-    try:
-        proc.communicate(timeout=4)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
-    survivors: list[str] = []
-    if child_log.is_file():
-        for raw in child_log.read_text(encoding="utf-8").split():
-            if not raw.isdigit():
-                continue
-            try:
-                os.kill(int(raw), 0)
-                survivors.append(raw)
-            except OSError:
-                pass
-    for raw in survivors:
+        # TERM during the first few milliseconds can land before the pool records $!.
+        time.sleep(random.random() * 0.02)
         try:
-            os.kill(int(raw), signal.SIGKILL)
+            os.kill(proc.pid, signal.SIGTERM)
         except OSError:
             pass
-    return survivors
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired as exc:
+            raise AssertionError(f"{shell} early TERM helper did not exit") from exc
+        survivors = _live_pids(_logged_pids(child_log))
+        if survivors:
+            # A stub that already received SIGTERM can still answer kill -0
+            # until it is reaped. A real orphan is exec sleep 20 and stays up.
+            time.sleep(0.3)
+            survivors = _live_pids(survivors)
+        return survivors
+    finally:
+        _kill_pids(_logged_pids(child_log))
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=3)
 
 
 def test_krait_pool_early_term_does_not_orphan_workers(tmp: pathlib.Path) -> None:
@@ -322,6 +338,70 @@ def test_krait_pool_early_term_does_not_orphan_workers(tmp: pathlib.Path) -> Non
             raise AssertionError(
                 f"{shell} early TERM left {orphans} stub workers across 150 attempts"
             )
+
+
+def _signal_timeout_zero(tmp: pathlib.Path, sig: signal.Signals) -> None:
+    tree = tmp / f"zero-{sig.name}"
+    tree.mkdir()
+    write_file(tree / "hang0.kr", UNIT_HANG)
+    write_file(tree / "hang1.kr", UNIT_HANG)
+    scratch = tmp / f"zero-scratch-{sig.name}"
+    scratch.mkdir()
+    env = os.environ.copy()
+    env["TMPDIR"] = str(scratch)
+    env.pop("KRAIT_JOBS", None)
+    proc = subprocess.Popen(
+        [
+            KRAIT,
+            "test",
+            str(tree),
+            "--json",
+            "--jobs",
+            "2",
+            "--timeout-ms",
+            "0",
+            LINK_FLAG,
+            *TARGET_ARGS,
+        ],
+        cwd=str(ROOT),
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    bins: list[int] = []
+    try:
+        bins = _wait_case_bins(proc, str(tmp), 25)
+        if len(bins) < 2:
+            raise AssertionError(f"timeout-ms 0 did not start both case.bin processes for {sig.name}")
+        pool = _pool_pid(proc.pid)
+        if pool is None:
+            raise AssertionError(f"timeout-ms 0 did not find the pool helper for {sig.name}")
+        os.kill(pool, sig)
+        try:
+            proc.wait(timeout=4)
+        except subprocess.TimeoutExpired as exc:
+            raise AssertionError(f"timeout-ms 0 pool hung after {sig.name}") from exc
+        alive = _live_pids(bins)
+        leftover = _case_bin_pids(str(tmp))
+        if alive or leftover:
+            raise AssertionError(
+                f"timeout-ms 0 {sig.name} left case.bin processes {sorted(set(alive + leftover))}"
+            )
+    finally:
+        _kill_pids(bins)
+        _kill_pids(_case_bin_pids(str(tmp)))
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            proc.wait(timeout=3)
+
+
+def test_krait_pool_timeout_zero_signal_reaps_case_bin(tmp: pathlib.Path) -> None:
+    _signal_timeout_zero(tmp, signal.SIGTERM)
+    _signal_timeout_zero(tmp, signal.SIGINT)
 
 
 def test_krait_pool_helper_records_pids_before_publish(tmp: pathlib.Path) -> None:

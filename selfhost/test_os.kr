@@ -471,8 +471,9 @@ fn reap_group(pid: i32) -> i32 {
 // Run `launch` in a new process group. Timeout writes `mark` and returns -1.
 // Signal deaths return 128+signal so they cannot satisfy `// expect-exit 1`.
 fn run_timed_cmd(launch: str, timeout_ms: usize, mark: str) -> i32 {
-    if timeout_ms == 0 { return krait_sh(launch); }
-    let drop_mark: i32 = rm_rf(mark);
+    if timeout_ms != 0 {
+        let drop_mark: i32 = rm_rf(mark);
+    }
     let mut pid: i32 = krait_fork();
     let mut tries: i32 = 0;
     while pid < 0 && tries < 5 {
@@ -488,6 +489,11 @@ fn run_timed_cmd(launch: str, timeout_ms: usize, mark: str) -> i32 {
     }
     let _pgrp: i32 = krait_setpgid(pid, pid);
     let _armed: i32 = krait_set_timed_pid(pid);
+    if timeout_ms == 0 {
+        let st: i32 = krait_waitpid(pid);
+        let _clear: i32 = krait_set_timed_pid(0);
+        return st;
+    }
     let t0: usize = telemetry::now_ns();
     while true {
         let st: i32 = krait_waitpid_nb(pid);
