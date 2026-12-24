@@ -909,3 +909,39 @@ def test_agents_md_and_claude_md(tmp: pathlib.Path) -> None:
     ):
         if not (ROOT / rel).is_file():
             raise AssertionError(f"keep plugin manifest path {rel}")
+
+
+def test_coverage_doc_pin_refs(tmp: pathlib.Path) -> None:
+    _ = tmp
+    cov = (ROOT / "docs" / "specs" / "coverage.md").read_text(encoding="utf-8")
+    if "Bootstrap pin is `v0.1.12`." not in cov:
+        raise AssertionError("coverage.md should state: Bootstrap pin is `v0.1.12`.")
+    if "Coverage implementation must keep `v0.1.12` bootstrap" not in cov:
+        raise AssertionError("coverage.md should state: Coverage implementation must keep `v0.1.12` bootstrap")
+    if "`v0.1.12` has no `unlink` builtin" not in cov:
+        raise AssertionError("coverage.md should state: `v0.1.12` has no `unlink` builtin")
+    if 'the bootstrap pin `v0.1.12` is written as `"0.1.12"`' not in cov:
+        raise AssertionError('coverage.md should state: the bootstrap pin `v0.1.12` is written as `"0.1.12"`')
+    if '(today `"0.1.12"`)' not in cov:
+        raise AssertionError('coverage.md should state: (today `"0.1.12"`)')
+    if '"tool_version": "0.1.12"' not in cov:
+        raise AssertionError('coverage.md examples should use "tool_version": "0.1.12"')
+    if "compatible with pinned `v0.1.12`" not in cov:
+        raise AssertionError("coverage.md phased plan should state: compatible with pinned `v0.1.12`")
+    if "phased plan with `v0.1.12` compatibility" not in cov:
+        raise AssertionError("coverage.md checklist should state: phased plan with `v0.1.12` compatibility")
+    if "hash.kr is absent" in cov:
+        raise AssertionError("coverage.md should not state hash.kr is absent; selfhost/hash.kr exists")
+    stale_needles = (
+        "Bootstrap pin is `v0.1.11`",
+        "keep `v0.1.11` bootstrap",
+        "`v0.1.11` has no `unlink`",
+        'the bootstrap pin `v0.1.11` is written as `"0.1.11"`',
+        '(today `"0.1.11"`)',
+        '"tool_version": "0.1.11"',
+        "compatible with pinned `v0.1.11`",
+        "with `v0.1.11` compatibility",
+    )
+    for stale in stale_needles:
+        if stale in cov:
+            raise AssertionError(f"coverage.md contains stale pin reference: {stale!r}")

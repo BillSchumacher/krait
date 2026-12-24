@@ -31,6 +31,7 @@ BENCH_RUNTIME = ROOT / "scripts" / "bench-runtime.py"
 BENCH_BASELINE = ROOT / "scripts" / "bench-baseline.py"
 BASELINES = ROOT / "docs" / "perf" / "baselines.jsonl"
 REPORT = ROOT / "docs" / "perf" / "v0.1.11-baseline.md"
+REPORT_V0112 = ROOT / "docs" / "perf" / "v0.1.12-baseline.md"
 
 REQUIRED_ROW_KEYS = (
     "schema_version",
@@ -51,6 +52,7 @@ REQUIRED_ROW_KEYS = (
 )
 
 V0111_COMMIT = "f6037ba9430c4577f58b5938b93e9e551b75c440"
+V0112_COMMIT = "ffa1d78f615b508c220453c0c0285ba88c2c0c68"
 
 
 def _load_rss():
@@ -1057,6 +1059,29 @@ def test_baselines_jsonl_schema_v0111(tmp: pathlib.Path) -> None:
     ):
         if needle not in text:
             raise AssertionError(f"baseline report missing {needle!r}")
+
+
+def test_baselines_jsonl_schema_v0112(tmp: pathlib.Path) -> None:
+    _ = tmp
+    _validate_baselines_file(BASELINES)
+    if not REPORT_V0112.is_file():
+        raise AssertionError(f"missing {REPORT_V0112}")
+    text = REPORT_V0112.read_text(encoding="utf-8")
+    for needle in (
+        "v0.1.12",
+        V0112_COMMIT,
+        "rss_floor_kb",
+        "MITNC-1.0",
+        "source-available",
+        "bench-baseline.py --compare v0.1.11 --candidate v0.1.12",
+        "sum_loop binary_bytes",
+    ):
+        if needle not in text:
+            raise AssertionError(f"v0.1.12 baseline report missing {needle!r}")
+    if "bench-baseline.py --compare v0.1.11 --target linux-amd64`" in text:
+        raise AssertionError(
+            "v0.1.12 baseline report quotes non-runnable compare command missing --candidate"
+        )
 
 
 def test_perf_scripts_leave_repo_clean(tmp: pathlib.Path) -> None:
