@@ -87,6 +87,13 @@ fn buf_data(b: &Buf) -> usize {
     mem_load_usize(obj)
 }
 
+fn cstr(s: str) -> usize {
+    // ABI: `str` is `{ usize len; u8 bytes[len]; u8 0 }`. `cstr` is not a builtin.
+    let p: usize = as_addr(s);
+    if p == 0 { return 0; }
+    p + 8
+}
+
 fn write_all(fd: usize, ptr: usize, n: usize) -> i32 {
     if n == 0 { return 0; }
     if ptr == 0 { return 1; }
