@@ -939,19 +939,28 @@ def test_baselines_jsonl_schema_v0111(tmp: pathlib.Path) -> None:
         if not isinstance(row, dict):
             raise TypeError(f"JSONL line {i} is not an object")
         rows.append(row)
-    if len(rows) < 2:
-        raise AssertionError("expected at least cold and warm v0.1.11 rows")
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[tuple[str, str, str, str, str]] = set()
+    v0111_rows: list[dict] = []
     states: set[str] = set()
     for row in rows:
-        _validate_baseline_row(row, expect_tag="v0.1.11")
-        if row["commit_sha"] != V0111_COMMIT:
-            raise AssertionError(f"commit_sha must be v0.1.11 {V0111_COMMIT}, got {row['commit_sha']}")
-        key = (row["release_tag"], row["commit_sha"], row["cache_state"])
+        _validate_baseline_row(row, expect_tag=row.get("release_tag"))
+        key = (
+            row["release_tag"],
+            row["commit_sha"],
+            row["os"],
+            row["arch"],
+            row["cache_state"],
+        )
         if key in seen:
             raise AssertionError(f"duplicate baseline key {key}")
         seen.add(key)
-        states.add(row["cache_state"])
+        if row["release_tag"] == "v0.1.11":
+            if row["commit_sha"] != V0111_COMMIT:
+                raise AssertionError(
+                    f"commit_sha must be v0.1.11 {V0111_COMMIT}, got {row['commit_sha']}"
+                )
+            v0111_rows.append(row)
+            states.add(row["cache_state"])
         compile_block = row["compile"]
         selfhost = compile_block["selfhost"]
         for metric in ("wall_ms", "maxrss_kb"):
@@ -969,12 +978,14 @@ def test_baselines_jsonl_schema_v0111(tmp: pathlib.Path) -> None:
                 raise AssertionError("runtime results missing")
         host_edit = compile_block.get("incremental", {}).get("selfhost_edit")
         if not isinstance(host_edit, dict):
-            raise TypeError("v0.1.11 rows must include selfhost_edit")
+            raise TypeError("baseline rows must include selfhost_edit")
         misses = host_edit.get("telemetry", {}).get("misses", 0)
         if misses < 1:
             raise AssertionError(
                 f"selfhost 1-file edit must invalidate a unit, misses={misses}"
             )
+    if len(v0111_rows) < 2:
+        raise AssertionError("expected at least cold and warm v0.1.11 rows")
     if states != {"cold", "warm"}:
         raise AssertionError(f"JSONL must contain cold and warm rows, got {states}")
     if not REPORT.is_file():
