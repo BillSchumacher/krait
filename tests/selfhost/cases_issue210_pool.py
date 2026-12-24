@@ -137,6 +137,97 @@ def _run_helper(
     )
 
 
+def _shadow_kill_live_done_pid(helper: pathlib.Path, log: pathlib.Path, flag: pathlib.Path) -> pathlib.Path:
+    shadowed = helper.with_name(helper.name + ".done-shadow")
+    text = helper.read_text(encoding="utf-8")
+    if not text.startswith("#!/bin/sh\n"):
+        raise AssertionError("captured pool helper is missing the POSIX shebang")
+    wrapper = (
+        "#!/bin/sh\n"
+        "kill() {\n"
+        f"  printf '%s\\n' \"$*\" >> {_sh_quote(log)}\n"
+        f"  if [ -f {_sh_quote(flag)} ] && [ \"$1\" = \"-0\" ]; then\n"
+        f"    donepid=\n"
+        f"    IFS= read -r donepid < {_sh_quote(flag)} || donepid=\n"
+        "    if [ -n \"$donepid\" ] && [ \"$2\" = \"$donepid\" ]; then return 0; fi\n"
+        "  fi\n"
+        f"  {_sh_quote(_kill_bin())} \"$@\"\n"
+        "}\n"
+    )
+    shadowed.write_text(wrapper + text[len("#!/bin/sh\n") :], encoding="utf-8")
+    _chmod_exec(shadowed)
+    return shadowed
+
+
+def _error_exit_signals_done_pid(shell: str, helper: pathlib.Path, tmp: pathlib.Path) -> None:
+    work = tmp / f"done-exit-{pathlib.Path(shell).name}"
+    work.mkdir()
+    stub = work / "stub-krait"
+    flag = work / "first.started"
+    _write_stub_krait(
+        stub,
+        f"if [ -f {_sh_quote(flag)} ]; then exec sleep 20; fi\n"
+        f"echo 1 > {_sh_quote(flag)}\n"
+        "exit 0\n",
+    )
+    units = work / "units.txt"
+    write_file(work / "u0.kr", _unit("done0"))
+    write_file(work / "u1.kr", _unit("done1"))
+    units.write_text(f"{work / 'u0.kr'}\n{work / 'u1.kr'}\n", encoding="utf-8")
+    log = work / "kill.log"
+    live = work / "done.pid"
+    shadowed = _shadow_kill_live_done_pid(helper, log, live)
+    proc = subprocess.Popen(
+        [shell, str(shadowed), "1", "0", str(units), str(work), str(stub)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.time() + 5
+        while time.time() < deadline and proc.poll() is None and not (work / "w-0.done").is_file():
+            time.sleep(0.02)
+        pid_file = work / "w-0.pid"
+        if not (work / "w-0.done").is_file() or not pid_file.is_file():
+            raise AssertionError(f"{shell} did not finish the first worker before the error exit")
+        done_pid = pid_file.read_text(encoding="utf-8").strip()
+        if not done_pid.isdigit():
+            raise AssertionError(f"{shell} published a non-digit worker pid: {done_pid!r}")
+        # The completed worker is gone; treat its pid as live so a cleanup that
+        # still walks $pids will signal a recycled pid.
+        live.write_text(done_pid + "\n", encoding="utf-8")
+        os.kill(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=4)
+        except subprocess.TimeoutExpired as exc:
+            raise AssertionError(f"{shell} error-exit cleanup hung") from exc
+        lines = []
+        if log.is_file():
+            lines = [line.strip() for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        bad = [
+            line
+            for line in lines
+            if line == done_pid or (line.endswith(" " + done_pid) and not line.startswith("-0 "))
+        ]
+        if bad:
+            raise AssertionError(
+                f"{shell} error exit signaled completed worker pid {done_pid}: {bad}"
+            )
+    finally:
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            proc.wait(timeout=3)
+
+
+def test_krait_pool_error_exit_skips_completed_worker_pid(tmp: pathlib.Path) -> None:
+    helper = _capture_pool_helper(tmp)
+    for shell in _available_shells():
+        _error_exit_signals_done_pid(shell, helper, tmp)
+
+
 def test_krait_pool_normal_exit_only_kill_zero(tmp: pathlib.Path) -> None:
     helper = _capture_pool_helper(tmp)
     stub = tmp / "stub-krait"
