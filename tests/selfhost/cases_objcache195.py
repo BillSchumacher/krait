@@ -591,16 +591,37 @@ def _lock_probe_shells() -> list[str]:
     return shells
 
 
-def _shorten_acquire_lock_iters(spy: pathlib.Path, iters: int) -> None:
-    """Speed lock-timeout probes when the stub lacks KRAIT_TEST_LOCK_ITERS."""
-    text = spy.read_text(encoding="utf-8")
-    if "KRAIT_TEST_LOCK_ITERS" in text:
-        return
-    old = 'if [ "$iters" -ge 2000 ]; then break; fi'
-    new = f'if [ "$iters" -ge {iters} ]; then break; fi'
-    if old not in text:
-        raise AssertionError("acquire_lock timeout bound not found for shortening")
-    spy.write_text(text.replace(old, new, 1), encoding="utf-8")
+def _posix_clamp_u63_shell_fn() -> str:
+    """POSIX /bin/sh helper: digits only, strip leading zeros, reject 0 and 19+ digits.
+
+    Accepted values are 1..10^18-1 (at most 18 digits), safely below signed 64-bit
+    ``[`` range (2^63-1). Empty, non-digit, ``0``, and overflow inputs fall back to
+    the caller-supplied default so dash/bash never see an Illegal number.
+    """
+    return (
+        "clamp_u63() {\n"
+        "  # Usage: clamp_u63 RAW DEFAULT → prints a safe positive decimal.\n"
+        '  _cu_v=$1\n'
+        '  _cu_d=$2\n'
+        '  case "$_cu_v" in\n'
+        "    ''|*[!0-9]*)\n"
+        '      printf \'%s\\n\' "$_cu_d"\n'
+        "      return\n"
+        "      ;;\n"
+        "  esac\n"
+        '  while [ "${#_cu_v}" -gt 1 ]; do\n'
+        '    case "$_cu_v" in\n'
+        "      0*) _cu_v=${_cu_v#0} ;;\n"
+        "      *) break ;;\n"
+        "    esac\n"
+        "  done\n"
+        '  if [ "$_cu_v" = 0 ] || [ "${#_cu_v}" -gt 18 ]; then\n'
+        '    printf \'%s\\n\' "$_cu_d"\n'
+        "    return\n"
+        "  fi\n"
+        '  printf \'%s\\n\' "$_cu_v"\n'
+        "}\n"
+    )
 
 
 def _wait_stub_nonblocking(
@@ -632,6 +653,7 @@ def _clang_lock_shell_preamble(lockdir: pathlib.Path) -> str:
     """mkdir-based mutex with ownership tracking; portable across dash and bash."""
     return (
         f"lockdir={shlex.quote(str(lockdir))}\n"
+        f"{_posix_clamp_u63_shell_fn()}"
         "held_lock=0\n"
         "cleanup() {\n"
         '  if [ "$held_lock" = 1 ]; then\n'
@@ -644,8 +666,7 @@ def _clang_lock_shell_preamble(lockdir: pathlib.Path) -> str:
         "trap 'trap - EXIT; cleanup; exit 143' TERM\n"
         "acquire_lock() {\n"
         "  iters=0\n"
-        '  max_iters=${KRAIT_TEST_LOCK_ITERS:-2000}\n'
-        "  case \"$max_iters\" in ''|*[!0-9]*) max_iters=2000 ;; esac\n"
+        '  max_iters=$(clamp_u63 "${KRAIT_TEST_LOCK_ITERS:-}" 2000)\n'
         '  while ! mkdir "$lockdir" 2>/dev/null; do\n'
         "    sleep 0.005\n"
         "    iters=$((iters+1))\n"
@@ -693,7 +714,7 @@ def _concurrency_clang(tmp: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
         '  if [ "$arg" = "-c" ]; then compile=1; fi\n'
         "done\n"
         'if [ "$compile" = 1 ]; then\n'
-        '  case "${KRAIT_JOBS:-1}" in \'\'|*[!0-9]*) jobs=1 ;; *) jobs="$KRAIT_JOBS" ;; esac\n'
+        '  jobs=$(clamp_u63 "${KRAIT_JOBS:-}" 1)\n'
         "  acquire_lock\n"
         "  cur=0\n"
         '  if [ -f "$curfile" ]; then cur=$(cat "$curfile"); fi\n'
@@ -852,6 +873,11 @@ def test_objcache_concurrency_stub_barrier_coordinates_overlap(tmp: pathlib.Path
     if _max_overlap(log) < 2:
         raise AssertionError(f"KRAIT_JOBS=2 did not overlap: {_max_overlap(log)}")
 
+    # Prior KRAIT_JOBS=2 workers leave barrier_dir/released (+ done). Clear them so
+    # the noflock probe still exercises the arrival wait unless KRAIT_JOBS is pinned.
+    shutil.rmtree(tmp / "clang-barrier", ignore_errors=True)
+    (tmp / "clang-barrier").mkdir(exist_ok=True)
+
     bin_noflock = tmp / "noflock"
     _symlink_noflock_tools(bin_noflock)
     env_noflock = os.environ.copy()
@@ -878,7 +904,6 @@ def test_concurrency_clang_timeout_preserves_unowned_lock(tmp: pathlib.Path) -> 
     spy = bindir / "clang"
     lockdir = tmp / "clang-overlap.lock"
     lockdir.mkdir()
-    _shorten_acquire_lock_iters(spy, 20)
     src = tmp / "timeout.c"
     src.write_text("int timeout_unit(void) { return 0; }\n", encoding="utf-8")
     env = os.environ.copy()
@@ -892,6 +917,7 @@ def test_concurrency_clang_timeout_preserves_unowned_lock(tmp: pathlib.Path) -> 
             env=env,
             stdout=subprocess.DEVNULL,
             stderr=err_f,
+            start_new_session=True,
         )
         st = _wait_stub_nonblocking(proc, timeout=5.0, label="lock-timeout stub")
     if st == 0:
@@ -899,9 +925,7 @@ def test_concurrency_clang_timeout_preserves_unowned_lock(tmp: pathlib.Path) -> 
     if not lockdir.is_dir():
         raise AssertionError("unowned lockdir was removed after acquire_lock timeout")
     err_text = err_path.read_text(encoding="utf-8", errors="replace")
-    if "timed out" not in err_text.lower() and "KRAIT_TEST_LOCK_ITERS" in spy.read_text(
-        encoding="utf-8"
-    ):
+    if "timed out" not in err_text.lower():
         raise AssertionError(f"expected lock-timeout diagnostic, got {err_text!r}")
 
 
@@ -946,7 +970,7 @@ def test_concurrency_clang_signal_preserves_unowned_lock(tmp: pathlib.Path) -> N
             ok_status = {expect, -int(sig), 128 + int(sig)}
             if st == 0:
                 raise AssertionError(f"{shell} exited 0 on {sig.name}")
-            if "exit 143" in (bindir / "clang").read_text(encoding="utf-8") and st not in ok_status:
+            if st not in ok_status:
                 raise AssertionError(
                     f"{shell} status {st} on {sig.name}, expected one of {sorted(ok_status)}"
                 )
@@ -1002,6 +1026,214 @@ def test_concurrency_clang_owned_lock_cleaned_on_term(tmp: pathlib.Path) -> None
             raise AssertionError(f"{shell} owned-lock hold exited 0 on TERM")
         if lockdir.is_dir():
             raise AssertionError(f"{shell} left owned lockdir after TERM cleanup")
+
+
+def _shell_fn_body(script: str, name: str) -> str:
+    """Return the body of a `name() { ... }` function from a shell script snippet."""
+    needle = f"{name}() {{"
+    start = script.find(needle)
+    if start < 0:
+        raise AssertionError(f"shell function {name!r} not found")
+    body_start = start + len(needle)
+    depth = 1
+    i = body_start
+    while i < len(script) and depth:
+        ch = script[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        i += 1
+    if depth:
+        raise AssertionError(f"shell function {name!r} is unclosed")
+    return script[body_start : i - 1]
+
+
+def test_posix_clamp_u63_shell_parses_safe_and_overflow(tmp: pathlib.Path) -> None:
+    """clamp_u63 must accept safe decimals and fall back without `[` stderr noise."""
+    _ = tmp
+    fn = _posix_clamp_u63_shell_fn()
+    cases = [
+        ("", "2000", "2000"),
+        ("0", "2000", "2000"),
+        ("1", "2000", "1"),
+        ("20", "2000", "20"),
+        ("00000000000000000020", "2000", "20"),
+        ("9223372036854775807", "2000", "2000"),
+        ("9223372036854775808", "2000", "2000"),
+        ("99999999999999999999", "2000", "2000"),
+        ("-1", "2000", "2000"),
+        ("abc", "2000", "2000"),
+        ("", "1", "1"),
+        ("0", "1", "1"),
+        ("2", "1", "2"),
+        ("999999999999999999", "1", "999999999999999999"),
+    ]
+    for shell in _lock_probe_shells():
+        for raw, default, want in cases:
+            script = (
+                f"{fn}"
+                f"got=$(clamp_u63 {shlex.quote(raw)} {shlex.quote(default)})\n"
+                # Exercise the clamped value in `[` exactly like acquire_lock / jobs.
+                'if [ "$got" -ge 0 ]; then printf \'%s\\n\' "$got"; else exit 2; fi\n'
+            )
+            ran = subprocess.run(
+                [shell, "-c", script],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+                check=False,
+            )
+            label = f"{pathlib.Path(shell).name} raw={raw!r} default={default!r}"
+            if ran.returncode != 0:
+                raise AssertionError(f"{label} exited {ran.returncode}: {ran.stderr!r}")
+            if ran.stderr.strip():
+                raise AssertionError(f"{label} wrote stderr: {ran.stderr!r}")
+            got = ran.stdout.strip()
+            if got != want:
+                raise AssertionError(f"{label}: got {got!r}, want {want!r}")
+
+
+def test_concurrency_clang_lock_iters_overflow_times_out(tmp: pathlib.Path) -> None:
+    """KRAIT_TEST_LOCK_ITERS >= 2^63 must fall back and time out, not spin forever."""
+    bindir, _log = _concurrency_clang(tmp)
+    spy = bindir / "clang"
+    lockdir = tmp / "clang-overlap.lock"
+    lockdir.mkdir()
+    src = tmp / "overflow.c"
+    src.write_text("int overflow_unit(void) { return 0; }\n", encoding="utf-8")
+    env = os.environ.copy()
+    env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
+    env["KRAIT_JOBS"] = "1"
+    # Overflow int64: old digit-only check spun past 14s with Illegal number.
+    env["KRAIT_TEST_LOCK_ITERS"] = "9223372036854775808"
+    err_path = tmp / "overflow.err"
+    t0 = time.monotonic()
+    with err_path.open("wb") as err_f:
+        proc = subprocess.Popen(
+            [str(spy), "-c", str(src), "-o", str(tmp / "overflow.o")],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=err_f,
+            start_new_session=True,
+        )
+        # Fallback bound is 2000 * 0.005s ≈ 10s; 25s leaves CI jitter headroom.
+        st = _wait_stub_nonblocking(proc, timeout=25.0, label="overflow lock-iters stub")
+    dt = time.monotonic() - t0
+    if st == 0:
+        raise AssertionError("overflow lock-iters stub must exit non-zero")
+    err_text = err_path.read_text(encoding="utf-8", errors="replace")
+    if "timed out" not in err_text.lower():
+        raise AssertionError(f"expected timed-out diagnostic, got {err_text!r}")
+    if "Illegal number" in err_text or "integer expression expected" in err_text:
+        raise AssertionError(f"clamp failed; `[` stderr leaked: {err_text!r}")
+    if dt >= 20.0:
+        raise AssertionError(f"overflow lock-iters stub too slow ({dt:.2f}s); clamp missed?")
+    if not lockdir.is_dir():
+        raise AssertionError("unowned lockdir removed after overflow timeout")
+
+
+def test_clang_lock_held_flag_cleared_before_rmdir(tmp: pathlib.Path) -> None:
+    """held_lock=0 must precede rmdir so a second cleanup cannot double-rmdir."""
+    preamble = _clang_lock_shell_preamble(tmp / "order.lock")
+    for name in ("cleanup", "release_lock"):
+        body = _shell_fn_body(preamble, name)
+        clear_at = body.find("held_lock=0")
+        rmdir_at = body.find("rmdir")
+        if clear_at < 0 or rmdir_at < 0:
+            raise AssertionError(f"{name}: missing held_lock=0 or rmdir\n{body}")
+        if clear_at > rmdir_at:
+            raise AssertionError(f"{name}: held_lock=0 must precede rmdir\n{body}")
+
+
+def test_clang_lock_signal_traps_disable_exit_cleanup(tmp: pathlib.Path) -> None:
+    """INT/TERM traps must `trap - EXIT` before cleanup so rmdir runs once."""
+    preamble = _clang_lock_shell_preamble(tmp / "trap.lock")
+    # Build expected trap text in pieces so a preamble-only string mutation cannot
+    # silently rewrite this assertion's literals in lockstep.
+    disable = "trap - " + "EXIT"
+    for sig, code in (("INT", 130), ("TERM", 143)):
+        want = "trap '" + disable + "; cleanup; exit " + str(code) + "' " + sig
+        if want not in preamble:
+            raise AssertionError(f"missing signal trap line: {want}")
+    if preamble.count(disable) != 2:
+        raise AssertionError(
+            f"expected {disable!r} twice (INT+TERM), found {preamble.count(disable)}"
+        )
+
+    # Live probe: counting rmdir shim must see exactly one release on TERM.
+    bindir = tmp / "rmdir-bin"
+    bindir.mkdir()
+    count = tmp / "rmdir.count"
+    count.write_text("0\n", encoding="utf-8")
+    real_rmdir = shutil.which("rmdir")
+    if real_rmdir is None:
+        raise AssertionError("rmdir is required")
+    shim = bindir / "rmdir"
+    shim.write_text(
+        "#!/bin/sh\n"
+        f"count_file={shlex.quote(str(count))}\n"
+        "n=0\n"
+        'if [ -f "$count_file" ]; then read -r n < "$count_file" || n=0; fi\n'
+        "n=$((n+1))\n"
+        'printf \'%s\\n\' "$n" > "$count_file"\n'
+        f"exec {shlex.quote(real_rmdir)} \"$@\"\n",
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    lockdir = tmp / "owned-count.lock"
+    hold = tmp / "hold-count.sh"
+    hold.write_text(
+        "#!/bin/sh\n"
+        f"PATH={shlex.quote(str(bindir))}:\"$PATH\"\n"
+        "export PATH\n"
+        f"{_clang_lock_shell_preamble(lockdir)}"
+        "acquire_lock\n"
+        "printf 'ready\\n'\n"
+        "sleep 30\n",
+        encoding="utf-8",
+    )
+    hold.chmod(0o755)
+    for shell in _lock_probe_shells():
+        shutil.rmtree(lockdir, ignore_errors=True)
+        count.write_text("0\n", encoding="utf-8")
+        ready = tmp / f"ready-count-{pathlib.Path(shell).name}"
+        ready.unlink(missing_ok=True)
+        with ready.open("wb") as out_f:
+            proc = subprocess.Popen(
+                [shell, str(hold)],
+                stdout=out_f,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if ready.is_file() and "ready" in ready.read_text(encoding="utf-8", errors="replace"):
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.01)
+        if not lockdir.is_dir():
+            if proc.poll() is None:
+                _killpg_best_effort(proc.pid, signal.SIGKILL)
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
+            raise AssertionError(f"{shell} hold script did not acquire lockdir")
+        # Brief settle so the shell is blocked in sleep before signal delivery.
+        time.sleep(0.05)
+        _killpg_best_effort(proc.pid, signal.SIGTERM)
+        st = _wait_stub_nonblocking(proc, timeout=5.0, label=f"{shell} rmdir-count TERM")
+        if st == 0:
+            raise AssertionError(f"{shell} hold exited 0 on TERM")
+        if lockdir.is_dir():
+            raise AssertionError(f"{shell} left owned lockdir after TERM")
+        n = int(count.read_text(encoding="utf-8").strip() or "0")
+        if n != 1:
+            raise AssertionError(
+                f"{shell} rmdir invoked {n} times on TERM (want 1; trap - EXIT missing?)"
+            )
 
 
 def test_objcache_noflock_survives_inherited_krait_jobs(tmp: pathlib.Path) -> None:
