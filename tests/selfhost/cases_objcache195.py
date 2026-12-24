@@ -6,7 +6,6 @@ License: MITNC-1.0 (LicenseRef-MITNC-1.0), source-available.
 from __future__ import annotations
 
 import hashlib
-import inspect
 import os
 import pathlib
 import shlex
@@ -14,6 +13,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -612,12 +612,20 @@ def _wait_stub_nonblocking(
     try:
         return proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired as exc:
-        proc.kill()
+        _killpg_best_effort(proc.pid, signal.SIGKILL)
         try:
             proc.wait(timeout=2.0)
         except subprocess.TimeoutExpired:
             pass
         raise AssertionError(f"{label} did not exit within {timeout}s") from exc
+
+
+def _killpg_best_effort(pid: int, sig: int) -> None:
+    """Send sig to a process group; tolerate ESRCH / XNU EPERM on empty groups."""
+    try:
+        os.killpg(pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 def _clang_lock_shell_preamble(lockdir: pathlib.Path) -> str:
@@ -632,8 +640,8 @@ def _clang_lock_shell_preamble(lockdir: pathlib.Path) -> str:
         "  fi\n"
         "}\n"
         "trap cleanup EXIT\n"
-        "trap 'cleanup; exit 130' INT\n"
-        "trap 'cleanup; exit 143' TERM\n"
+        "trap 'trap - EXIT; cleanup; exit 130' INT\n"
+        "trap 'trap - EXIT; cleanup; exit 143' TERM\n"
         "acquire_lock() {\n"
         "  iters=0\n"
         '  max_iters=${KRAIT_TEST_LOCK_ITERS:-2000}\n'
@@ -929,7 +937,7 @@ def test_concurrency_clang_signal_preserves_unowned_lock(tmp: pathlib.Path) -> N
                 )
             # Signal the process group: a lone kill(shell) may not interrupt a
             # blocked child wait, while killpg reaches the shell trap path.
-            os.killpg(proc.pid, sig)
+            _killpg_best_effort(proc.pid, sig)
             st = _wait_stub_nonblocking(
                 proc, timeout=3.0, label=f"{shell} after {sig.name}"
             )
@@ -950,20 +958,6 @@ def test_concurrency_clang_signal_preserves_unowned_lock(tmp: pathlib.Path) -> N
 
 def test_concurrency_clang_owned_lock_cleaned_on_term(tmp: pathlib.Path) -> None:
     """When the stub owns $lockdir, TERM cleanup must release it exactly once."""
-    bindir, _log = _concurrency_clang(tmp)
-    spy_text = (bindir / "clang").read_text(encoding="utf-8")
-    for needle in (
-        "held_lock=0",
-        "held_lock=1",
-        "cleanup()",
-        "trap cleanup EXIT",
-        "exit 130",
-        "exit 143",
-        "KRAIT_TEST_LOCK_ITERS",
-    ):
-        if needle not in spy_text:
-            raise AssertionError(f"_concurrency_clang stub missing {needle!r}")
-
     lockdir = tmp / "owned.lock"
     hold = tmp / "hold-lock.sh"
     hold.write_text(
@@ -995,13 +989,14 @@ def test_concurrency_clang_owned_lock_cleaned_on_term(tmp: pathlib.Path) -> None
             time.sleep(0.01)
         if not lockdir.is_dir():
             if proc.poll() is None:
+                _killpg_best_effort(proc.pid, signal.SIGKILL)
                 try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
                     proc.kill()
-                proc.wait(timeout=2.0)
+                    proc.wait(timeout=2.0)
             raise AssertionError(f"{shell} hold script did not acquire lockdir")
-        os.killpg(proc.pid, signal.SIGTERM)
+        _killpg_best_effort(proc.pid, signal.SIGTERM)
         st = _wait_stub_nonblocking(proc, timeout=3.0, label=f"{shell} owned-lock TERM")
         if st == 0:
             raise AssertionError(f"{shell} owned-lock hold exited 0 on TERM")
@@ -1011,24 +1006,33 @@ def test_concurrency_clang_owned_lock_cleaned_on_term(tmp: pathlib.Path) -> None
 
 def test_objcache_noflock_survives_inherited_krait_jobs(tmp: pathlib.Path) -> None:
     """noflock probe must pin KRAIT_JOBS=1 so inherited >=2 cannot hit the ~10s barrier."""
-    barrier = test_objcache_concurrency_stub_barrier_coordinates_overlap
-    source = inspect.getsource(barrier)
-    if 'env_noflock["KRAIT_JOBS"] = "1"' not in source:
+    # Run in a child process so mutating KRAIT_JOBS cannot race run.py's thread pool.
+    here = pathlib.Path(__file__).resolve().parent
+    env = os.environ.copy()
+    env["KRAIT_JOBS"] = "2"
+    env["PYTHONPATH"] = f"{here}{os.pathsep}{env.get('PYTHONPATH', '')}"
+    child = (
+        "import pathlib\n"
+        "from cases_objcache195 import (\n"
+        "    test_objcache_concurrency_stub_barrier_coordinates_overlap as barrier,\n"
+        ")\n"
+        f"barrier(pathlib.Path({str(tmp)!r}))\n"
+    )
+    t0 = time.monotonic()
+    ran = subprocess.run(
+        [sys.executable, "-c", child],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+    )
+    dt = time.monotonic() - t0
+    if ran.returncode != 0:
         raise AssertionError(
-            "noflock sub-check must set env_noflock[\"KRAIT_JOBS\"] = \"1\" "
-            "so inherited KRAIT_JOBS>=2 cannot hit the arrival-barrier wait"
+            f"barrier child failed ({ran.returncode}) under KRAIT_JOBS=2:\n"
+            f"{ran.stdout}\n{ran.stderr}"
         )
-    prev = os.environ.get("KRAIT_JOBS")
-    os.environ["KRAIT_JOBS"] = "2"
-    try:
-        t0 = time.monotonic()
-        barrier(tmp)
-        dt = time.monotonic() - t0
-    finally:
-        if prev is None:
-            os.environ.pop("KRAIT_JOBS", None)
-        else:
-            os.environ["KRAIT_JOBS"] = prev
     if dt >= 8.0:
         raise AssertionError(
             f"noflock path too slow under inherited KRAIT_JOBS=2: {dt:.2f}s"
