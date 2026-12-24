@@ -894,39 +894,43 @@ int setpgid(pid_t pid, pid_t pgid) {
             f"Apple build must tolerate setpgid EPERM when already leader: {wall_ms} {maxrss_kb} {rc}"
         )
 
-    # 2. Behavioral: Without -D__APPLE__ (Linux build), setpgid EPERM is NOT tolerated.
-    bin_linux = tmp / "rss_linux"
-    ran_linux = subprocess.run(
-        [
-            cc,
-            "-std=c11",
-            "-O2",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            str(shim_leader),
-            str(RSS_C),
-            "-o",
-            str(bin_linux),
-        ],
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        check=False,
-        timeout=30,
-    )
-    if ran_linux.returncode != 0 or not bin_linux.is_file():
-        raise AssertionError(f"failed to compile Linux launcher probe: {ran_linux.stderr}")
+    # 2. Behavioral: On non-Darwin hosts (Linux build), setpgid EPERM is NOT tolerated.
+    # On Darwin, the host compiler predefines __APPLE__, so the native build is always
+    # the Apple build (which tolerates benign EPERM when already leader). The Linux
+    # fail-closed behavior is verified on non-Darwin platforms.
+    if sys.platform != "darwin":
+        bin_linux = tmp / "rss_linux"
+        ran_linux = subprocess.run(
+            [
+                cc,
+                "-std=c11",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                str(shim_leader),
+                str(RSS_C),
+                "-o",
+                str(bin_linux),
+            ],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+        if ran_linux.returncode != 0 or not bin_linux.is_file():
+            raise AssertionError(f"failed to compile Linux launcher probe: {ran_linux.stderr}")
 
-    try:
-        rss.run_measured([true], timeout=10.0, check=True, launcher=bin_linux)
-    except rss.RssMeasureError as exc:
-        if "setpgid" not in str(exc) and "Operation not permitted" not in str(exc):
-            raise AssertionError(
-                f"Linux build must fail closed on setpgid EPERM, got: {exc}"
-            ) from exc
-    else:
-        raise AssertionError("Linux build must fail when setpgid fails with EPERM")
+        try:
+            rss.run_measured([true], timeout=10.0, check=True, launcher=bin_linux)
+        except rss.RssMeasureError as exc:
+            if "setpgid" not in str(exc) and "Operation not permitted" not in str(exc):
+                raise AssertionError(
+                    f"Linux build must fail closed on setpgid EPERM, got: {exc}"
+                ) from exc
+        else:
+            raise AssertionError("Linux build must fail when setpgid fails with EPERM")
 
     # 3. Behavioral: Under -D__APPLE__, EPERM when NOT leader (getpgrp()!=getpid()) must fail.
     shim_not_leader = tmp / "shim_not_leader.c"
